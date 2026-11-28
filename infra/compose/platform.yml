@@ -3,6 +3,21 @@ x-logging: &logging
   options: { max-size: "10m", max-file: "3" }
 
 services:
+  bank:
+    deploy:
+      resources:
+        limits: { cpus: "1.15", memory: 1g }
+
+  generator:
+    deploy:
+      resources:
+        limits: { cpus: "0.55", memory: 768m }
+
+  loadtest:
+    deploy:
+      resources:
+        limits: { cpus: "0.55", memory: 768m }
+
   iggy:
     image: apache/iggy:0.9.0
     profiles: [platform]
@@ -32,7 +47,7 @@ services:
         hard: -1
     deploy:
       resources:
-        limits: { cpus: "0.50", memory: 512m }
+        limits: { cpus: "0.25", memory: 512m }
     logging: *logging
 
 volumes:

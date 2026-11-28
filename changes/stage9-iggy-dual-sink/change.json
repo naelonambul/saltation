@@ -21,15 +21,17 @@
     "infra/compose/platform.yml",
     "infra/compose/.env.example",
     "infra/lab/ansible/iggy.yml",
-    "infra/lab/README.md"
+    "infra/lab/README.md",
+    "scripts/ops/check_compose_budget.py",
+    "scripts/ops/test_compose_budget.py"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:31e80b14f65b929b9e324f24275f94effa4a30bd7323680bbb05c4468722b3fb",
+      "sha256": "sha256:0a893e5fde1b572dabcbee14657b85f41eb20c91c698ddf5c9b3d4226f68fc4e",
       "by": "naelonambul",
-      "at": "2026-11-28T23:08:56Z",
-      "write_scope_sha256": "sha256:4a83446a4b18e29981c05f5807739023d338fb56980fff1909c0f9d7decd622c"
+      "at": "2026-11-28T23:23:44Z",
+      "write_scope_sha256": "sha256:97ec6693be807d24041f2eaaa0473f4a8dd80ead02e4b366a7020880d8d66b36"
     }
   ]
 }

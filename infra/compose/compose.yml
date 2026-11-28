@@ -87,6 +87,8 @@ services:
       IGGY_STREAM: ${IGGY_STREAM:-saltation}
       IGGY_TOPIC: ${IGGY_TOPIC:-bank_events}
       IGGY_PARTITIONS: ${IGGY_PARTITIONS:-4}
+      IGGY_MESSAGE_EXPIRY_SECS: ${IGGY_MESSAGE_EXPIRY_SECS:-}
+      IGGY_MAX_TOPIC_SIZE_BYTES: ${IGGY_MAX_TOPIC_SIZE_BYTES:-}
       RUST_LOG: info
     volumes:
       - applogs:/var/log/saltation

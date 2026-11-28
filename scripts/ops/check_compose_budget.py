@@ -12,9 +12,12 @@ from typing import NamedTuple, Union
 
 CPU_CAP = 4
 MEMORY_CAP = 14_000_000_000
+PLATFORM_MEMORY_CAP = 15_000_000_000
 SERVER = ("oracle", "mongo", "bank", "web", "alloy", "loki", "prometheus", "grafana")
+PLATFORM = ("iggy",)
 TOOLS = ("generator", "loadtest")
 SERVICES = frozenset(SERVER + TOOLS)
+PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + TOOLS)
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -30,15 +33,15 @@ class BudgetError(ValueError):
     pass
 
 
-def total_limits(phase, members):
+def total_limits(phase, members, memory_cap=MEMORY_CAP):
     total = Limits(
         sum(member.cpu for member in members),
         sum(member.memory for member in members),
     )
-    if total.cpu > CPU_CAP or total.memory > MEMORY_CAP:
+    if total.cpu > CPU_CAP or total.memory > memory_cap:
         raise BudgetError(
             f"{phase} exceeds budget: {total.cpu} vCPU (cap {CPU_CAP}), "
-            f"{total.memory} bytes (cap {MEMORY_CAP})"
+            f"{total.memory} bytes (cap {memory_cap})"
         )
     return total
 
@@ -93,6 +96,44 @@ def static_matrix(model):
     }
 
 
+def static_platform_matrix(model):
+    services = model["services"]
+    missing = PLATFORM_SERVICES - services.keys()
+    unknown = services.keys() - PLATFORM_SERVICES
+    if missing or unknown:
+        raise BudgetError(
+            f"rendered platform services differ from the phase matrix "
+            f"(missing: {sorted(missing)}, unknown: {sorted(unknown)})"
+        )
+
+    limits = {}
+    for name in sorted(PLATFORM_SERVICES):
+        service = services[name]
+        profiles = service.get("profiles", [])
+        if name in TOOLS:
+            if profiles != ["tools"]:
+                raise BudgetError(f"{name} must use the legacy tools profile exclusively")
+        elif name in PLATFORM:
+            if profiles != ["platform"]:
+                raise BudgetError(f"{name} must use the platform profile exclusively")
+        elif profiles and "local" not in profiles:
+            raise BudgetError(f"{name} must be enabled in the local profile")
+        if set(service.get("depends_on", {})).intersection(TOOLS):
+            raise BudgetError(f"{name} must not start a tools service as a dependency")
+        limits[name] = static_limits(name, service)
+
+    base = [limits[name] for name in SERVER + PLATFORM] + [CONNECTOR_RESERVATION]
+    return {
+        "platform-server": total_limits("platform-server", base, PLATFORM_MEMORY_CAP),
+        **{
+            f"platform-{tool}": total_limits(
+                f"platform-{tool}", base + [limits[tool]], PLATFORM_MEMORY_CAP
+            )
+            for tool in TOOLS
+        },
+    }
+
+
 def docker_output(operation, *args, env=None):
     try:
         result = subprocess.run(
@@ -106,11 +147,14 @@ def docker_output(operation, *args, env=None):
     return result.stdout
 
 
-def render_compose():
+def render_compose(include_platform=False):
     env = {key: os.environ[key] for key in ("HOME", "PATH", "DOCKER_CONFIG")
            if key in os.environ}
+    files = ["-f", "infra/compose/compose.yml"]
+    if include_platform:
+        files.extend(["-f", "infra/compose/platform.yml"])
     output = docker_output(
-        "render Compose", "compose", "-f", "infra/compose/compose.yml",
+        "render Compose", "compose", *files,
         "--env-file", "infra/compose/.env.example", "--profile", "*",
         "config", "--format", "json", env=env,
     )
@@ -305,6 +349,7 @@ def main(argv=None):
     try:
         if args.mode == "static":
             results = static_matrix(render_compose())
+            results.update(static_platform_matrix(render_compose(include_platform=True)))
         else:
             containers, connectors = runtime_inventory(args.project, args.external_connector)
             phase, total = runtime_phase(args.project, containers, connectors, args.plan_driver)

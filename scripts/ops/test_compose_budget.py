@@ -92,6 +92,23 @@ class StaticMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetError, "must not start a tools service"):
             self.matrix()
 
+    def test_platform_overlay_matrix_enforces_4_vcpu_cap(self):
+        platform_services = dict(self.services)
+        platform_services["bank"] = rendered_service("local", "0.60", 1024 * MIB)
+        platform_services["generator"] = rendered_service("tools", "0.40", 768 * MIB)
+        platform_services["loadtest"] = rendered_service("tools", "0.65", 768 * MIB)
+        platform_services["iggy"] = rendered_service("platform", "0.25", 512 * MIB)
+        result = budget.static_platform_matrix({"services": platform_services})
+        self.assertEqual(result["platform-server"], (Decimal("3.35"), 13056 * MIB))
+        self.assertEqual(result["platform-generator"], (Decimal("3.75"), 13824 * MIB))
+        self.assertEqual(result["platform-loadtest"], (Decimal("4.00"), 13824 * MIB))
+        platform_services["iggy"] = rendered_service("platform", "0.250000001", 512 * MIB)
+        with self.assertRaisesRegex(budget.BudgetError, "platform-loadtest exceeds budget"):
+            budget.static_platform_matrix({"services": platform_services})
+        platform_services["iggy"] = rendered_service("local", "0.25", 512 * MIB)
+        with self.assertRaisesRegex(budget.BudgetError, "platform profile exclusively"):
+            budget.static_platform_matrix({"services": platform_services})
+
 
 class RuntimePhaseTests(unittest.TestCase):
     def phase(self, members, connectors=()):

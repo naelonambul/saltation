@@ -60,13 +60,21 @@
         executable: /bin/bash
         creates: /root/.cargo/bin/cargo
 
-    - name: Check installed iggy-server binary
+    - name: Check installed Apache Iggy artifacts
       ansible.builtin.stat:
-        path: "{{ iggy_bin_dir }}/iggy-server"
-      register: iggy_binary
+        path: "{{ item }}"
+      loop:
+        - "{{ iggy_bin_dir }}/iggy-server"
+        - "{{ iggy_bin_dir }}/iggy-connectors"
+        - "{{ iggy_lib_dir }}/libiggy_connector_iceberg_sink.so"
+      register: iggy_artifacts
+
+    - name: Determine whether native build is needed
+      ansible.builtin.set_fact:
+        iggy_needs_build: "{{ iggy_artifacts.results | selectattr('stat.exists', 'equalto', false) | list | length > 0 }}"
 
     - name: Clone Apache Iggy release tag
-      when: not iggy_binary.stat.exists
+      when: iggy_needs_build
       ansible.builtin.git:
         repo: https://github.com/apache/iggy.git
         dest: "{{ iggy_src_dir }}"
@@ -74,12 +82,13 @@
         depth: 1
 
     - name: Build Apache Iggy server, connectors runtime, and Iceberg sink plugin
-      when: not iggy_binary.stat.exists
+      when: iggy_needs_build
       ansible.builtin.shell: |
         set -euo pipefail
         export PATH="/root/.cargo/bin:${PATH}"
         cd "{{ iggy_src_dir }}"
-        cargo build --release --bin iggy-server --bin iggy-connectors -p iggy_connector_iceberg_sink
+        cargo build --release --bin iggy-server --bin iggy-connectors
+        cargo build --release -p iggy_connector_iceberg_sink --lib
         install -m 0755 target/release/iggy-server "{{ iggy_bin_dir }}/iggy-server"
         install -m 0755 target/release/iggy-connectors "{{ iggy_bin_dir }}/iggy-connectors"
         install -m 0755 target/release/libiggy_connector_iceberg_sink.so "{{ iggy_lib_dir }}/libiggy_connector_iceberg_sink.so"

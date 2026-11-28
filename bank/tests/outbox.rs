@@ -249,12 +249,14 @@ async fn outage_then_full_delivery() {
 #[tokio::test]
 async fn dual_sink_outage_and_recovery() {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
 
     use axum::extract::State;
     use axum::routing::post;
     use axum::{Json, Router};
-    use bank::features::outbox_relay::iggy::{IggyConfig, IggySink};
+    use bank::features::outbox_relay::iggy::{
+        DEFAULT_MAX_TOPIC_SIZE_BYTES, DEFAULT_MESSAGE_EXPIRY_SECS, IggyConfig, IggySink,
+    };
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde_json::Value;
@@ -262,7 +264,7 @@ async fn dual_sink_outage_and_recovery() {
     use tokio::sync::Mutex;
 
     struct MockIggy {
-        fail_publish: AtomicBool,
+        publish_status: std::sync::atomic::AtomicU16,
         payloads: Mutex<Vec<Value>>,
     }
 
@@ -281,8 +283,9 @@ async fn dual_sink_outage_and_recovery() {
         State(mock): State<Arc<MockIggy>>,
         Json(body): Json<Value>,
     ) -> StatusCode {
-        if mock.fail_publish.load(Ordering::SeqCst) {
-            return StatusCode::SERVICE_UNAVAILABLE;
+        let code = mock.publish_status.load(Ordering::SeqCst);
+        if code != 201 {
+            return StatusCode::from_u16(code).expect("status");
         }
         let msgs = body["messages"].as_array().expect("messages");
         let mut payloads = mock.payloads.lock().await;
@@ -300,7 +303,7 @@ async fn dual_sink_outage_and_recovery() {
     drain(&api, &events).await;
 
     let mock = Arc::new(MockIggy {
-        fail_publish: AtomicBool::new(true),
+        publish_status: std::sync::atomic::AtomicU16::new(503),
         payloads: Mutex::new(Vec::new()),
     });
     let app = Router::new()
@@ -325,6 +328,8 @@ async fn dual_sink_outage_and_recovery() {
         stream: "saltation".to_owned(),
         topic: "bank_events".to_owned(),
         partitions_count: 4,
+        message_expiry: DEFAULT_MESSAGE_EXPIRY_SECS,
+        max_topic_size: DEFAULT_MAX_TOPIC_SIZE_BYTES,
     })
     .expect("sink");
 
@@ -343,7 +348,17 @@ async fn dual_sink_outage_and_recovery() {
         "MongoDB already persisted the batch"
     );
 
-    mock.fail_publish.store(false, Ordering::SeqCst);
+    mock.publish_status.store(202, Ordering::SeqCst);
+    let err_202 = outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect_err("202 Accepted must not delete OUTBOX rows");
+    assert!(matches!(err_202, outbox_relay::RelayError::Iggy(_)));
+    assert!(
+        outbox_count(&api).await >= 60,
+        "OUTBOX rows must remain after 202 Accepted"
+    );
+
+    mock.publish_status.store(201, Ordering::SeqCst);
     while outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
         .await
         .expect("recovered relay")

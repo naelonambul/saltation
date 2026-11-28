@@ -10,6 +10,8 @@ const DEFAULT_USERNAME: &str = "iggy";
 const DEFAULT_STREAM: &str = "saltation";
 const DEFAULT_TOPIC: &str = "bank_events";
 const DEFAULT_PARTITIONS: u32 = 4;
+pub const DEFAULT_MESSAGE_EXPIRY_SECS: u64 = 7 * 24 * 60 * 60;
+pub const DEFAULT_MAX_TOPIC_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct IggyConfig {
@@ -19,6 +21,24 @@ pub struct IggyConfig {
     pub stream: String,
     pub topic: String,
     pub partitions_count: u32,
+    pub message_expiry: u64,
+    pub max_topic_size: u64,
+}
+
+fn parse_positive_u64(raw: Option<String>, name: &str, default: u64) -> Result<u64, String> {
+    match raw {
+        Some(v) if !v.trim().is_empty() => {
+            let parsed: u64 = v
+                .trim()
+                .parse()
+                .map_err(|_| format!("{name} must be a positive integer, got {v}"))?;
+            if parsed == 0 {
+                return Err(format!("{name} must be at least 1"));
+            }
+            Ok(parsed)
+        }
+        _ => Ok(default),
+    }
 }
 
 impl IggyConfig {
@@ -61,6 +81,16 @@ impl IggyConfig {
             }
             _ => DEFAULT_PARTITIONS,
         };
+        let message_expiry = parse_positive_u64(
+            lookup("IGGY_MESSAGE_EXPIRY_SECS"),
+            "IGGY_MESSAGE_EXPIRY_SECS",
+            DEFAULT_MESSAGE_EXPIRY_SECS,
+        )?;
+        let max_topic_size = parse_positive_u64(
+            lookup("IGGY_MAX_TOPIC_SIZE_BYTES"),
+            "IGGY_MAX_TOPIC_SIZE_BYTES",
+            DEFAULT_MAX_TOPIC_SIZE_BYTES,
+        )?;
         Ok(Some(Self {
             http_url: raw_url,
             username,
@@ -68,6 +98,8 @@ impl IggyConfig {
             stream,
             topic,
             partitions_count,
+            message_expiry,
+            max_topic_size,
         }))
     }
 }
@@ -157,6 +189,27 @@ fn is_already_exists(status: StatusCode, body: &str) -> bool {
     false
 }
 
+fn is_publish_accepted(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT
+    )
+}
+
+fn is_missing_topology(status: StatusCode, body: &str) -> bool {
+    if status == StatusCode::NOT_FOUND {
+        return true;
+    }
+    if status == StatusCode::BAD_REQUEST {
+        let lower = body.to_ascii_lowercase();
+        return lower.contains("stream_id_not_found")
+            || lower.contains("topic_id_not_found")
+            || lower.contains("not_found")
+            || lower.contains("not found");
+    }
+    false
+}
+
 impl IggySink {
     pub fn new(config: IggyConfig) -> Result<Self, IggyError> {
         let client = reqwest::Client::builder()
@@ -182,7 +235,7 @@ impl IggySink {
             .send()
             .await?;
         let status = resp.status();
-        if !status.is_success() {
+        if status != StatusCode::OK {
             let body = resp.text().await.unwrap_or_default();
             return Err(IggyError::Status {
                 op: "login",
@@ -212,7 +265,7 @@ impl IggySink {
             .send()
             .await?;
         let status = resp.status();
-        if status.is_success() || status == StatusCode::UNAUTHORIZED {
+        if is_publish_accepted(status) || status == StatusCode::UNAUTHORIZED {
             return Ok(status);
         }
         let body = resp.text().await.unwrap_or_default();
@@ -239,13 +292,13 @@ impl IggySink {
                 name: &self.config.topic,
                 partitions_count: self.config.partitions_count,
                 compression_algorithm: "none",
-                message_expiry: 0,
-                max_topic_size: 0,
+                message_expiry: self.config.message_expiry,
+                max_topic_size: self.config.max_topic_size,
             })
             .send()
             .await?;
         let status = resp.status();
-        if status.is_success() || status == StatusCode::UNAUTHORIZED {
+        if is_publish_accepted(status) || status == StatusCode::UNAUTHORIZED {
             return Ok(status);
         }
         let body = resp.text().await.unwrap_or_default();
@@ -314,7 +367,7 @@ impl IggySink {
             .send()
             .await?;
         let status = resp.status();
-        let text = if status.is_success() {
+        let text = if is_publish_accepted(status) {
             String::new()
         } else {
             resp.text().await.unwrap_or_default()
@@ -343,21 +396,27 @@ impl IggySink {
         let mut state = self.state.lock().await;
         let token = self.ensure_topology_locked(&mut state).await?;
         let (status, resp_body) = self.post_messages(&token, &body).await?;
-        if status.is_success() {
+        if is_publish_accepted(status) {
             return Ok(());
         }
         if status == StatusCode::UNAUTHORIZED {
             let fresh_token = self.login().await?;
             state.token = Some(fresh_token.clone());
             let (retry_status, retry_body) = self.post_messages(&fresh_token, &body).await?;
-            if retry_status.is_success() {
+            if is_publish_accepted(retry_status) {
                 return Ok(());
+            }
+            if is_missing_topology(retry_status, &retry_body) {
+                state.ensured = false;
             }
             return Err(IggyError::Status {
                 op: "send_messages",
                 status: retry_status.as_u16(),
                 body: retry_body,
             });
+        }
+        if is_missing_topology(status, &resp_body) {
+            state.ensured = false;
         }
         Err(IggyError::Status {
             op: "send_messages",
@@ -385,24 +444,34 @@ mod tests {
 
     struct MockState {
         logins: AtomicUsize,
+        stream_creates: AtomicUsize,
+        topic_creates: AtomicUsize,
         stream_conflict: AtomicBool,
         topic_conflict: AtomicBool,
         expire_first_message_token: AtomicBool,
         fail_messages_500: AtomicBool,
+        return_202_accepted: AtomicBool,
+        topology_missing: AtomicBool,
         active_token: Mutex<String>,
         received: Mutex<Vec<String>>,
+        last_topic_body: Mutex<Option<Value>>,
     }
 
     impl MockState {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 logins: AtomicUsize::new(0),
+                stream_creates: AtomicUsize::new(0),
+                topic_creates: AtomicUsize::new(0),
                 stream_conflict: AtomicBool::new(false),
                 topic_conflict: AtomicBool::new(false),
                 expire_first_message_token: AtomicBool::new(false),
                 fail_messages_500: AtomicBool::new(false),
+                return_202_accepted: AtomicBool::new(false),
+                topology_missing: AtomicBool::new(false),
                 active_token: Mutex::new(String::new()),
                 received: Mutex::new(Vec::new()),
+                last_topic_body: Mutex::new(None),
             })
         }
     }
@@ -432,6 +501,7 @@ mod tests {
         if !check_auth(&state, &headers).await {
             return StatusCode::UNAUTHORIZED;
         }
+        state.stream_creates.fetch_add(1, Ordering::SeqCst);
         if state.stream_conflict.load(Ordering::SeqCst) {
             StatusCode::CONFLICT
         } else {
@@ -442,10 +512,14 @@ mod tests {
     async fn mock_create_topic(
         State(state): State<Arc<MockState>>,
         headers: HeaderMap,
+        Json(body): Json<Value>,
     ) -> StatusCode {
         if !check_auth(&state, &headers).await {
             return StatusCode::UNAUTHORIZED;
         }
+        state.topic_creates.fetch_add(1, Ordering::SeqCst);
+        *state.last_topic_body.lock().await = Some(body);
+        state.topology_missing.store(false, Ordering::SeqCst);
         if state.topic_conflict.load(Ordering::SeqCst) {
             StatusCode::CONFLICT
         } else {
@@ -461,6 +535,9 @@ mod tests {
         if state.fail_messages_500.load(Ordering::SeqCst) {
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
+        if state.return_202_accepted.load(Ordering::SeqCst) {
+            return StatusCode::ACCEPTED;
+        }
         if state
             .expire_first_message_token
             .swap(false, Ordering::SeqCst)
@@ -469,6 +546,9 @@ mod tests {
         }
         if !check_auth(&state, &headers).await {
             return StatusCode::UNAUTHORIZED;
+        }
+        if state.topology_missing.load(Ordering::SeqCst) {
+            return StatusCode::NOT_FOUND;
         }
         assert_eq!(body["partitioning"]["kind"], "balanced");
         let msgs = body["messages"].as_array().expect("messages array");
@@ -507,6 +587,8 @@ mod tests {
             stream: "saltation".to_owned(),
             topic: "bank_events".to_owned(),
             partitions_count: 4,
+            message_expiry: DEFAULT_MESSAGE_EXPIRY_SECS,
+            max_topic_size: DEFAULT_MAX_TOPIC_SIZE_BYTES,
         }
     }
 
@@ -522,6 +604,20 @@ mod tests {
         let missing_pw = HashMap::from([("IGGY_HTTP_URL", "http://iggy:3000/")]);
         assert!(IggyConfig::from_lookup(|k| missing_pw.get(k).map(|v| (*v).to_owned())).is_err());
 
+        let zero_expiry = HashMap::from([
+            ("IGGY_HTTP_URL", "http://iggy:3000"),
+            ("IGGY_PASSWORD", "pw"),
+            ("IGGY_MESSAGE_EXPIRY_SECS", "0"),
+        ]);
+        assert!(IggyConfig::from_lookup(|k| zero_expiry.get(k).map(|v| (*v).to_owned())).is_err());
+
+        let zero_size = HashMap::from([
+            ("IGGY_HTTP_URL", "http://iggy:3000"),
+            ("IGGY_PASSWORD", "pw"),
+            ("IGGY_MAX_TOPIC_SIZE_BYTES", "0"),
+        ]);
+        assert!(IggyConfig::from_lookup(|k| zero_size.get(k).map(|v| (*v).to_owned())).is_err());
+
         let valid = HashMap::from([
             ("IGGY_HTTP_URL", "http://iggy:3000/"),
             ("IGGY_PASSWORD", "pw"),
@@ -534,10 +630,12 @@ mod tests {
         assert_eq!(cfg.stream, "saltation");
         assert_eq!(cfg.topic, "bank_events");
         assert_eq!(cfg.partitions_count, 4);
+        assert_eq!(cfg.message_expiry, DEFAULT_MESSAGE_EXPIRY_SECS);
+        assert_eq!(cfg.max_topic_size, DEFAULT_MAX_TOPIC_SIZE_BYTES);
     }
 
     #[tokio::test]
-    async fn publish_500_events_and_idempotent_conflict() {
+    async fn publish_500_events_with_bounded_retention_and_idempotent_conflict() {
         let state = MockState::new();
         state.stream_conflict.store(true, Ordering::SeqCst);
         state.topic_conflict.store(true, Ordering::SeqCst);
@@ -558,6 +656,20 @@ mod tests {
 
         sink.publish_batch(&rows).await.expect("publish");
         assert_eq!(state.logins.load(Ordering::SeqCst), 1);
+        let topic_body = state
+            .last_topic_body
+            .lock()
+            .await
+            .clone()
+            .expect("topic created");
+        assert_eq!(
+            topic_body["message_expiry"].as_u64(),
+            Some(DEFAULT_MESSAGE_EXPIRY_SECS)
+        );
+        assert_eq!(
+            topic_body["max_topic_size"].as_u64(),
+            Some(DEFAULT_MAX_TOPIC_SIZE_BYTES)
+        );
         let received = state.received.lock().await;
         assert_eq!(received.len(), 500);
         assert!(received[0].contains("\"saltation.log/1\""));
@@ -583,14 +695,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn propagates_5xx_and_connection_errors() {
+    async fn rejects_202_accepted_and_5xx_and_connection_errors() {
         let state = MockState::new();
-        state.fail_messages_500.store(true, Ordering::SeqCst);
-        let url = spawn_mock(state).await;
+        state.return_202_accepted.store(true, Ordering::SeqCst);
+        let url = spawn_mock(state.clone()).await;
         let sink = IggySink::new(test_config(url)).expect("sink");
         let rows = vec![("evt-1".to_owned(), "{}".to_owned())];
-        let err = sink.publish_batch(&rows).await.expect_err("500 must fail");
-        assert!(matches!(err, IggyError::Status { status: 500, .. }));
+        let err_202 = sink
+            .publish_batch(&rows)
+            .await
+            .expect_err("202 must not count as durable publish");
+        assert!(matches!(err_202, IggyError::Status { status: 202, .. }));
+
+        state.return_202_accepted.store(false, Ordering::SeqCst);
+        state.fail_messages_500.store(true, Ordering::SeqCst);
+        let err_500 = sink.publish_batch(&rows).await.expect_err("500 must fail");
+        assert!(matches!(err_500, IggyError::Status { status: 500, .. }));
 
         let dead_sink =
             IggySink::new(test_config("http://127.0.0.1:1".to_owned())).expect("dead sink");
@@ -599,5 +719,34 @@ mod tests {
             .await
             .expect_err("connection refused must fail");
         assert!(matches!(conn_err, IggyError::Http(_)));
+    }
+
+    #[tokio::test]
+    async fn recreates_topology_after_404_missing_destination() {
+        let state = MockState::new();
+        let url = spawn_mock(state.clone()).await;
+        let sink = IggySink::new(test_config(url)).expect("sink");
+        let rows = vec![(
+            "evt-1".to_owned(),
+            json!({"schema": "saltation.log/1", "event_id": "evt-1"}).to_string(),
+        )];
+
+        sink.publish_batch(&rows).await.expect("initial publish");
+        assert_eq!(state.stream_creates.load(Ordering::SeqCst), 1);
+        assert_eq!(state.topic_creates.load(Ordering::SeqCst), 1);
+
+        state.topology_missing.store(true, Ordering::SeqCst);
+        let err = sink
+            .publish_batch(&rows)
+            .await
+            .expect_err("404 must fail first attempt");
+        assert!(matches!(err, IggyError::Status { status: 404, .. }));
+
+        sink.publish_batch(&rows)
+            .await
+            .expect("retry recreates topology and publishes");
+        assert_eq!(state.stream_creates.load(Ordering::SeqCst), 2);
+        assert_eq!(state.topic_creates.load(Ordering::SeqCst), 2);
+        assert_eq!(state.received.lock().await.len(), 2);
     }
 }

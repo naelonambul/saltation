@@ -147,14 +147,7 @@ pub async fn run(db: Db, mongo_uri: String) {
     run_with_iggy(db, mongo_uri, None).await;
 }
 
-pub async fn run_with_iggy(db: Db, mongo_uri: String, iggy_config: Option<iggy::IggyConfig>) {
-    let iggy_sink = iggy_config.and_then(|cfg| match iggy::IggySink::new(cfg) {
-        Ok(sink) => Some(sink),
-        Err(e) => {
-            tracing::error!(error = %e, "outbox relay: failed to initialize Iggy HTTP client");
-            None
-        }
-    });
+pub async fn run_with_iggy(db: Db, mongo_uri: String, iggy_sink: Option<iggy::IggySink>) {
     tokio::join!(
         sample_backlog(&db),
         deliver(&db, &mongo_uri, iggy_sink.as_ref())
