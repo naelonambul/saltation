@@ -245,3 +245,126 @@ async fn outage_then_full_delivery() {
         "every transfer's event reached MongoDB exactly once"
     );
 }
+
+#[tokio::test]
+async fn dual_sink_outage_and_recovery() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::extract::State;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use bank::features::outbox_relay::iggy::{IggyConfig, IggySink};
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::Value;
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
+
+    struct MockIggy {
+        fail_publish: AtomicBool,
+        payloads: Mutex<Vec<Value>>,
+    }
+
+    async fn login() -> (StatusCode, Json<Value>) {
+        (
+            StatusCode::OK,
+            Json(json!({ "access_token": { "token": "test-jwt" } })),
+        )
+    }
+
+    async fn ok_created() -> StatusCode {
+        StatusCode::CREATED
+    }
+
+    async fn send_messages(
+        State(mock): State<Arc<MockIggy>>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        if mock.fail_publish.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+        let msgs = body["messages"].as_array().expect("messages");
+        let mut payloads = mock.payloads.lock().await;
+        for m in msgs {
+            let b64 = m["payload"].as_str().expect("payload");
+            let raw = STANDARD.decode(b64).expect("b64");
+            let val: Value = serde_json::from_slice(&raw).expect("json");
+            payloads.push(val);
+        }
+        StatusCode::CREATED
+    }
+
+    let api = api().await;
+    let events = collection().await;
+    drain(&api, &events).await;
+
+    let mock = Arc::new(MockIggy {
+        fail_publish: AtomicBool::new(true),
+        payloads: Mutex::new(Vec::new()),
+    });
+    let app = Router::new()
+        .route("/users/login", post(login))
+        .route("/streams", post(ok_created))
+        .route("/streams/{stream}/topics", post(ok_created))
+        .route(
+            "/streams/{stream}/topics/{topic}/messages",
+            post(send_messages),
+        )
+        .with_state(mock.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+
+    let sink = IggySink::new(IggyConfig {
+        http_url: format!("http://{addr}"),
+        username: "iggy".to_owned(),
+        password: "secret".to_owned(),
+        stream: "saltation".to_owned(),
+        topic: "bank_events".to_owned(),
+        partitions_count: 4,
+    })
+    .expect("sink");
+
+    let req_ids = login_attempts(&api, 30).await;
+    let err = outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect_err("iggy outage must fail relay batch");
+    assert!(matches!(err, outbox_relay::RelayError::Iggy(_)));
+    assert!(
+        outbox_count(&api).await >= 60,
+        "OUTBOX rows must remain when Iggy fails"
+    );
+    assert_eq!(
+        mongo_count(&events, &req_ids).await,
+        60,
+        "MongoDB already persisted the batch"
+    );
+
+    mock.fail_publish.store(false, Ordering::SeqCst);
+    while outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect("recovered relay")
+        > 0
+    {}
+
+    assert_eq!(outbox_count(&api).await, 0, "OUTBOX drained after recovery");
+    assert_eq!(
+        mongo_count(&events, &req_ids).await,
+        60,
+        "MongoDB retry produced zero duplicates"
+    );
+    let received = mock.payloads.lock().await;
+    let matched = received
+        .iter()
+        .filter(|v| {
+            v.get("request_id")
+                .and_then(|r| r.as_str())
+                .is_some_and(|r| req_ids.iter().any(|id| id == r))
+                && v.get("schema").and_then(|s| s.as_str()) == Some("saltation.log/1")
+        })
+        .count();
+    assert_eq!(matched, 60, "every event reached Iggy after recovery");
+}

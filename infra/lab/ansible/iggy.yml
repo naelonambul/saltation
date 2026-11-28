@@ -1,0 +1,156 @@
+---
+- name: Deploy Apache Iggy 0.9.0 natively on dedicated streaming VMs
+  hosts: iggy
+  become: true
+  vars:
+    iggy_git_tag: server-0.9.0
+    iggy_src_dir: /opt/iggy-src
+    iggy_bin_dir: /usr/local/bin
+    iggy_lib_dir: /usr/local/lib/iggy
+    iggy_data_dir: /var/lib/iggy
+    iggy_user: iggy
+    iggy_root_username: iggy
+    iggy_advertised_host: "{{ ansible_host }}"
+    saltation_secrets_file: "{{ lookup('env', 'HOME') }}/.config/saltation-lab/secrets.yml"
+  tasks:
+    - name: Load lab secrets
+      ansible.builtin.include_vars:
+        file: "{{ saltation_secrets_file }}"
+      no_log: true
+
+    - name: Install native build dependencies for Apache Iggy
+      ansible.builtin.apt:
+        name:
+          - build-essential
+          - cmake
+          - curl
+          - git
+          - libhwloc-dev
+          - libudev-dev
+          - pkg-config
+          - protobuf-compiler
+        state: present
+        update_cache: true
+
+    - name: Ensure iggy system user exists
+      ansible.builtin.user:
+        name: "{{ iggy_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Ensure iggy data and library directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ iggy_user }}"
+        group: "{{ iggy_user }}"
+        mode: "0750"
+      loop:
+        - "{{ iggy_data_dir }}"
+        - "{{ iggy_lib_dir }}"
+
+    - name: Install Rust toolchain if absent
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if [ ! -x /root/.cargo/bin/cargo ]; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+        fi
+      args:
+        executable: /bin/bash
+        creates: /root/.cargo/bin/cargo
+
+    - name: Check installed iggy-server binary
+      ansible.builtin.stat:
+        path: "{{ iggy_bin_dir }}/iggy-server"
+      register: iggy_binary
+
+    - name: Clone Apache Iggy release tag
+      when: not iggy_binary.stat.exists
+      ansible.builtin.git:
+        repo: https://github.com/apache/iggy.git
+        dest: "{{ iggy_src_dir }}"
+        version: "{{ iggy_git_tag }}"
+        depth: 1
+
+    - name: Build Apache Iggy server, connectors runtime, and Iceberg sink plugin
+      when: not iggy_binary.stat.exists
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export PATH="/root/.cargo/bin:${PATH}"
+        cd "{{ iggy_src_dir }}"
+        cargo build --release --bin iggy-server --bin iggy-connectors -p iggy_connector_iceberg_sink
+        install -m 0755 target/release/iggy-server "{{ iggy_bin_dir }}/iggy-server"
+        install -m 0755 target/release/iggy-connectors "{{ iggy_bin_dir }}/iggy-connectors"
+        install -m 0755 target/release/libiggy_connector_iceberg_sink.so "{{ iggy_lib_dir }}/libiggy_connector_iceberg_sink.so"
+      args:
+        executable: /bin/bash
+
+    - name: Write iggy environment file
+      ansible.builtin.copy:
+        dest: /etc/default/iggy-server
+        owner: root
+        group: "{{ iggy_user }}"
+        mode: "0640"
+        content: |
+          IGGY_PATH={{ iggy_data_dir }}
+          IGGY_NODE_ADVERTISED_ADDRESS={{ iggy_advertised_host }}
+          IGGY_TCP_ADDRESS=0.0.0.0:8090
+          IGGY_HTTP_ADDRESS=0.0.0.0:3000
+          IGGY_QUIC_ENABLED=false
+          IGGY_WEBSOCKET_ENABLED=false
+          IGGY_ROOT_USERNAME={{ iggy_root_username }}
+          IGGY_ROOT_PASSWORD={{ iggy_root_password }}
+      no_log: true
+      notify: Restart iggy-server
+
+    - name: Install iggy-server systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/iggy-server.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Apache Iggy Streaming Server
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=simple
+          User={{ iggy_user }}
+          Group={{ iggy_user }}
+          EnvironmentFile=/etc/default/iggy-server
+          ExecStart={{ iggy_bin_dir }}/iggy-server
+          Restart=on-failure
+          RestartSec=3
+          LimitNOFILE=65536
+          LimitMEMLOCK=infinity
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart iggy-server
+
+    - name: Enable and start iggy-server
+      ansible.builtin.systemd:
+        name: iggy-server
+        daemon_reload: true
+        enabled: true
+        state: started
+
+    - name: Flush handlers before ping check
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for Apache Iggy HTTP ping
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/ping
+        status_code: 200
+      register: iggy_ping
+      retries: 20
+      delay: 2
+      until: iggy_ping.status == 200
+
+  handlers:
+    - name: Restart iggy-server
+      ansible.builtin.systemd:
+        name: iggy-server
+        daemon_reload: true
+        state: restarted

@@ -23,5 +23,13 @@
     "infra/lab/ansible/iggy.yml",
     "infra/lab/README.md"
   ],
-  "approvals": []
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:31e80b14f65b929b9e324f24275f94effa4a30bd7323680bbb05c4468722b3fb",
+      "by": "naelonambul",
+      "at": "2026-11-28T23:08:56Z",
+      "write_scope_sha256": "sha256:4a83446a4b18e29981c05f5807739023d338fb56980fff1909c0f9d7decd622c"
+    }
+  ]
 }
