@@ -11,18 +11,18 @@ Measured on a single Windows 11 VMware Workstation Pro host (`Intel Core i5-1340
 Both phases ran the exact same **9 Core + Observability VMs** continuously (`saltation-oracle` 4C/8G, `saltation-mongo` 2C/4G, `saltation-bank` 4C/4G, `saltation-web` 2C/2G, `saltation-gen` 2C/2G, `saltation-alloy` 1C/1G, `saltation-loki` 1C/1G, `saltation-prometheus` 1C/1G, `saltation-grafana` 1C/1G; guest `used` sum `3.78–3.79 GiB`), swapping only the **6 downstream VMs**:
 
 - **15-VM Rust-Native (`6 downstream VMs`):** `iggy-1/2/3` (`2C/2G` × 3) + `(rustfs + sail)` × 3 (`2–4C/4G` × 3, with `lakekeeper` + `postgresql` on node 1).
-- **15-VM Classic JVM (`6 downstream VMs`):** `kafka-1/2/3` (`2C/2G` × 3, Apache Kafka `4.0.0` KRaft quorum, `-Xmx512m`) + `(hadoop + spark)` × 3 (`2C/4G` × 3, Apache Hadoop `3.4.1` HDFS + Apache Spark `3.5.5` Standalone, `dfs.replication=3`, `HADOOP_HEAPSIZE_MAX=512m`; unused YARN daemons disabled so Spark Standalone does not contend with duplicate schedulers).
+- **15-VM Classic JVM (`6 downstream VMs`):** `kafka-1/2/3` (`2C/2G` × 3, Apache Kafka `4.0.0` KRaft quorum, `-Xmx512m`) + `(hadoop + spark on yarn)` × 3 (`2C/4G` × 3, Apache Hadoop `3.4.1` HDFS + YARN `ResourceManager`/`NodeManager` with JDK 17 `--add-opens` + Apache Spark `3.5.5` submitted via `--master yarn`, `dfs.replication=3`, `HADOOP_HEAPSIZE_MAX=512m`, `YARN_HEAPSIZE=512`).
 
 ### Head-to-Head Summary
 
-| Metric | 15-VM Rust-Native | 15-VM Classic JVM | Delta |
+| Metric | 15-VM Rust-Native | 15-VM Classic JVM (Spark on YARN) | Delta |
 | --- | :---: | :---: | --- |
-| **Host RAM (Idle → Post-Smoke)** | **`21.38 GB → 21.50 GB`** *(9.70 GB free)* | **`24.11 GB → 24.14 GB`** *(7.06 GB free)* | **Rust saves `2.64–2.73 GB`** |
-| **Host CPU Load (Idle → Post-Smoke)** | **`4% → 4%`** | **`14% → 21%`** | **Rust `3.5×–5.2×` lower CPU load** |
-| **Downstream 6-VM Guest `used` Sum** *(incl. Ubuntu OS)* | **`2.72 GiB`** (`2,784 MiB`) | **`4.36 GiB`** (`4,461 MiB`) | **Rust saves `1.64 GiB`** |
-| **Est. Downstream Service RAM** *(excl. ~1.92 GiB base OS)* | **`~0.80 GiB`** | **`~2.44 GiB`** | **Rust `~3.0×` lower** |
-| **Downstream 1-min Load Averages** | `0.00 / 0.00 / 0.00 / 0.00 / 0.07 / 0.00` | Kafka: `0.06 / 0.34 / 0.33`<br/>HDFS+Spark: `1.74 / 0.93 / 0.76` | Lower steady-state overhead on Rust |
-| **10,000-Row Batch Smoke** | Sail Iceberg: **`0.49s` write / `0.06s` read** | Spark HDFS (isolated 6-VM): **`15.37s` write / `8.04s` read** | ~40×+ faster small-batch execution |
+| **Host RAM (Idle → Post-Smoke)** | **`21.38 GB → 21.50 GB`** *(9.70 GB free)* | **`23.59 GB → 26.78 GB`** *(4.42 GB free)* | **Rust saves `5.28 GB` post-smoke** |
+| **Host CPU Load (Idle → Post-Smoke)** | **`4% → 4%`** | **`4% → 13%`** | Identical idle; Rust `~3.2×` lower post-smoke |
+| **Downstream 6-VM Guest `used` Sum** *(incl. Ubuntu OS)* | **`2.72 GiB`** (`2,784 MiB`) | **`5.15 GiB`** (`5,275 MiB`) | **Rust saves `2.43 GiB`** |
+| **Est. Downstream Service RAM** *(excl. ~1.92 GiB base OS)* | **`~0.80 GiB`** | **`~3.23 GiB`** | **Rust `~4.0×` lower** |
+| **Downstream 1-min Load Averages** | `0.00 / 0.00 / 0.00 / 0.00 / 0.07 / 0.00` | Kafka: `0.00 / 0.03 / 0.04`<br/>HDFS+YARN: `0.82 / 0.25 / 0.33` | Lower batch load on Rust |
+| **10,000-Row Batch Smoke** | Sail Iceberg: **`0.49s` write / `0.06s` read** | Spark on YARN + HDFS: **`5.39s` write / `1.39s` read** | **~11× faster write / ~23× faster read** |
 
 ### Isolated Downstream Smoke Verification (x86-64 Native)
 
