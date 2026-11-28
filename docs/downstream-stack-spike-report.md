@@ -45,6 +45,7 @@ Measured on the OCI Always Free Ampere A1 host (`aarch64`, `4 vCPU`, `23 GiB RAM
 | **Rust 4-Pack Isolated** (`iggy`, `rustfs`, `lakekeeper`, `catalog-pg`, `sail`) | 5 | Idle **`230.0 MiB`** → Post-smoke **`332.5 MiB`** *(always-on 4: `257.2 MiB`)* | — | < 2% of 1 core | Iggy 5,000 events **`0.053s`**; Sail 10K `INSERT` **`0.37s`**, `MERGE` **`0.16s`**, PIT join **`0.04s`** |
 | **Core (9) + Rust 4-Pack (5)** | 14 | **`304.7 MiB`** (`~0.30 GiB`) | **`6.4 GiB` / `17.0 GiB`** | ~7.3% of 1 core | All 14 containers healthy |
 | **Core (9) + 6-Node Rust Equiv. (8)** (`iggy × 3`, `rustfs`, `lakekeeper`, `pg`, `sail × 2`) | 17 | Idle **`476.4 MiB`** → Post-smoke **`715.6 MiB`** | **`6.5 GiB` / `16.0 GiB`** | Load **`0.11 → 0.24`** | Iggy-1 5,000 events **`0.114s`**; Sail-1 10K write **`0.62s`**, read **`0.20s`** |
+| **Core (9) + Symmetric Rust Cluster (11)** (`iggy × 3`, `rustfs × 3`, `sail × 3`, `lakekeeper`, `pg`) | 20 | Idle **`530.0 MiB`** → Post-smoke **`591.7 MiB`** *(~0.58 GiB)* | **`6.6 → 6.8 GiB` / `16.0 GiB`** | Load **`0.20 → 0.17`** *(downstream CPU `3.82%` of 1 core)* | Iggy-1 5,000 events **`0.097s`**; Sail-1 10K write **`0.71s`**, read **`0.19s`** |
 
 ---
 
