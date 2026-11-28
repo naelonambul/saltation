@@ -253,16 +253,17 @@ def runtime_phase(project, containers, connectors, planned_tool=None):
 
     for container in containers:
         name = container.service
-        if container.project != project or name not in SERVICES:
+        if container.project != project or name not in PLATFORM_SERVICES:
             raise BudgetError(f"unknown active project member {name!r}")
         if name in project_limits:
             raise BudgetError(f"duplicate active containers for {name}")
-        if name in SERVER and container.oneoff.lower() == "true":
+        if name in (SERVER + PLATFORM) and container.oneoff.lower() == "true":
             raise BudgetError(f"{name} must be a regular Compose service")
         if name in TOOLS and container.oneoff.lower() != "true":
             raise BudgetError(f"{name} must be a Compose one-off")
         project_limits[name] = container.limits(name)
 
+    is_platform = bool(project_limits.keys() & set(PLATFORM))
     active_tools = sorted(project_limits.keys() & set(TOOLS))
     if len(active_tools) > 1:
         raise BudgetError("generator and loadtest are active concurrently")
@@ -274,13 +275,16 @@ def runtime_phase(project, containers, connectors, planned_tool=None):
     if planned_tool:
         if active_tools:
             raise BudgetError("a tool is already active before the proposed launch")
-        driver = render_compose()["services"][planned_tool]
+        driver = render_compose(include_platform=is_platform)["services"][planned_tool]
         proposed = static_limits(planned_tool, driver)
         project_limits[planned_tool] = Limits(Fraction(proposed.cpu), proposed.memory)
     phase = planned_tool or (active_tools[0] if active_tools else "server")
+    if is_platform:
+        phase = f"platform-{phase}"
     if project_limits.keys() & set(SERVER) != set(SERVER):
         phase = f"{phase} (partial inventory)"
-    return phase, total_limits(phase, [*project_limits.values(), *external_limits])
+    memory_cap = PLATFORM_MEMORY_CAP if is_platform else MEMORY_CAP
+    return phase, total_limits(phase, [*project_limits.values(), *external_limits], memory_cap)
 
 
 def effective_cgroup(container):

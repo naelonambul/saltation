@@ -10,7 +10,9 @@ const DEFAULT_USERNAME: &str = "iggy";
 const DEFAULT_STREAM: &str = "saltation";
 const DEFAULT_TOPIC: &str = "bank_events";
 const DEFAULT_PARTITIONS: u32 = 4;
+const MICROS_PER_SEC: u64 = 1_000_000;
 pub const DEFAULT_MESSAGE_EXPIRY_SECS: u64 = 7 * 24 * 60 * 60;
+pub const DEFAULT_MESSAGE_EXPIRY_MICROS: u64 = DEFAULT_MESSAGE_EXPIRY_SECS * MICROS_PER_SEC;
 pub const DEFAULT_MAX_TOPIC_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -21,7 +23,7 @@ pub struct IggyConfig {
     pub stream: String,
     pub topic: String,
     pub partitions_count: u32,
-    pub message_expiry: u64,
+    pub message_expiry_micros: u64,
     pub max_topic_size: u64,
 }
 
@@ -81,11 +83,14 @@ impl IggyConfig {
             }
             _ => DEFAULT_PARTITIONS,
         };
-        let message_expiry = parse_positive_u64(
+        let message_expiry_secs = parse_positive_u64(
             lookup("IGGY_MESSAGE_EXPIRY_SECS"),
             "IGGY_MESSAGE_EXPIRY_SECS",
             DEFAULT_MESSAGE_EXPIRY_SECS,
         )?;
+        let message_expiry_micros = message_expiry_secs
+            .checked_mul(MICROS_PER_SEC)
+            .ok_or_else(|| "IGGY_MESSAGE_EXPIRY_SECS overflows microseconds".to_owned())?;
         let max_topic_size = parse_positive_u64(
             lookup("IGGY_MAX_TOPIC_SIZE_BYTES"),
             "IGGY_MAX_TOPIC_SIZE_BYTES",
@@ -98,7 +103,7 @@ impl IggyConfig {
             stream,
             topic,
             partitions_count,
-            message_expiry,
+            message_expiry_micros,
             max_topic_size,
         }))
     }
@@ -160,6 +165,12 @@ struct CreateTopicRequest<'a> {
     max_topic_size: u64,
 }
 
+#[derive(Deserialize)]
+struct TopicDetailsResponse {
+    message_expiry: Option<u64>,
+    max_topic_size: Option<u64>,
+}
+
 #[derive(Serialize)]
 struct SendMessagesRequest {
     partitioning: Partitioning,
@@ -215,6 +226,7 @@ impl IggySink {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
             config,
@@ -279,6 +291,38 @@ impl IggySink {
         })
     }
 
+    async fn verify_existing_topic_retention(&self, token: &str) -> Result<StatusCode, IggyError> {
+        let url = format!(
+            "{}/streams/{}/topics/{}",
+            self.config.http_url, self.config.stream, self.config.topic
+        );
+        let resp = self.client.get(&url).bearer_auth(token).send().await?;
+        let status = resp.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Ok(status);
+        }
+        if status != StatusCode::OK {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(IggyError::Status {
+                op: "get_topic",
+                status: status.as_u16(),
+                body,
+            });
+        }
+        let details: TopicDetailsResponse = resp
+            .json()
+            .await
+            .map_err(|_| IggyError::InvalidResponse("topic details response invalid"))?;
+        let expiry = details.message_expiry.unwrap_or(0);
+        let max_size = details.max_topic_size.unwrap_or(0);
+        if expiry == 0 || max_size == 0 {
+            return Err(IggyError::InvalidResponse(
+                "existing topic has unbounded retention",
+            ));
+        }
+        Ok(StatusCode::OK)
+    }
+
     async fn ensure_topic(&self, token: &str) -> Result<StatusCode, IggyError> {
         let url = format!(
             "{}/streams/{}/topics",
@@ -292,7 +336,7 @@ impl IggySink {
                 name: &self.config.topic,
                 partitions_count: self.config.partitions_count,
                 compression_algorithm: "none",
-                message_expiry: self.config.message_expiry,
+                message_expiry: self.config.message_expiry_micros,
                 max_topic_size: self.config.max_topic_size,
             })
             .send()
@@ -303,7 +347,7 @@ impl IggySink {
         }
         let body = resp.text().await.unwrap_or_default();
         if is_already_exists(status, &body) {
-            return Ok(status);
+            return self.verify_existing_topic_retention(token).await;
         }
         Err(IggyError::Status {
             op: "create_topic",
@@ -430,11 +474,12 @@ impl IggySink {
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use axum::extract::State;
-    use axum::http::{HeaderMap, StatusCode};
-    use axum::routing::post;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
     use axum::{Json, Router};
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
@@ -448,9 +493,12 @@ mod tests {
         topic_creates: AtomicUsize,
         stream_conflict: AtomicBool,
         topic_conflict: AtomicBool,
+        existing_topic_expiry: AtomicU64,
+        existing_topic_max_size: AtomicU64,
         expire_first_message_token: AtomicBool,
         fail_messages_500: AtomicBool,
         return_202_accepted: AtomicBool,
+        redirect_messages: AtomicBool,
         topology_missing: AtomicBool,
         active_token: Mutex<String>,
         received: Mutex<Vec<String>>,
@@ -465,9 +513,12 @@ mod tests {
                 topic_creates: AtomicUsize::new(0),
                 stream_conflict: AtomicBool::new(false),
                 topic_conflict: AtomicBool::new(false),
+                existing_topic_expiry: AtomicU64::new(DEFAULT_MESSAGE_EXPIRY_MICROS),
+                existing_topic_max_size: AtomicU64::new(DEFAULT_MAX_TOPIC_SIZE_BYTES),
                 expire_first_message_token: AtomicBool::new(false),
                 fail_messages_500: AtomicBool::new(false),
                 return_202_accepted: AtomicBool::new(false),
+                redirect_messages: AtomicBool::new(false),
                 topology_missing: AtomicBool::new(false),
                 active_token: Mutex::new(String::new()),
                 received: Mutex::new(Vec::new()),
@@ -527,28 +578,54 @@ mod tests {
         }
     }
 
+    async fn mock_get_topic(
+        State(state): State<Arc<MockState>>,
+        headers: HeaderMap,
+    ) -> (StatusCode, Json<Value>) {
+        if !check_auth(&state, &headers).await {
+            return (StatusCode::UNAUTHORIZED, Json(json!({})));
+        }
+        (
+            StatusCode::OK,
+            Json(json!({
+                "message_expiry": state.existing_topic_expiry.load(Ordering::SeqCst),
+                "max_topic_size": state.existing_topic_max_size.load(Ordering::SeqCst),
+            })),
+        )
+    }
+
+    async fn mock_redirect_target() -> StatusCode {
+        StatusCode::OK
+    }
+
     async fn mock_send_messages(
         State(state): State<Arc<MockState>>,
         headers: HeaderMap,
         Json(body): Json<Value>,
-    ) -> StatusCode {
+    ) -> axum::response::Response {
+        if state.redirect_messages.load(Ordering::SeqCst) {
+            let mut resp = StatusCode::SEE_OTHER.into_response();
+            resp.headers_mut()
+                .insert(header::LOCATION, HeaderValue::from_static("/redirected"));
+            return resp;
+        }
         if state.fail_messages_500.load(Ordering::SeqCst) {
-            return StatusCode::INTERNAL_SERVER_ERROR;
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
         if state.return_202_accepted.load(Ordering::SeqCst) {
-            return StatusCode::ACCEPTED;
+            return StatusCode::ACCEPTED.into_response();
         }
         if state
             .expire_first_message_token
             .swap(false, Ordering::SeqCst)
         {
-            return StatusCode::UNAUTHORIZED;
+            return StatusCode::UNAUTHORIZED.into_response();
         }
         if !check_auth(&state, &headers).await {
-            return StatusCode::UNAUTHORIZED;
+            return StatusCode::UNAUTHORIZED.into_response();
         }
         if state.topology_missing.load(Ordering::SeqCst) {
-            return StatusCode::NOT_FOUND;
+            return StatusCode::NOT_FOUND.into_response();
         }
         assert_eq!(body["partitioning"]["kind"], "balanced");
         let msgs = body["messages"].as_array().expect("messages array");
@@ -558,7 +635,7 @@ mod tests {
             let decoded = STANDARD.decode(encoded).expect("base64");
             received.push(String::from_utf8(decoded).expect("utf8"));
         }
-        StatusCode::CREATED
+        StatusCode::CREATED.into_response()
     }
 
     async fn spawn_mock(state: Arc<MockState>) -> String {
@@ -566,10 +643,12 @@ mod tests {
             .route("/users/login", post(mock_login))
             .route("/streams", post(mock_create_stream))
             .route("/streams/{stream}/topics", post(mock_create_topic))
+            .route("/streams/{stream}/topics/{topic}", get(mock_get_topic))
             .route(
                 "/streams/{stream}/topics/{topic}/messages",
                 post(mock_send_messages),
             )
+            .route("/redirected", get(mock_redirect_target))
             .with_state(state);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -587,7 +666,7 @@ mod tests {
             stream: "saltation".to_owned(),
             topic: "bank_events".to_owned(),
             partitions_count: 4,
-            message_expiry: DEFAULT_MESSAGE_EXPIRY_SECS,
+            message_expiry_micros: DEFAULT_MESSAGE_EXPIRY_MICROS,
             max_topic_size: DEFAULT_MAX_TOPIC_SIZE_BYTES,
         }
     }
@@ -611,6 +690,15 @@ mod tests {
         ]);
         assert!(IggyConfig::from_lookup(|k| zero_expiry.get(k).map(|v| (*v).to_owned())).is_err());
 
+        let overflow_expiry = HashMap::from([
+            ("IGGY_HTTP_URL", "http://iggy:3000"),
+            ("IGGY_PASSWORD", "pw"),
+            ("IGGY_MESSAGE_EXPIRY_SECS", "18446744073709551615"),
+        ]);
+        assert!(
+            IggyConfig::from_lookup(|k| overflow_expiry.get(k).map(|v| (*v).to_owned())).is_err()
+        );
+
         let zero_size = HashMap::from([
             ("IGGY_HTTP_URL", "http://iggy:3000"),
             ("IGGY_PASSWORD", "pw"),
@@ -630,7 +718,7 @@ mod tests {
         assert_eq!(cfg.stream, "saltation");
         assert_eq!(cfg.topic, "bank_events");
         assert_eq!(cfg.partitions_count, 4);
-        assert_eq!(cfg.message_expiry, DEFAULT_MESSAGE_EXPIRY_SECS);
+        assert_eq!(cfg.message_expiry_micros, 604_800_000_000);
         assert_eq!(cfg.max_topic_size, DEFAULT_MAX_TOPIC_SIZE_BYTES);
     }
 
@@ -662,10 +750,7 @@ mod tests {
             .await
             .clone()
             .expect("topic created");
-        assert_eq!(
-            topic_body["message_expiry"].as_u64(),
-            Some(DEFAULT_MESSAGE_EXPIRY_SECS)
-        );
+        assert_eq!(topic_body["message_expiry"].as_u64(), Some(604_800_000_000));
         assert_eq!(
             topic_body["max_topic_size"].as_u64(),
             Some(DEFAULT_MAX_TOPIC_SIZE_BYTES)
@@ -674,6 +759,22 @@ mod tests {
         assert_eq!(received.len(), 500);
         assert!(received[0].contains("\"saltation.log/1\""));
         assert!(received[499].contains("\"evt-499\""));
+    }
+
+    #[tokio::test]
+    async fn rejects_existing_topic_with_unbounded_retention() {
+        let state = MockState::new();
+        state.stream_conflict.store(true, Ordering::SeqCst);
+        state.topic_conflict.store(true, Ordering::SeqCst);
+        state.existing_topic_expiry.store(0, Ordering::SeqCst);
+        let url = spawn_mock(state).await;
+        let sink = IggySink::new(test_config(url)).expect("sink");
+        let rows = vec![("evt-1".to_owned(), "{}".to_owned())];
+        let err = sink
+            .publish_batch(&rows)
+            .await
+            .expect_err("unbounded existing topic must fail");
+        assert!(matches!(err, IggyError::InvalidResponse(_)));
     }
 
     #[tokio::test]
@@ -695,12 +796,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_202_accepted_and_5xx_and_connection_errors() {
+    async fn rejects_redirect_202_5xx_and_connection_errors() {
         let state = MockState::new();
-        state.return_202_accepted.store(true, Ordering::SeqCst);
+        state.redirect_messages.store(true, Ordering::SeqCst);
         let url = spawn_mock(state.clone()).await;
         let sink = IggySink::new(test_config(url)).expect("sink");
         let rows = vec![("evt-1".to_owned(), "{}".to_owned())];
+        let err_303 = sink
+            .publish_batch(&rows)
+            .await
+            .expect_err("303 redirect must not be followed into 200 OK");
+        assert!(matches!(err_303, IggyError::Status { status: 303, .. }));
+
+        state.redirect_messages.store(false, Ordering::SeqCst);
+        state.return_202_accepted.store(true, Ordering::SeqCst);
         let err_202 = sink
             .publish_batch(&rows)
             .await

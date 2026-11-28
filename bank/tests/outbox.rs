@@ -252,10 +252,12 @@ async fn dual_sink_outage_and_recovery() {
     use std::sync::atomic::Ordering;
 
     use axum::extract::State;
-    use axum::routing::post;
+    use axum::http::{HeaderValue, header};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
     use axum::{Json, Router};
     use bank::features::outbox_relay::iggy::{
-        DEFAULT_MAX_TOPIC_SIZE_BYTES, DEFAULT_MESSAGE_EXPIRY_SECS, IggyConfig, IggySink,
+        DEFAULT_MAX_TOPIC_SIZE_BYTES, DEFAULT_MESSAGE_EXPIRY_MICROS, IggyConfig, IggySink,
     };
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
@@ -279,13 +281,23 @@ async fn dual_sink_outage_and_recovery() {
         StatusCode::CREATED
     }
 
+    async fn redirect_target() -> StatusCode {
+        StatusCode::OK
+    }
+
     async fn send_messages(
         State(mock): State<Arc<MockIggy>>,
         Json(body): Json<Value>,
-    ) -> StatusCode {
+    ) -> axum::response::Response {
         let code = mock.publish_status.load(Ordering::SeqCst);
+        if code == 303 {
+            let mut resp = StatusCode::SEE_OTHER.into_response();
+            resp.headers_mut()
+                .insert(header::LOCATION, HeaderValue::from_static("/redirected"));
+            return resp;
+        }
         if code != 201 {
-            return StatusCode::from_u16(code).expect("status");
+            return StatusCode::from_u16(code).expect("status").into_response();
         }
         let msgs = body["messages"].as_array().expect("messages");
         let mut payloads = mock.payloads.lock().await;
@@ -295,7 +307,7 @@ async fn dual_sink_outage_and_recovery() {
             let val: Value = serde_json::from_slice(&raw).expect("json");
             payloads.push(val);
         }
-        StatusCode::CREATED
+        StatusCode::CREATED.into_response()
     }
 
     let api = api().await;
@@ -314,6 +326,7 @@ async fn dual_sink_outage_and_recovery() {
             "/streams/{stream}/topics/{topic}/messages",
             post(send_messages),
         )
+        .route("/redirected", get(redirect_target))
         .with_state(mock.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -328,7 +341,7 @@ async fn dual_sink_outage_and_recovery() {
         stream: "saltation".to_owned(),
         topic: "bank_events".to_owned(),
         partitions_count: 4,
-        message_expiry: DEFAULT_MESSAGE_EXPIRY_SECS,
+        message_expiry_micros: DEFAULT_MESSAGE_EXPIRY_MICROS,
         max_topic_size: DEFAULT_MAX_TOPIC_SIZE_BYTES,
     })
     .expect("sink");
@@ -356,6 +369,16 @@ async fn dual_sink_outage_and_recovery() {
     assert!(
         outbox_count(&api).await >= 60,
         "OUTBOX rows must remain after 202 Accepted"
+    );
+
+    mock.publish_status.store(303, Ordering::SeqCst);
+    let err_303 = outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect_err("303 redirect must not delete OUTBOX rows");
+    assert!(matches!(err_303, outbox_relay::RelayError::Iggy(_)));
+    assert!(
+        outbox_count(&api).await >= 60,
+        "OUTBOX rows must remain after 303 redirect"
     );
 
     mock.publish_status.store(201, Ordering::SeqCst);

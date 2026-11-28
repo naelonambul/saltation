@@ -141,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
                 stream = %cfg.stream,
                 topic = %cfg.topic,
                 partitions = cfg.partitions_count,
-                message_expiry = cfg.message_expiry,
+                message_expiry_micros = cfg.message_expiry_micros,
                 max_topic_size = cfg.max_topic_size,
                 "outbox relay dual-sink enabled for Apache Iggy"
             );

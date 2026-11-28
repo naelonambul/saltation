@@ -168,6 +168,28 @@ class RuntimePhaseTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetError, "duplicate container in Docker inventory"):
             self.phase([bank], [connector, connector])
 
+    def test_runtime_platform_inventory_uses_merged_driver_and_platform_cap(self):
+        members = [
+            container("oracle", nano=1_050_000_000, memory=6144 * MIB),
+            container("mongo", nano=450_000_000, memory=3072 * MIB),
+            container("bank", nano=1_150_000_000, memory=1024 * MIB),
+            container("web", nano=50_000_000, memory=128 * MIB),
+            container("alloy", nano=50_000_000, memory=256 * MIB),
+            container("loki", nano=100_000_000, memory=768 * MIB),
+            container("prometheus", nano=100_000_000, memory=768 * MIB),
+            container("grafana", nano=100_000_000, memory=256 * MIB),
+            container("iggy", nano=250_000_000, memory=512 * MIB),
+        ]
+        edge = container("edge", project="", nano=150_000_000, memory=128 * MIB)
+        rendered = {"services": {"loadtest": rendered_service("tools", "0.55", 768 * MIB)}}
+        with patch.object(budget, "render_compose", return_value=rendered) as render_mock:
+            phase, total = budget.runtime_phase(
+                "saltation", members, [edge], planned_tool="loadtest"
+            )
+        render_mock.assert_called_once_with(include_platform=True)
+        self.assertEqual(phase, "platform-loadtest")
+        self.assertEqual(total, (Fraction(4), 13824 * MIB))
+
 
 class RuntimeCliTests(unittest.TestCase):
     def test_inventory_declaration_and_inputs_are_validated(self):
