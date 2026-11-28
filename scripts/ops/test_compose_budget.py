@@ -168,7 +168,7 @@ class RuntimePhaseTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetError, "duplicate container in Docker inventory"):
             self.phase([bank], [connector, connector])
 
-    def test_runtime_platform_inventory_uses_merged_driver_and_platform_cap(self):
+    def test_runtime_platform_inventory_uses_explicit_driver_compose_selection(self):
         members = [
             container("oracle", nano=1_050_000_000, memory=6144 * MIB),
             container("mongo", nano=450_000_000, memory=3072 * MIB),
@@ -181,12 +181,18 @@ class RuntimePhaseTests(unittest.TestCase):
             container("iggy", nano=250_000_000, memory=512 * MIB),
         ]
         edge = container("edge", project="", nano=150_000_000, memory=128 * MIB)
-        rendered = {"services": {"loadtest": rendered_service("tools", "0.55", 768 * MIB)}}
-        with patch.object(budget, "render_compose", return_value=rendered) as render_mock:
+        core_rendered = {"services": {"loadtest": rendered_service("tools", "0.65", 768 * MIB)}}
+        with patch.object(budget, "render_compose", return_value=core_rendered) as core_mock:
+            with self.assertRaisesRegex(budget.BudgetError, "platform-loadtest exceeds budget"):
+                budget.runtime_phase("saltation", members, [edge], planned_tool="loadtest")
+        core_mock.assert_called_once_with(include_platform=False)
+
+        overlay_rendered = {"services": {"loadtest": rendered_service("tools", "0.55", 768 * MIB)}}
+        with patch.object(budget, "render_compose", return_value=overlay_rendered) as overlay_mock:
             phase, total = budget.runtime_phase(
-                "saltation", members, [edge], planned_tool="loadtest"
+                "saltation", members, [edge], planned_tool="loadtest", plan_platform=True
             )
-        render_mock.assert_called_once_with(include_platform=True)
+        overlay_mock.assert_called_once_with(include_platform=True)
         self.assertEqual(phase, "platform-loadtest")
         self.assertEqual(total, (Fraction(4), 13824 * MIB))
 

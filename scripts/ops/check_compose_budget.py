@@ -240,7 +240,7 @@ def runtime_inventory(project, connectors):
     return project_containers, containers[len(project_ids):]
 
 
-def runtime_phase(project, containers, connectors, planned_tool=None):
+def runtime_phase(project, containers, connectors, planned_tool=None, plan_platform=False):
     seen_ids = set()
     project_limits = {}
     external_limits = []
@@ -275,7 +275,7 @@ def runtime_phase(project, containers, connectors, planned_tool=None):
     if planned_tool:
         if active_tools:
             raise BudgetError("a tool is already active before the proposed launch")
-        driver = render_compose(include_platform=is_platform)["services"][planned_tool]
+        driver = render_compose(include_platform=plan_platform)["services"][planned_tool]
         proposed = static_limits(planned_tool, driver)
         project_limits[planned_tool] = Limits(Fraction(proposed.cpu), proposed.memory)
     phase = planned_tool or (active_tools[0] if active_tools else "server")
@@ -325,6 +325,11 @@ def parse_args(argv):
                "Supply the full external connector inventory for a host-wide Saltation check.",
     )
     runtime.add_argument("--plan-driver", choices=TOOLS, help="include proposed single tool in the preflight")
+    runtime.add_argument(
+        "--platform",
+        action="store_true",
+        help="use merged compose.yml + platform.yml limits when evaluating --plan-driver",
+    )
     runtime.add_argument("--effective", action="store_true", help="read cgroup v2 on the local Linux Docker host")
     runtime.add_argument("--project", default="saltation", help="Compose project (default: saltation)")
     external = runtime.add_mutually_exclusive_group(required=True)
@@ -356,7 +361,9 @@ def main(argv=None):
             results.update(static_platform_matrix(render_compose(include_platform=True)))
         else:
             containers, connectors = runtime_inventory(args.project, args.external_connector)
-            phase, total = runtime_phase(args.project, containers, connectors, args.plan_driver)
+            phase, total = runtime_phase(
+                args.project, containers, connectors, args.plan_driver, args.platform
+            )
             if "partial inventory" in phase:
                 raise BudgetError("partial inventory cannot establish a phase budget")
             if args.effective:

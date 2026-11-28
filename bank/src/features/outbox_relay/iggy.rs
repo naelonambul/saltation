@@ -34,8 +34,10 @@ fn parse_positive_u64(raw: Option<String>, name: &str, default: u64) -> Result<u
                 .trim()
                 .parse()
                 .map_err(|_| format!("{name} must be a positive integer, got {v}"))?;
-            if parsed == 0 {
-                return Err(format!("{name} must be at least 1"));
+            if parsed == 0 || parsed == u64::MAX {
+                return Err(format!(
+                    "{name} must be a finite positive integer less than u64::MAX"
+                ));
             }
             Ok(parsed)
         }
@@ -315,7 +317,7 @@ impl IggySink {
             .map_err(|_| IggyError::InvalidResponse("topic details response invalid"))?;
         let expiry = details.message_expiry.unwrap_or(0);
         let max_size = details.max_topic_size.unwrap_or(0);
-        if expiry == 0 || max_size == 0 {
+        if expiry == 0 || expiry == u64::MAX || max_size == 0 || max_size == u64::MAX {
             return Err(IggyError::InvalidResponse(
                 "existing topic has unbounded retention",
             ));
@@ -706,6 +708,15 @@ mod tests {
         ]);
         assert!(IggyConfig::from_lookup(|k| zero_size.get(k).map(|v| (*v).to_owned())).is_err());
 
+        let unlimited_size = HashMap::from([
+            ("IGGY_HTTP_URL", "http://iggy:3000"),
+            ("IGGY_PASSWORD", "pw"),
+            ("IGGY_MAX_TOPIC_SIZE_BYTES", "18446744073709551615"),
+        ]);
+        assert!(
+            IggyConfig::from_lookup(|k| unlimited_size.get(k).map(|v| (*v).to_owned())).is_err()
+        );
+
         let valid = HashMap::from([
             ("IGGY_HTTP_URL", "http://iggy:3000/"),
             ("IGGY_PASSWORD", "pw"),
@@ -763,18 +774,28 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_existing_topic_with_unbounded_retention() {
-        let state = MockState::new();
-        state.stream_conflict.store(true, Ordering::SeqCst);
-        state.topic_conflict.store(true, Ordering::SeqCst);
-        state.existing_topic_expiry.store(0, Ordering::SeqCst);
-        let url = spawn_mock(state).await;
-        let sink = IggySink::new(test_config(url)).expect("sink");
-        let rows = vec![("evt-1".to_owned(), "{}".to_owned())];
-        let err = sink
-            .publish_batch(&rows)
-            .await
-            .expect_err("unbounded existing topic must fail");
-        assert!(matches!(err, IggyError::InvalidResponse(_)));
+        for (expiry, max_size) in [
+            (0, DEFAULT_MAX_TOPIC_SIZE_BYTES),
+            (u64::MAX, DEFAULT_MAX_TOPIC_SIZE_BYTES),
+            (DEFAULT_MESSAGE_EXPIRY_MICROS, 0),
+            (DEFAULT_MESSAGE_EXPIRY_MICROS, u64::MAX),
+        ] {
+            let state = MockState::new();
+            state.stream_conflict.store(true, Ordering::SeqCst);
+            state.topic_conflict.store(true, Ordering::SeqCst);
+            state.existing_topic_expiry.store(expiry, Ordering::SeqCst);
+            state
+                .existing_topic_max_size
+                .store(max_size, Ordering::SeqCst);
+            let url = spawn_mock(state).await;
+            let sink = IggySink::new(test_config(url)).expect("sink");
+            let rows = vec![("evt-1".to_owned(), "{}".to_owned())];
+            let err = sink
+                .publish_batch(&rows)
+                .await
+                .expect_err("unbounded existing topic must fail");
+            assert!(matches!(err, IggyError::InvalidResponse(_)));
+        }
     }
 
     #[tokio::test]
