@@ -85,7 +85,7 @@ scp -B -i "$pdir\id_ed25519" `
 
 `bank` publishes canonical `saltation.log/1` JSON to Iggy at `saltation/bank_events` and continues writing to MongoDB `bank_logs.events` in Phase 1 Dual-Sink mode. Native x86-64 VMs and OCI ARM64 containers use the same [Iceberg sink patch](../iggy-connect/patches/iceberg-sink-raw-bronze.patch), [connectors config](../iggy-connect/config.toml), and [sink config](../iggy-connect/sinks/iceberg.toml). The patched sink consumes raw messages, stringifies `payload`, and preserves the incoming UTF-8 JSON byte for byte in `raw_json`. It appends to `bronze.raw_bank_events` through the Lakekeeper Iceberg REST catalog, with Parquet data in the RustFS bucket `saltation-lake`.
 
-Add one or more Ubuntu 24.04 x86-64 VMs to the `iggy` inventory group in `vms.tfvars.json`. For Stage 10 v2, add one Ubuntu 24.04 x86-64 VM to the `lakehouse` group. The Lakehouse playbook uses that guest's `ansible_host` for service traffic. If the guest has a separate service address, pass `-e "lake_lan_ip=<lake-lan-ip>"` when running `lakehouse.yml`.
+Add one or more Ubuntu 24.04 x86-64 VMs to the `iggy` inventory group in `vms.tfvars.json`. For Stage 10 v2, add one Ubuntu 24.04 x86-64 VM to the `lake` group. The Lakehouse playbook uses that guest's `ansible_host` for service traffic. If the guest has a separate service address, pass `-e "lake_lan_ip=<lake-lan-ip>"` when running `lakehouse.yml`.
 
 Set these keys as single-line YAML strings in the private `~/.config/saltation-lab/secrets.yml` on `lab-controller`.
 
@@ -93,7 +93,7 @@ Set these keys as single-line YAML strings in the private `~/.config/saltation-l
 - `rustfs_access_key` and `rustfs_secret_key` authenticate RustFS clients, including bootstrap and the sink. Update the Lakekeeper warehouse's stored S3 credential when rotating these keys.
 - `lakekeeper_pg_password` authenticates Lakekeeper to its PostgreSQL role. Keep `lakekeeper_pg_encryption_key` stable across redeployments that reuse the catalog database.
 
-PostgreSQL 16 listens on `127.0.0.1:5432` inside the Lakehouse VM. Restrict TCP `8181` (Lakekeeper) and `9000` (RustFS) to the Iggy VMs and trusted Lakehouse clients. Restrict `9102` to trusted metrics collectors. The RustFS console, table-catalog credential vending, and scanner are disabled. Lakekeeper handles Iceberg catalog operations, and the connectors HTTP API is disabled. [RustFS 1.0.7](https://github.com/rustfs/rustfs/releases/tag/1.0.7) · [Lakekeeper v0.15.1](https://github.com/lakekeeper/lakekeeper/releases/tag/v0.15.1)
+PostgreSQL 16 listens on `127.0.0.1:5432` inside the Lakehouse VM. Before starting RustFS and Lakekeeper, the playbook activates and verifies a persistent nftables allowlist on the `lake` host. It permits SSH on TCP `22` and limits TCP `9000` (RustFS), `8181` (Lakekeeper), and `9102` (metrics) to loopback, the `iggy` hosts' `ansible_host` IPs, and the current Ansible SSH peer. Use `lakehouse_allowed_cidrs` to add trusted addresses or CIDRs to all three ports. Set `lakehouse_allowed_sources` to the Iggy VMs' service-traffic IPs if those differ from their inventory IPs. The RustFS console, table-catalog credential vending, and scanner are disabled. Lakekeeper handles Iceberg catalog operations, and the connectors HTTP API is disabled. [RustFS 1.0.7](https://github.com/rustfs/rustfs/releases/tag/1.0.7) · [Lakekeeper v0.15.1](https://github.com/lakekeeper/lakekeeper/releases/tag/v0.15.1)
 
 ### Deploy
 
@@ -137,17 +137,26 @@ systemctl is-active iggy-server.service iggy-connectors.service
 sudo journalctl -u iggy-connectors.service -n 50 --no-pager
 ```
 
-On the Lakehouse VM, verify the PostgreSQL listener with `sudo ss -ltn 'sport = :5432'` and check `systemctl is-active postgresql@16-main.service rustfs.service lakekeeper.service`. From a trusted client, set `LAKE_LAN_IP` to the address used by the playbook and check both services and the catalog table.
+On the Lakehouse VM, verify the PostgreSQL listener with `sudo ss -ltn 'sport = :5432'` and check `systemctl is-active saltation-lake-firewall.service postgresql@16-main.service rustfs.service lakekeeper.service`. Inspect the live allowlist with `sudo nft list table inet saltation_lake`. From an `iggy` VM, set `LAKE_LAN_IP` to the address used by the playbook and check all three ports and the catalog table.
 
 ```bash
 set -euo pipefail
 lake="${LAKE_LAN_IP:?Set LAKE_LAN_IP}"
 curl -fsS "http://$lake:9000/health/ready"
 curl -fsS "http://$lake:8181/health"
+curl -fsS "http://$lake:9102/metrics" >/dev/null
 catalog="http://$lake:8181/catalog/v1"
 prefix=$(curl -fsS "$catalog/config?warehouse=saltation" | jq -er '(.overrides.prefix // .defaults.prefix // "saltation") | @uri')
 curl -fsS "$catalog/$prefix/namespaces/bronze/tables/raw_bank_events" \
   | jq -e '.metadata as $m | $m.schemas[] | select(."schema-id" == $m."current-schema-id")'
+```
+
+From an excluded LAN host, set the same `LAKE_LAN_IP` and run the TCP probes below. Each probe should time out while the checks from `iggy` succeed.
+
+```bash
+for port in 9000 8181 9102; do
+  nc -vz -w 3 "$LAKE_LAN_IP" "$port"
+done
 ```
 
 Generate a smoke event through the bank and query `bronze.raw_bank_events` by `event_id` with an Iceberg reader against the Lakekeeper `/catalog` endpoint and path-style S3 access to RustFS. Compare `raw_json` with the original Iggy message bytes and verify that `payload` contains the same JSON value as the original envelope, serialized as a string. Reconcile settled MongoDB and Bronze event IDs and replay missing events as needed. Use the Iggy VM's local broker HTTP endpoint at `http://127.0.0.1:3000` for the replay commands. [Bronze cutover and canonical replay](../../docs/dev-host.md#canonical-replay)

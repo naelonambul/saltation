@@ -130,6 +130,8 @@ Replace `saltation-edge` with the actual container name or ID. Repeat the option
 
 The bank publishes canonical `saltation.log/1` JSON to `saltation/bank_events` with zero Bronze wrapping. The shared sink under `infra/iggy-connect/` projects those bytes into `bronze.raw_bank_events`, stringifies `payload`, and preserves the incoming UTF-8 JSON verbatim in `raw_json`. Stage 9 Phase 1 Dual-Sink delivery to MongoDB `bank_logs.events` and Iggy continues.
 
+Stage 9 broker-only operators can still run `platform up -d iggy` with `IGGY_PASSWORD` as the only platform credential. For Stage 10, an empty RustFS key stops RustFS and Iggy Connect at startup. An empty catalog database password stops PostgreSQL even with an existing volume, and Lakekeeper requires both the database password and the encryption key to run `migrate` or `serve`.
+
 1. From the repository root, stop the generator or loadtest and keep both idle through cutover. In the private `infra/compose/.env`, set `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`, `CATALOG_PG_PASSWORD`, and `LAKEKEEPER_PG_ENCRYPTION_KEY`. Keep the encryption key stable across restarts. Keep `IGGY_HTTP_URL=http://iggy:3000` for an active Stage 9 deployment. For a fresh deployment set it after starting Iggy, then recreate the bank to pick up the setting. Clear any conflicting shell overrides.
 
    Apply the reduced core quotas before starting any lakehouse service. On a retry with lakehouse services already running, stop them using the rollback command below before applying quotas.
@@ -180,9 +182,9 @@ The bank publishes canonical `saltation.log/1` JSON to `saltation/bank_events` w
 3. Append small batches to the existing topic through the authenticated broker API. In a private operator directory, create `replay-body.json` with `partitioning` set to `{"kind":"balanced","value":""}` and a `messages` array of `{"id":0,"payload":"BASE64_EVENT_BYTES"}` objects. Use the broker's operator endpoint, normally `http://127.0.0.1:3001`, and an `IGGY_TOKEN` obtained from the authenticated broker login.
 
    ```sh
-   curl -fsS -X POST "${IGGY_HTTP_URL}/streams/saltation/topics/bank_events/messages" \
-     -H "Authorization: Bearer ${IGGY_TOKEN}" -H 'Content-Type: application/json' \
-     --data-binary @replay-body.json
+   printf 'header = "Authorization: Bearer %s"\n' "${IGGY_TOKEN}" |
+     curl -K - -fsS -X POST "${IGGY_HTTP_URL}/streams/saltation/topics/bank_events/messages" \
+       -H 'Content-Type: application/json' --data-binary @replay-body.json
    ```
 
 4. Requery Bronze by the replayed IDs and compare the payload and `raw_json` with the replay source. Bronze is append-only. Before retrying a batch, reconcile again and send only IDs still missing.

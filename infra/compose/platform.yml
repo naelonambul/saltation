@@ -66,8 +66,8 @@ services:
     user: "10001:10001"
     tmpfs: [/tmp]
     environment:
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-}
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ENABLE: "false"
       RUSTFS_TABLE_CATALOG_CREDENTIAL_VENDING: "disabled"
@@ -84,9 +84,17 @@ services:
   catalog-pg:
     image: postgres:18-alpine
     profiles: [platform]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        : "$${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must not be empty}"
+        exec docker-entrypoint.sh "$$@"
+      - --
+    command: [postgres]
     environment:
       POSTGRES_USER: ${CATALOG_PG_USER:-lakekeeper}
-      POSTGRES_PASSWORD: ${CATALOG_PG_PASSWORD:?}
+      POSTGRES_PASSWORD: ${CATALOG_PG_PASSWORD:-}
       POSTGRES_DB: ${CATALOG_PG_DB:-lakekeeper}
     volumes: [catalogpgdata:/var/lib/postgresql]
     healthcheck:
@@ -103,7 +111,7 @@ services:
   lakekeeper-migrate:
     image: quay.io/lakekeeper/catalog:v0.15.1
     profiles: [platform]
-    command: ["migrate"]
+    command: ["${CATALOG_PG_PASSWORD:+${LAKEKEEPER_PG_ENCRYPTION_KEY:+migrate}}"]
     restart: "no"
     depends_on:
       catalog-pg: { condition: service_healthy }
@@ -112,10 +120,10 @@ services:
       LAKEKEEPER__PG_HOST_W: catalog-pg
       LAKEKEEPER__PG_PORT: "5432"
       LAKEKEEPER__PG_USER: ${CATALOG_PG_USER:-lakekeeper}
-      LAKEKEEPER__PG_PASSWORD: ${CATALOG_PG_PASSWORD:?}
+      LAKEKEEPER__PG_PASSWORD: ${CATALOG_PG_PASSWORD:-}
       LAKEKEEPER__PG_DATABASE: ${CATALOG_PG_DB:-lakekeeper}
       LAKEKEEPER__PG_SSL_MODE: disable
-      LAKEKEEPER__PG_ENCRYPTION_KEY: ${LAKEKEEPER_PG_ENCRYPTION_KEY:?}
+      LAKEKEEPER__PG_ENCRYPTION_KEY: ${LAKEKEEPER_PG_ENCRYPTION_KEY:-}
     networks: [catalog_db]
     deploy:
       resources:
@@ -125,7 +133,7 @@ services:
   lakekeeper:
     image: quay.io/lakekeeper/catalog:v0.15.1
     profiles: [platform]
-    command: ["serve"]
+    command: ["${CATALOG_PG_PASSWORD:+${LAKEKEEPER_PG_ENCRYPTION_KEY:+serve}}"]
     depends_on:
       lakekeeper-migrate: { condition: service_completed_successfully }
     environment:
@@ -146,12 +154,20 @@ services:
     image: saltation/iggy-connect:local
     profiles: [platform]
     depends_on: [iggy, lakekeeper, rustfs]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        : "$${IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_ACCESS_KEY_ID:?RustFS access key must not be empty}"
+        : "$${IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_SECRET_ACCESS_KEY:?RustFS secret key must not be empty}"
+        exec /usr/local/bin/iggy-connectors "$$@"
+      - --
     environment:
       IGGY_CONNECTORS_CONFIG_PATH: /etc/iggy/connectors/config.toml
       IGGY_CONNECTORS_IGGY_USERNAME: ${IGGY_USERNAME:-iggy}
       IGGY_CONNECTORS_IGGY_PASSWORD: ${IGGY_PASSWORD:?}
-      IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?}
-      IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?}
+      IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-}
+      IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-}
     volumes:
       - ../iggy-connect/config.toml:/etc/iggy/connectors/config.toml:ro
       - ../iggy-connect/sinks/iceberg.toml:/etc/iggy/connectors/sinks/iceberg.toml:ro
