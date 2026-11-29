@@ -322,6 +322,7 @@ def test_failed_upload_does_not_publish_latest(config, catalog, s3):
         {"model_sha256": "different"},
         {"sha256": "different"},
         {"ai_ready_snapshot_id": 9007199254740997},
+        {"accuracy": True},
         "drop_feature_names",
         None,
         {"accuracy": float("nan")},
@@ -347,6 +348,27 @@ def test_published_version_conflict_preserves_objects(config, catalog, s3, metad
         smoke.run_smoke(config)
 
     assert [(path, body) for path, _, body in requests] == [(metadata_path, b"")]
+    assert objects == preexisting
+
+
+@pytest.mark.parametrize("tamper", ["missing", "corrupt"])
+def test_published_version_model_mismatch_preserves_objects(config, catalog, s3, tamper):
+    endpoint, requests, _, objects = s3
+    config = replace(config, s3_endpoint=endpoint)
+    published = smoke.run_smoke(config)
+    metadata_path = f"/saltation-lake/{published['metadata_key']}"
+    model_path = f"/saltation-lake/{published['model_key']}"
+    if tamper == "missing":
+        del objects[model_path]
+    else:
+        objects[model_path] = b"tampered-onnx-bytes"
+    preexisting = objects.copy()
+    requests.clear()
+
+    with pytest.raises(RuntimeError, match=f"[Mm]odel version {config.model_version}"):
+        smoke.run_smoke(config)
+
+    assert [(path, body) for path, _, body in requests] == [(metadata_path, b""), (model_path, b"")]
     assert objects == preexisting
 
 

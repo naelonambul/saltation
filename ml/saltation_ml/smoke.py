@@ -122,7 +122,7 @@ def run_smoke(config: MlConfig) -> dict:
     }
     summary = {**metadata, "model_key": model_key, "metadata_key": metadata_key}
 
-    expected_metadata = json.loads(json.dumps(metadata, sort_keys=True, allow_nan=False))
+    expected_metadata_json = json.dumps(metadata, sort_keys=True, allow_nan=False)
 
     def verify_published_metadata(raw: bytes) -> None:
         try:
@@ -131,7 +131,10 @@ def run_smoke(config: MlConfig) -> dict:
             raise RuntimeError(
                 f"Invalid published metadata for model version {config.model_version}"
             ) from error
-        if not isinstance(existing, dict) or existing != expected_metadata:
+        if (
+            not isinstance(existing, dict)
+            or json.dumps(existing, sort_keys=True, allow_nan=False) != expected_metadata_json
+        ):
             raise RuntimeError(
                 f"Model version {config.model_version} is already published with different metadata"
             )
@@ -139,6 +142,9 @@ def run_smoke(config: MlConfig) -> dict:
     published = get_object(config, metadata_key)
     if published is not None:
         verify_published_metadata(published)
+        existing_model = get_object(config, model_key)
+        if existing_model is None or hashlib.sha256(existing_model).hexdigest() != model_sha256:
+            raise RuntimeError(f"Model version {config.model_version} has missing or mismatched model bytes")
 
     archive = S3Archive(config)
     archive.put(snapshot_archive_key, parquet, "application/vnd.apache.parquet")
