@@ -43,7 +43,7 @@ Iceberg handles byte-identical repeated events by ID. If conflicting or malforme
 - `SALTATION_IT_PROJECT=saltation-it-classic-proof-01 scripts/dev/it-oracle.sh classic-e2e` runs the isolated synthetic ledger fixture, Kafka outage, checkpoint resume, replay and exact snapshot comparison. The proof requires empty Kafka and HDFS volumes. Data and logs are separate from regular services.
 - `python3 scripts/ops/check_compose_budget.py static --classic` checks candidate ceilings for server, generator, loadtest and Bronze phases. Run `python3 scripts/ops/check_compose_budget.py runtime --classic --project <project> --external-connector <name> --effective` on OCI to confirm effective cgroups. Include `--plan-driver bronze` to check the prospective batch with the storage services active. Do not run the baseline and classic deployment together on this host.
 
-CPU and RAM in `classic-limits.yml` are candidate ceilings pending representative OCI qualification. Complete the workload and ledger checks under these ceilings before using them in regular operation. Keep benchmark and reconciliation captures in ignored `.evidence/benchmarks/oci-classic-rollout/`.
+CPU and RAM in `classic-limits.yml` are candidate ceilings for the capped OCI repeat. The sizing run kept the existing core ceilings and measured the new services without Compose ceilings. YARN held the highest sustained batch CPU demand. Kafka, the DataNode and the Spark submit container needed more memory than the initial smoke estimates suggested. The candidate uses the measured memory peaks with headroom and moves some CPU budget from observability to the batch and delivery services. The capped repeat determines whether the CPU allotments can sustain the required load and batch behavior.
 
 ## OCI correctness evidence
 
@@ -51,4 +51,6 @@ The isolated ARM64 run passed the card and ATM ledger verifier. After Kafka was 
 
 The separate three-node Compose proof observed three Kafka replicas in sync, three live HDFS block replicas and three registered YARN NodeManagers. Kafka accepted writes and HDFS served reads with one broker, DataNode and NodeManager stopped. The three services rejoined. A Spark application also placed its driver and executor on different NodeManagers.
 
-Evidence is under `.evidence/benchmarks/oci-classic-rollout/e2e.p5E1Bf/` and `.evidence/benchmarks/oci-classic-rollout/topology/`.
+The OCI sizing run used the prescribed N-1 through N-3 offered-load schedules, with the driver in the isolated Compose project and the edge connector running. N-5 recorded zero close mismatches, duplicate movements and sign violations after each scenario. The driver missed scheduled dispatches, leaving N-1 through N-3 incomplete. The observed service containers stayed healthy without restarts or OOM kills during those runs. With the driver stopped, YARN completed Bronze snapshot `1362213850896199812` and the committed HDFS checkpoint matched the Kafka end offset `114408`.
+
+Evidence is under `.evidence/benchmarks/oci-classic-rollout/` in `e2e.p5E1Bf/`, `topology/` and `workload-measured/`. Keep raw Oracle results in that ignored directory.

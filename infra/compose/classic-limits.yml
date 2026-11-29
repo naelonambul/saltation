@@ -6,25 +6,41 @@ services:
   mongo:
     deploy:
       resources:
-        limits: {cpus: "0.35", memory: 3g}
+        limits: {cpus: "0.40", memory: 3g}
   bank:
     deploy:
       resources:
-        limits: {cpus: "1.15", memory: 1g}
+        limits: {cpus: "1.10", memory: 1g}
+  alloy:
+    deploy:
+      resources:
+        limits: {cpus: "0.04", memory: 256m}
+  loki:
+    deploy:
+      resources:
+        limits: {cpus: "0.06", memory: 768m}
+  prometheus:
+    deploy:
+      resources:
+        limits: {cpus: "0.06", memory: 768m}
+  grafana:
+    deploy:
+      resources:
+        limits: {cpus: "0.06", memory: 256m}
   kafka:
     deploy:
       resources:
-        limits: {cpus: "0.20", memory: 768m}
+        limits: {cpus: "0.22", memory: 896m}
   namenode:
     profiles: [bronze]
     deploy:
       resources:
-        limits: {cpus: "0.09", memory: 768m}
+        limits: {cpus: "0.10", memory: 768m}
   datanode:
     profiles: [bronze]
     deploy:
       resources:
-        limits: {cpus: "0.08", memory: 768m}
+        limits: {cpus: "0.10", memory: 1024m}
   resourcemanager:
     profiles: [bronze]
     deploy:
@@ -34,8 +50,8 @@ services:
     profiles: [bronze]
     deploy:
       resources:
-        limits: {cpus: "0.35", memory: 3584m}
+        limits: {cpus: "0.41", memory: 3584m}
   bronze:
     deploy:
       resources:
-        limits: {cpus: "0.15", memory: 896m}
+        limits: {cpus: "0.17", memory: 1152m}
