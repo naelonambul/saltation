@@ -157,6 +157,13 @@ def merge_batch(batch: DataFrame, batch_id: int) -> None:
                 raise ValueError(
                     f"conflicting raw JSON for Bronze event {conflict.event_id} in batch {batch_id}"
                 )
+            unseen = spark.sql(f"""
+                SELECT source.event_id FROM bronze_kafka_batch AS source
+                LEFT ANTI JOIN {TABLE} AS target ON source.event_id = target.event_id
+                LIMIT 1
+            """).first()
+            if unseen is None:
+                return
             spark.sql(f"""
                 MERGE INTO {TABLE} AS target
                 USING (

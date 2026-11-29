@@ -123,13 +123,25 @@ def test_invalid_record_aborts_batch_before_merge(projected_batch):
 def test_merge_uses_stable_kafka_position_and_leaves_existing_events_immutable(projected_batch):
     batch, events = projected_batch
     events.where.return_value.select.return_value.first.return_value = None
-    batch.sparkSession.sql.return_value.first.return_value = None
+    batch.sparkSession.sql.return_value.first.side_effect = [None, object()]
     merge_batch(batch, 1)
     statement = " ".join(batch.sparkSession.sql.call_args.args[0].split())
     assert "PARTITION BY event_id ORDER BY `partition`, `offset`" in statement
     assert "WHERE event_rank = 1" in statement
     assert statement.endswith("ON target.event_id = source.event_id WHEN NOT MATCHED THEN INSERT *")
     batch.sparkSession.sql.return_value.collect.assert_called_once()
+    batch.sparkSession.catalog.dropTempView.assert_called_once_with("bronze_kafka_batch")
+    events.unpersist.assert_called_once()
+
+
+def test_replay_skips_iceberg_commit_when_every_event_is_present(projected_batch):
+    batch, events = projected_batch
+    events.where.return_value.select.return_value.first.return_value = None
+    batch.sparkSession.sql.return_value.first.return_value = None
+    merge_batch(batch, 1)
+    assert batch.sparkSession.sql.call_count == 2
+    assert "LEFT ANTI JOIN" in batch.sparkSession.sql.call_args.args[0]
+    batch.sparkSession.sql.return_value.collect.assert_not_called()
     batch.sparkSession.catalog.dropTempView.assert_called_once_with("bronze_kafka_batch")
     events.unpersist.assert_called_once()
 
