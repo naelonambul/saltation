@@ -80,7 +80,7 @@ classic_await_empty() {
 }
 
 classic_spark() {
-  local log="$1" application
+  local log="$1" application attempt
   shift
   "${compose[@]}" --profile bronze run --rm -T bronze "$@" >"$log.submit.log" 2>&1 || return
   application=$(sed -nE 's/.*(application_[0-9]+_[0-9]+).*/\1/p' "$log.submit.log" | sort -u)
@@ -88,8 +88,14 @@ classic_spark() {
   "${compose[@]}" exec -T resourcemanager /opt/hadoop/bin/yarn application -status "$application" \
     >"$log.status.log" 2>&1 || return
   grep -Eq 'Final-State[[:space:]]*:[[:space:]]*SUCCEEDED' "$log.status.log" || return
-  "${compose[@]}" exec -T resourcemanager /opt/hadoop/bin/yarn logs -applicationId "$application" \
-    >"$log.yarn.log" 2>&1 || return
+  for attempt in {1..15}; do
+    if "${compose[@]}" exec -T resourcemanager /opt/hadoop/bin/yarn logs -applicationId "$application" \
+        >"$log.yarn.log" 2>&1 && grep -Fq 'LogAggregationType: AGGREGATED' "$log.yarn.log"; then
+      break
+    fi
+    if ((attempt == 15)); then return 1; fi
+    sleep 2
+  done
   if [[ "${1:-}" != --snapshot-id ]]; then
     grep -Fq 'Starting executor ID' "$log.yarn.log" || return
     sed -nE 's/^BRONZE_SNAPSHOT_ID=([0-9]+)$/\1/p' "$log.yarn.log"

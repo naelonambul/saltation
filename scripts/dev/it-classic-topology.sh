@@ -35,10 +35,11 @@ send_event() {
         kafka console-producer --topic "$topic" --command-property acks=all --sync
 }
 
-"${compose[@]}" up -d --build --wait --wait-timeout 300
+"${compose[@]}" build namenode
+"${compose[@]}" up -d --no-build --wait --wait-timeout 300
 await three_nodes
 kafka metadata-quorum describe --status
-kafka topics --create --topic "$topic" --partitions 1 --replication-factor 3 --config min.insync.replicas=2
+"${compose[@]}" exec -T kafka bash /opt/saltation/ensure-bank-topic.sh "$broker" "$topic" 3
 await three_isr
 send_event healthy
 
