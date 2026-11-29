@@ -53,4 +53,8 @@ The separate three-node Compose proof observed three Kafka replicas in sync, thr
 
 The OCI sizing run used the prescribed N-1 through N-3 offered-load schedules, with the driver in the isolated Compose project and the edge connector running. N-5 recorded zero close mismatches, duplicate movements and sign violations after each scenario. The driver missed scheduled dispatches, leaving N-1 through N-3 incomplete. The observed service containers stayed healthy without restarts or OOM kills during those runs. With the driver stopped, YARN completed Bronze snapshot `1362213850896199812` and the committed HDFS checkpoint matched the Kafka end offset `114408`.
 
-Evidence is under `.evidence/benchmarks/oci-classic-rollout/` in `e2e.p5E1Bf/`, `topology/` and `workload-measured/`. Keep raw Oracle results in that ignored directory.
+The capped, automated recovery test passed the ledger fixture, resumed at offset 23 and committed offset 25. A full replay retained snapshot `5067347274836587856`. The harness compared all 25 events across MongoDB, Kafka and Bronze and recovered the same Kafka bytes from Bronze. Effective cgroup checks included the edge connector and reported 3.90 vCPU for the Bronze phase and 3.84 vCPU for the load phase.
+
+The capped N-1 and N-2 repeats met the observed response and ledger checks and each missed one scheduled request. The original capped N-3 driver reached its memory limit and was OOM-killed. A fresh N-3 run used the new memory ceiling and default Python garbage collection and finished the workload without an OOM. Its Oracle verifier could not resolve every attempt outcome. OCI workload qualification remains incomplete.
+
+Evidence is under `.evidence/benchmarks/oci-classic-rollout/` in `e2e.p5E1Bf/`, `e2e.ubKoWD/`, `topology/`, `capped-runtime/`, `workload-measured/`, `workload-capped/` and `workload-capped-n3/`. Keep raw Oracle results in that ignored directory.
