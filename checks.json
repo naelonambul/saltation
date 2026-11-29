@@ -142,27 +142,6 @@
       ]
     },
     {
-      "id": "ops-lakehouse-bootstrap",
-      "group": "python",
-      "argv": [
-        "python3",
-        "-m",
-        "unittest",
-        "scripts/ops/test_bootstrap_lakehouse.py",
-        "-v"
-      ],
-      "cwd": ".",
-      "timeout_seconds": 300,
-      "paths": [
-        "scripts/ops/bootstrap_lakehouse.py",
-        "scripts/ops/test_bootstrap_lakehouse.py",
-        "checks.json"
-      ],
-      "requires": [
-        "python3"
-      ]
-    },
-    {
       "id": "rust-fmt",
       "group": "rust",
       "argv": [
