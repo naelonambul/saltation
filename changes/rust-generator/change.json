@@ -25,6 +25,14 @@
       "by": "naelonambul",
       "at": "2026-11-29T23:41:31Z",
       "note": "\uc2b9\uc778"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:eb6c21f469fdc4c45b58ad6b416805a4986c4b2c22f12ab22f1fa3e669f9c9e4",
+      "by": "naelonambul",
+      "at": "2026-11-29T23:42:22Z",
+      "write_scope_sha256": "sha256:9d7ded266be77a48c01087911358e9f1f6d4456d026d7489d00de76fe59d38e6",
+      "note": "\uc2b9\uc778"
     }
   ]
 }
