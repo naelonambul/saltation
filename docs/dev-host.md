@@ -208,7 +208,7 @@ python3 scripts/ops/check_compose_budget.py runtime --effective --platform --pla
   platform --profile pipelines run --rm --no-deps pipelines
 ```
 
-After the pipeline completes, set `AI_READY_SNAPSHOT_ID` to the reported `snapshot_id` and `MODEL_VERSION` to the version to archive.
+After the pipeline completes, set `AI_READY_SNAPSHOT_ID` to the reported `ai_ready_snapshot_id` and `MODEL_VERSION` to the version to archive.
 
 ```sh
 python3 scripts/ops/check_compose_budget.py runtime --effective --platform --plan-driver ml --external-connector saltation-edge &&

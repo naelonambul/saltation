@@ -15,6 +15,10 @@ class RejectRedirects(HTTPRedirectHandler):
 
 
 def sign_put(config: MlConfig, url: str, body: bytes, now: datetime) -> dict[str, str]:
+    return _sign_request(config, "PUT", url, body, now)
+
+
+def _sign_request(config: MlConfig, method: str, url: str, body: bytes, now: datetime) -> dict[str, str]:
     target = urlsplit(url)
     timestamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     date = timestamp[:8]
@@ -26,7 +30,7 @@ def sign_put(config: MlConfig, url: str, body: bytes, now: datetime) -> dict[str
     }
     signed_headers = ";".join(headers)
     canonical_headers = "".join(f"{name}:{value}\n" for name, value in headers.items())
-    canonical_request = "\n".join(("PUT", target.path, "", canonical_headers, signed_headers, payload_hash))
+    canonical_request = "\n".join((method, target.path, "", canonical_headers, signed_headers, payload_hash))
     scope = f"{date}/{config.s3_region}/s3/aws4_request"
     algorithm = "AWS4-HMAC-SHA256"
     string_to_sign = "\n".join(
@@ -74,3 +78,20 @@ class S3Archive:
     def put_json(self, key: str, value: dict) -> None:
         body = json.dumps(value, sort_keys=True, allow_nan=False).encode()
         self.put(key, body, "application/json")
+
+
+def get_object(config: MlConfig, key: str) -> bytes | None:
+    archive = S3Archive(config)
+    url = f"{archive.base_url}/{quote(key, safe='/')}"
+    headers = _sign_request(config, "GET", url, b"", datetime.now(UTC))
+    request = Request(url, headers=headers, method="GET")
+    try:
+        with archive.opener.open(request, timeout=15) as response:
+            if not 200 <= response.status < 300:
+                raise HTTPError(url, response.status, response.reason, response.headers, None)
+            return response.read()
+    except HTTPError as error:
+        error.close()
+        if error.code == 404:
+            return None
+        raise

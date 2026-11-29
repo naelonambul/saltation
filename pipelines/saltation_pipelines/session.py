@@ -53,14 +53,43 @@ def ensure_namespaces(
         _catalog_request(url, payload={"namespace": [namespace]}, allow_conflict=True)
 
 
-def get_table_snapshot_id(lakekeeper_url: str, warehouse: str, namespace: str, table: str) -> int:
+def _table_url(lakekeeper_url: str, warehouse: str, namespace: str, table: str) -> str:
     namespaces = _namespaces_url(lakekeeper_url, warehouse)
-    url = f"{namespaces}/{quote(namespace, safe='')}/tables/{quote(table, safe='')}"
+    return f"{namespaces}/{quote(namespace, safe='')}/tables/{quote(table, safe='')}"
+
+
+def get_table_snapshot_id(lakekeeper_url: str, warehouse: str, namespace: str, table: str) -> int:
+    url = _table_url(lakekeeper_url, warehouse, namespace, table)
     metadata = _catalog_request(url).get("metadata")
     snapshot_id = metadata.get("current-snapshot-id") if isinstance(metadata, dict) else None
     if type(snapshot_id) is not int or snapshot_id == -1:
         raise ValueError(f"{namespace}.{table} has no committed Iceberg snapshot")
     return snapshot_id
+
+
+def get_table_snapshot_state(
+    lakekeeper_url: str, warehouse: str, namespace: str, table: str
+) -> tuple[int | None, int | None]:
+    url = _table_url(lakekeeper_url, warehouse, namespace, table)
+    try:
+        metadata = _catalog_request(url).get("metadata")
+    except HTTPError as error:
+        if error.code == 404:
+            return None, None
+        raise
+    if not isinstance(metadata, dict):
+        raise ValueError(f"{namespace}.{table} has invalid Iceberg metadata")
+    snapshot_id = metadata.get("current-snapshot-id")
+    if snapshot_id is None or type(snapshot_id) is int and snapshot_id == -1:
+        return None, None
+    if type(snapshot_id) is int:
+        for snapshot in metadata.get("snapshots", []):
+            if snapshot["snapshot-id"] == snapshot_id:
+                parent_id = snapshot.get("parent-snapshot-id")
+                if parent_id is None or type(parent_id) is int:
+                    return snapshot_id, parent_id
+                break
+    raise ValueError(f"{namespace}.{table} has invalid Iceberg snapshot lineage")
 
 
 @contextmanager

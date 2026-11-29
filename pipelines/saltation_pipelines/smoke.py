@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING
 
 from .config import PipelineConfig
-from .session import get_table_snapshot_id
+from .session import get_table_snapshot_id, get_table_snapshot_state
 
 if TYPE_CHECKING:
     from pyspark.sql.connect.session import SparkSession
@@ -83,15 +83,21 @@ def run_smoke(spark: SparkSession, config: PipelineConfig) -> dict[str, int | st
     """).collect()
     spark.sql(f"INSERT OVERWRITE {GOLD} {gold_query(SILVER)}").collect()
 
+    feature_table = (config.lakekeeper_url, config.warehouse, FEATURES_NAMESPACE, FEATURES_TABLE)
+    before_snapshot_id, _ = get_table_snapshot_state(*feature_table)
     spark.sql(f"""
         CREATE TABLE IF NOT EXISTS {FEATURES} (
             channel_code BIGINT, event_type_code BIGINT, payload_len INT, is_night_kst INT, label INT
         ) USING iceberg
     """).collect()
     spark.sql(f"INSERT OVERWRITE {FEATURES} {features_query(SILVER)}").collect()
-    ai_ready_snapshot_id = get_table_snapshot_id(
-        config.lakekeeper_url, config.warehouse, FEATURES_NAMESPACE, FEATURES_TABLE
-    )
+    ai_ready_snapshot_id, parent_snapshot_id = get_table_snapshot_state(*feature_table)
+    if (
+        ai_ready_snapshot_id is None
+        or ai_ready_snapshot_id == before_snapshot_id
+        or parent_snapshot_id != before_snapshot_id
+    ):
+        raise RuntimeError("Concurrent write detected on ai_ready.smoke_features")
     ai_ready_rows = spark.sql(
         f"SELECT COUNT(*) FROM {FEATURES} VERSION AS OF {ai_ready_snapshot_id}"
     ).first()[0]

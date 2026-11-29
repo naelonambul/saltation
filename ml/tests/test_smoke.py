@@ -16,7 +16,7 @@ import pytest
 from onnxruntime import InferenceSession
 
 from saltation_ml import smoke
-from saltation_ml.archive import S3Archive, sign_put
+from saltation_ml.archive import S3Archive, get_object, sign_put
 from saltation_ml.cli import main
 from saltation_ml.config import MlConfig
 
@@ -56,6 +56,7 @@ def catalog(monkeypatch, rows):
 def s3(monkeypatch):
     requests = []
     responses = []
+    objects = {}
     threads = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -65,11 +66,16 @@ def s3(monkeypatch):
         def respond(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             requests.append((self.path, self.headers, body))
-            status = responses.pop(0) if responses else 200
+            default_status = 404 if self.command == "GET" and self.path not in objects else 200
+            status = responses.pop(0) if responses else default_status
+            if 200 <= status < 300 and self.command == "PUT":
+                objects[self.path] = body
             self.send_response(status)
             if 300 <= status < 400:
                 self.send_header("Location", "http://redirect.test/redirected")
             self.end_headers()
+            if 200 <= status < 300 and self.command == "GET":
+                self.wfile.write(objects[self.path])
 
         do_PUT = respond
         do_GET = respond
@@ -92,7 +98,7 @@ def s3(monkeypatch):
         monkeypatch.setattr(HTTPConnection, "connect", connect)
         monkeypatch.setenv("http_proxy", "http://proxy.test:3128")
         monkeypatch.setenv("no_proxy", "")
-        yield "http://rustfs.test:9000", requests, responses
+        yield "http://rustfs.test:9000", requests, responses, objects
         for worker in threads:
             worker.join(timeout=5)
 
@@ -197,7 +203,7 @@ def test_sigv4_matches_repository_reference(config):
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_s3_put_rejects_redirects(config, s3, status):
-    endpoint, requests, responses = s3
+    endpoint, requests, responses, _ = s3
     responses.append(status)
     with pytest.raises(HTTPError) as result:
         S3Archive(replace(config, s3_endpoint=endpoint)).put(
@@ -208,7 +214,7 @@ def test_s3_put_rejects_redirects(config, s3, status):
 
 
 def test_signed_object_put_uses_escaped_path_and_body(config, monkeypatch, s3):
-    endpoint, requests, _ = s3
+    endpoint, requests, _, _ = s3
     clock = Mock(wraps=datetime)
     clock.now.return_value = datetime(2026, 5, 6, 7, 8, 9, tzinfo=UTC)
     monkeypatch.setattr("saltation_ml.archive.datetime", clock)
@@ -223,19 +229,21 @@ def test_signed_object_put_uses_escaped_path_and_body(config, monkeypatch, s3):
     )
 
 
-def test_archive_opener_rejects_get_redirect(config, s3):
-    endpoint, requests, responses = s3
-    responses.append(302)
-    archive = S3Archive(replace(config, s3_endpoint=endpoint))
-    with pytest.raises(HTTPError) as result, archive.opener.open(f"{endpoint}/original", timeout=5):
-        pytest.fail("Expected HTTP redirect rejection")
-    result.value.close()
-    assert result.value.code == 302
-    assert [path for path, _, _ in requests] == ["/original"]
+@pytest.mark.parametrize("status", [302, 403, 503])
+def test_get_object_rejects_redirects_and_other_errors(config, s3, status):
+    endpoint, requests, responses, _ = s3
+    responses.append(status)
+    with pytest.raises(HTTPError) as result:
+        get_object(replace(config, s3_endpoint=endpoint), "models/a b/metadata.json")
+    assert result.value.code == status
+    ((path, headers, body),) = requests
+    assert path == "/saltation-lake/models/a%20b/metadata.json"
+    assert body == b""
+    assert headers["X-Amz-Content-Sha256"] == hashlib.sha256(b"").hexdigest()
 
 
 def test_cli_archives_exact_snapshot_and_publishes_latest_last(monkeypatch, capsys, catalog, rows, s3):
-    endpoint, requests, _ = s3
+    endpoint, requests, _, _ = s3
     monkeypatch.setenv("RUSTFS_ACCESS_KEY", "test-access")
     monkeypatch.setenv("RUSTFS_SECRET_KEY", "test-secret")
     snapshot_id = 9007199254740997
@@ -252,13 +260,15 @@ def test_cli_archives_exact_snapshot_and_publishes_latest_last(monkeypatch, caps
         "models/candidate/metadata.json",
         "models/latest.json",
     ]
-    assert [path for path, _, _ in requests] == [f"/saltation-lake/{key}" for key in expected_keys]
+    assert [path for path, _, _ in requests] == [
+        f"/saltation-lake/{key}" for key in [expected_keys[3], *expected_keys]
+    ]
     for _, headers, body in requests:
         assert headers["Host"] == "rustfs.test:9000"
         assert "Credential=test-access/" in headers["Authorization"]
         assert headers["X-Amz-Content-Sha256"] == hashlib.sha256(body).hexdigest()
 
-    parquet, manifest_json, model, metadata_json, latest_json = (body for _, _, body in requests)
+    parquet, manifest_json, model, metadata_json, latest_json = (body for _, _, body in requests[1:])
     assert pq.read_table(pa.BufferReader(parquet)).equals(rows)
     assert json.loads(manifest_json) == {
         "snapshot_id": snapshot_id,
@@ -284,10 +294,48 @@ def test_cli_archives_exact_snapshot_and_publishes_latest_last(monkeypatch, caps
 
 
 def test_failed_upload_does_not_publish_latest(config, catalog, s3):
-    endpoint, requests, responses = s3
-    responses.extend([200, 200, 200, 503])
+    endpoint, requests, responses, _ = s3
+    responses.extend([404, 200, 200, 200, 503])
     with pytest.raises(HTTPError) as result:
         smoke.run_smoke(replace(config, s3_endpoint=endpoint))
     assert result.value.code == 503
-    assert len(requests) == 4
+    assert len(requests) == 5
     assert requests[-1][0] == "/saltation-lake/models/smoke-v1/metadata.json"
+
+
+@pytest.mark.parametrize(
+    "metadata_updates",
+    [
+        {"model_sha256": "different"},
+        {"ai_ready_snapshot_id": 9007199254740997},
+        None,
+        {"accuracy": float("nan")},
+    ],
+)
+def test_published_version_conflict_preserves_objects(config, catalog, s3, metadata_updates):
+    endpoint, requests, _, objects = s3
+    config = replace(config, s3_endpoint=endpoint)
+    published = smoke.run_smoke(config)
+    metadata_path = f"/saltation-lake/{published['metadata_key']}"
+    metadata = json.loads(objects[metadata_path])
+    objects[metadata_path] = (
+        b"{invalid" if metadata_updates is None else json.dumps(metadata | metadata_updates).encode()
+    )
+    preexisting = objects.copy()
+    requests.clear()
+
+    with pytest.raises(RuntimeError, match=f"[Mm]odel version {config.model_version}"):
+        smoke.run_smoke(config)
+
+    assert [(path, body) for path, _, body in requests] == [(metadata_path, b"")]
+    assert objects == preexisting
+
+
+def test_identical_published_version_retry_succeeds(config, catalog, s3):
+    endpoint, _, _, objects = s3
+    config = replace(config, s3_endpoint=endpoint)
+    published = smoke.run_smoke(config)
+    preexisting = objects.copy()
+
+    assert smoke.run_smoke(config) == published
+    assert objects == preexisting

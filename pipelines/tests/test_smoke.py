@@ -1,7 +1,7 @@
 import os
 from contextlib import contextmanager
 from datetime import date
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from urllib.error import HTTPError
 from zlib import crc32
 
@@ -131,6 +131,32 @@ def test_snapshot_must_be_committed_integer(monkeypatch, invalid):
         session.get_table_snapshot_id("http://lakekeeper:8181", "saltation", "ai_ready", "features")
 
 
+@pytest.mark.parametrize(
+    ("table_response", "expected"),
+    [
+        (HTTPError("http://lakekeeper:8181", 404, "Not Found", {}, None), (None, None)),
+        ({"metadata": {"current-snapshot-id": -1}}, (None, None)),
+        ({"metadata": {}}, (None, None)),
+        ({"metadata": {"current-snapshot-id": 31, "snapshots": [{"snapshot-id": 31}]}}, (31, None)),
+        (
+            {
+                "metadata": {
+                    "current-snapshot-id": 47,
+                    "snapshots": [{"snapshot-id": 47, "parent-snapshot-id": 31}, {"snapshot-id": 55}],
+                }
+            },
+            (47, 31),
+        ),
+    ],
+)
+def test_table_snapshot_state(monkeypatch, table_response, expected):
+    request = Mock(side_effect=[{}, table_response])
+    monkeypatch.setattr(session, "_catalog_request", request)
+    assert session.get_table_snapshot_state(
+        "http://lakekeeper:8181", "saltation", "ai_ready", "features"
+    ) == (expected)
+
+
 def test_cli_emits_summary(credentials, monkeypatch, capsys):
     for name, value in credentials.items():
         monkeypatch.setenv(name, value)
@@ -150,10 +176,12 @@ def test_cli_emits_summary(credentials, monkeypatch, capsys):
     assert capsys.readouterr().out == '{"status": "ok", "ai_ready_snapshot_id": 99}\n'
 
 
-def test_smoke_summary_counts_the_feature_snapshot(credentials, monkeypatch):
+@pytest.mark.parametrize("before_snapshot_id", [None, 39])
+def test_smoke_summary_counts_the_feature_snapshot(credentials, monkeypatch, before_snapshot_id):
     config = PipelineConfig.from_args([], environ=credentials)
-    snapshots = Mock(side_effect=[31, 47])
-    monkeypatch.setattr(smoke, "get_table_snapshot_id", snapshots)
+    monkeypatch.setattr(smoke, "get_table_snapshot_id", Mock(return_value=31))
+    snapshots = Mock(side_effect=[(before_snapshot_id, None), (47, before_snapshot_id)])
+    monkeypatch.setattr(smoke, "get_table_snapshot_state", snapshots)
     spark = Mock()
     spark.sql.return_value.first.side_effect = [(5,), (4,)]
     spark.table.return_value.count.side_effect = [4, 2]
@@ -171,6 +199,28 @@ def test_smoke_summary_counts_the_feature_snapshot(credentials, monkeypatch):
     merge = next(statement for statement in statements if "MERGE INTO" in statement)
     assert f"FROM {smoke.BRONZE} VERSION AS OF 31" in merge
     assert statements[-1] == f"SELECT COUNT(*) FROM {smoke.FEATURES} VERSION AS OF 47"
+
+
+def test_smoke_rejects_intervening_feature_commit(credentials, monkeypatch):
+    config = PipelineConfig.from_args([], environ=credentials)
+    monkeypatch.setattr(smoke, "get_table_snapshot_id", Mock(return_value=31))
+    snapshots = Mock(side_effect=[(39, None), (47, 43)])
+    monkeypatch.setattr(smoke, "get_table_snapshot_state", snapshots)
+    spark = Mock()
+    spark.attach_mock(snapshots, "feature_snapshot")
+    spark.sql.return_value.first.return_value = (5,)
+
+    with pytest.raises(RuntimeError, match=r"^Concurrent write detected on ai_ready\.smoke_features$"):
+        smoke.run_smoke(spark, config)
+
+    feature_args = (config.lakekeeper_url, config.warehouse, "ai_ready", "smoke_features")
+    overwrite = f"INSERT OVERWRITE {smoke.FEATURES} {features_query(smoke.SILVER)}"
+    assert spark.mock_calls[-6] == call.feature_snapshot(*feature_args)
+    assert spark.mock_calls[-3:] == [
+        call.sql(overwrite),
+        call.sql().collect(),
+        call.feature_snapshot(*feature_args),
+    ]
 
 
 def test_sail_smoke_transforms(credentials):

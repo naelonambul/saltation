@@ -189,7 +189,7 @@ foreach ($project in 'pipelines', 'ml') {
 
 The playbook defaults to the Lakehouse VM's `ansible_host`. If you set `lake_lan_ip` during Stage 10 deployment, pass the same override to `sail.yml`. The playbook reads the RustFS keys from the private lab secrets file and writes root-only job environments. Each wrapper starts its own systemd scope with a `2G` memory cap by default. Set `sail_memory_max` at deployment to override that cap.
 
-On the Sail VM, run `sudo saltation-pipelines` after Bronze has data. Set `AI_READY_SNAPSHOT_ID` to its emitted `snapshot_id` and `MODEL_VERSION` to the version to archive, then launch ML.
+On the Sail VM, run `sudo saltation-pipelines` after Bronze has data. Run `saltation-pipelines` as a single serialized writer against the `lake` host. Set `AI_READY_SNAPSHOT_ID` to its emitted `ai_ready_snapshot_id` and `MODEL_VERSION` to the version to archive, then launch ML.
 
 ```bash
 sudo saltation-ml --snapshot-id "${AI_READY_SNAPSHOT_ID:?}" --model-version "${MODEL_VERSION:?}"

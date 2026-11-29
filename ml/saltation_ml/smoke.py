@@ -1,4 +1,5 @@
 import hashlib
+import json
 from typing import NamedTuple
 
 import numpy as np
@@ -11,13 +12,17 @@ from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
 from sklearn.ensemble import RandomForestClassifier
 
-from saltation_ml.archive import S3Archive
+from saltation_ml.archive import S3Archive, get_object
 from saltation_ml.config import MlConfig
 
 FEATURE_NAMES = ("channel_code", "event_type_code", "payload_len", "is_night_kst")
 TABLE_NAME = "ai_ready.smoke_features"
 LABEL_NAME = "label"
 PARITY_TOLERANCE = 1e-4
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {value}")
 
 
 class VerifiedModel(NamedTuple):
@@ -115,6 +120,24 @@ def run_smoke(config: MlConfig) -> dict:
         "accuracy": model.accuracy,
     }
     summary = {**metadata, "model_key": model_key, "metadata_key": metadata_key}
+
+    published = get_object(config, metadata_key)
+    if published is not None:
+        try:
+            existing = json.loads(published, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError) as error:
+            raise RuntimeError(
+                f"Invalid published metadata for model version {config.model_version}"
+            ) from error
+        if (
+            not isinstance(existing, dict)
+            or existing.get("model_sha256") != model_sha256
+            or type(existing.get("ai_ready_snapshot_id")) is not int
+            or existing["ai_ready_snapshot_id"] != snapshot_id
+        ):
+            raise RuntimeError(
+                f"Model version {config.model_version} is already published with different metadata"
+            )
 
     archive = S3Archive(config)
     archive.put(snapshot_archive_key, parquet, "application/vnd.apache.parquet")
