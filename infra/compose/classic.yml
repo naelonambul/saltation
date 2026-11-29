@@ -45,7 +45,7 @@ services:
     volumes: [namenode_data:/data/name]
     command: [bash, -ec, 'test -f /data/name/current/VERSION || /opt/hadoop/bin/hdfs namenode -format -nonInteractive; exec /opt/hadoop/bin/hdfs namenode']
     healthcheck:
-      test: [CMD, bash, -ec, ': </dev/tcp/127.0.0.1/8020']
+      test: [CMD, bash, -ec, ': </dev/tcp/namenode/8020']
       interval: 5s
       timeout: 3s
       retries: 60
@@ -61,7 +61,7 @@ services:
     <<: *hadoop
     command: [/opt/hadoop/bin/yarn, resourcemanager]
     healthcheck:
-      test: [CMD, bash, -ec, ': </dev/tcp/127.0.0.1/8032']
+      test: [CMD, bash, -ec, ': </dev/tcp/resourcemanager/8032']
       interval: 5s
       timeout: 3s
       retries: 60
