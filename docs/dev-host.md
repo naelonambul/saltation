@@ -125,3 +125,72 @@ python3 scripts/ops/check_compose_budget.py runtime --external-connector saltati
 ```
 
 Replace `saltation-edge` with the actual container name or ID. Repeat the option for multiple external connectors, or use `--no-external-connectors` when there are none. Keep generator and load phases mutually exclusive and serialize their launches through the shared operator session. Use `docker compose --profile tools run --rm SERVICE ...` for a single tool. With a containerized load driver, create `.evidence/loadtest` with private permissions and ownership matching the container user (UID and GID 10001), or use Compose `run --user "$(id -u):$(id -g)"` with a private operator-owned directory. A passing quota snapshot does not establish N-8 health. Record lifecycle, restart and health evidence for the run separately.
+
+## Stage 10 v2 OCI lakehouse
+
+The bank publishes canonical `saltation.log/1` JSON to `saltation/bank_events` with zero Bronze wrapping. The shared sink under `infra/iggy-connect/` projects those bytes into `bronze.raw_bank_events`, stringifies `payload`, and preserves the incoming UTF-8 JSON verbatim in `raw_json`. Stage 9 Phase 1 Dual-Sink delivery to MongoDB `bank_logs.events` and Iggy continues.
+
+1. From the repository root, stop the generator or loadtest and keep both idle through cutover. In the private `infra/compose/.env`, set `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`, `CATALOG_PG_PASSWORD`, and `LAKEKEEPER_PG_ENCRYPTION_KEY`. Keep the encryption key stable across restarts. Keep `IGGY_HTTP_URL=http://iggy:3000` for an active Stage 9 deployment. For a fresh deployment set it after starting Iggy, then recreate the bank to pick up the setting. Clear any conflicting shell overrides.
+
+   Apply the reduced core quotas before starting any lakehouse service. On a retry with lakehouse services already running, stop them using the rollback command below before applying quotas.
+
+   ```sh
+   platform() {
+     docker compose -f infra/compose/compose.yml -f infra/compose/platform.yml --env-file infra/compose/.env --profile local --profile platform "$@"
+   }
+   python3 scripts/ops/check_compose_budget.py static
+   platform up -d --no-deps --wait oracle mongo bank web alloy loki prometheus grafana
+   python3 scripts/ops/check_compose_budget.py runtime --effective --external-connector saltation-edge
+   ```
+
+   Use the actual external connector inventory. Confirm the eight core quotas sum to 2.45 vCPU and that the current audit leaves room for the quotas of the platform services still to be started, including the migration. The static matrix reserves 0.15 vCPU for the edge connector and allows 3.50 vCPU steady, 3.90 with one driver, and 4.00 with a driver and the migration overlapping. The worst-case memory limit is 16,106,127,360 bytes against the 16,500,000,000-byte platform ceiling.
+
+2. Start Iggy at its overlay quota, then start storage and the catalog. Check that `catalog-pg` is healthy and that `lakekeeper-migrate` exited with code 0. RustFS and Lakekeeper publish to host loopback only. PostgreSQL is reachable only on the internal `catalog_db` network. Keep the lakehouse endpoints off reverse proxies and tunnels.
+
+   ```sh
+   platform up -d iggy
+   platform up -d rustfs catalog-pg lakekeeper
+   platform ps -a
+   ```
+
+   For a fresh deployment, set `IGGY_HTTP_URL=http://iggy:3000` and run `platform up -d --no-deps --wait bank`. Send a smoke event to establish the topic before starting the sink. Existing Stage 9 records already use the canonical envelope and are eligible for Bronze ingestion. Preserve any existing `saltation-bronze` consumer-group checkpoints. Record the cutover window and reconcile retained events against Bronze after startup.
+
+   If this deployment retained data from the original Stage 10 revision, keep the sink stopped and inspect the Bronze schema and Iggy backlog before cutover. Bootstrap rejects the old nullable `channel` column. Preserve the existing table and snapshots. Verify that existing rows have a channel before migrating the column to required with an Iceberg client. If any channels are missing, recover them from canonical events before migrating. If the sink would encounter old wrapped messages, first capture the backlog through the last wrapped offset on each affected partition. Advance only those checkpoints to the captured boundary and reconcile all skipped IDs using canonical replay.
+
+3. Load the RustFS credentials into the bootstrap process environment from the operator's private secret source. Run bootstrap on the OCI host. The bucket request uses the loopback S3 endpoint, and the warehouse uses the Compose-network endpoint that Lakekeeper and the sink can resolve.
+
+   ```sh
+   python3 scripts/ops/bootstrap_lakehouse.py \
+     --s3-endpoint http://127.0.0.1:9000 --warehouse-s3-endpoint http://rustfs:9000 \
+     --lakekeeper-url http://127.0.0.1:8181 &&
+     platform up -d --build --no-deps iggy-connect &&
+     platform logs --tail 100 iggy-connect
+   ```
+
+   Before launching a driver, run `python3 scripts/ops/check_compose_budget.py runtime --effective --platform --plan-driver SERVICE --external-connector saltation-edge` with the actual service and connector inventory. Then use `platform --profile tools run --rm SERVICE ...`.
+
+4. Run `python3 scripts/ops/retention.py --check-only` from the repository root. The N-9 **70 GB cap** and **56 GB alert** cover all `saltation_` volumes, including `saltation_iggydata`, `saltation_rustfsdata`, `saltation_rustfslogs`, and `saltation_catalogpgdata`.
+
+5. Confirm the smoke event in Bronze by `event_id`. Reconcile the cutover window and repeat daily. Compare MongoDB `_id` values with distinct Bronze `event_id` values for the same settled `recorded_at` window. Iggy Connect can commit offsets on poll before Iceberg writes succeed. Keep the 18-month MongoDB log retention for recovery.
+
+### Canonical replay
+
+1. Resolve sink errors and identify the event IDs still missing from Bronze. Poll retained Iggy messages with a separate consumer identity, leaving `saltation-bronze` checkpoints intact during the poll. For each missing ID with a canonical Iggy message, reuse its original base64 payload verbatim so the sink receives exactly the original JSON bytes. For a message wrapped by the original Stage 10 revision, validate the canonical envelope inside `raw_json`, then base64-encode the UTF-8 text from that field. Collect retained messages before topic expiry or size-based eviction.
+2. For IDs unavailable in Iggy, export the full matching documents from `bank_logs.events` with an `_id` filter and no field projection. Use relaxed JSON Lines from `mongoexport`. Verify that `_id` equals `event_id` and `schema` equals `saltation.log/1`, remove `_id`, then serialize the remaining envelope as UTF-8 JSON and base64-encode it. MongoDB replay reconstructs JSON from the stored document. Its bytes can differ from the original event text. Preserve the payload value and all envelope fields in the reconstructed message.
+3. Append small batches to the existing topic through the authenticated broker API. In a private operator directory, create `replay-body.json` with `partitioning` set to `{"kind":"balanced","value":""}` and a `messages` array of `{"id":0,"payload":"BASE64_EVENT_BYTES"}` objects. Use the broker's operator endpoint, normally `http://127.0.0.1:3001`, and an `IGGY_TOKEN` obtained from the authenticated broker login.
+
+   ```sh
+   curl -fsS -X POST "${IGGY_HTTP_URL}/streams/saltation/topics/bank_events/messages" \
+     -H "Authorization: Bearer ${IGGY_TOKEN}" -H 'Content-Type: application/json' \
+     --data-binary @replay-body.json
+   ```
+
+4. Requery Bronze by the replayed IDs and compare the payload and `raw_json` with the replay source. Bronze is append-only. Before retrying a batch, reconcile again and send only IDs still missing.
+
+### Rollback
+
+With the same overlay loaded, stop only the Stage 10 services and keep their named volumes and the reduced quotas. Keep Stage 9 `iggy` running and preserve the bank's dual-sink configuration so canonical events continue to reach Iggy and MongoDB.
+
+```sh
+platform stop iggy-connect lakekeeper lakekeeper-migrate catalog-pg rustfs
+```

@@ -11,11 +11,24 @@
     iggy_user: iggy
     iggy_root_username: iggy
     iggy_advertised_host: "{{ ansible_host }}"
+    iggy_bronze_patch: /opt/iceberg-sink-raw-bronze.patch
+    iggy_bronze_patch_marker: /usr/local/lib/iggy/iceberg-sink-raw-bronze.sha256
     saltation_secrets_file: "{{ lookup('env', 'HOME') }}/.config/saltation-lab/secrets.yml"
   tasks:
     - name: Load lab secrets
       ansible.builtin.include_vars:
         file: "{{ saltation_secrets_file }}"
+      no_log: true
+
+    - name: Validate the Iggy server credentials
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item | length > 0
+          - item.splitlines() == [item]
+      loop:
+        - "{{ iggy_root_username }}"
+        - "{{ iggy_root_password }}"
       no_log: true
 
     - name: Install native build dependencies for Apache Iggy
@@ -39,16 +52,21 @@
         shell: /usr/sbin/nologin
         create_home: false
 
-    - name: Ensure iggy data and library directories exist
+    - name: Ensure the Iggy data directory exists
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ iggy_data_dir }}"
         state: directory
         owner: "{{ iggy_user }}"
         group: "{{ iggy_user }}"
         mode: "0750"
-      loop:
-        - "{{ iggy_data_dir }}"
-        - "{{ iggy_lib_dir }}"
+
+    - name: Ensure the Iggy plugin directory exists
+      ansible.builtin.file:
+        path: "{{ iggy_lib_dir }}"
+        state: directory
+        owner: root
+        group: "{{ iggy_user }}"
+        mode: "0750"
 
     - name: Install Rust toolchain if absent
       ansible.builtin.shell: |
@@ -60,40 +78,128 @@
         executable: /bin/bash
         creates: /root/.cargo/bin/cargo
 
-    - name: Check installed Apache Iggy artifacts
+    - name: Copy the shared Bronze sink patch
+      ansible.builtin.copy:
+        src: "{{ lookup('first_found', iggy_patch_paths) }}"
+        dest: "{{ iggy_bronze_patch }}"
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        iggy_patch_paths:
+          - "{{ playbook_dir }}/iggy-connect/patches/iceberg-sink-raw-bronze.patch"
+          - "{{ playbook_dir }}/../../iggy-connect/patches/iceberg-sink-raw-bronze.patch"
+
+    - name: Compute the Bronze sink patch SHA-256 digest
+      ansible.builtin.stat:
+        path: "{{ iggy_bronze_patch }}"
+        checksum_algorithm: sha256
+      register: iggy_patch
+
+    - name: Check whether the connector build marker exists
+      ansible.builtin.stat:
+        path: "{{ iggy_bronze_patch_marker }}"
+      register: iggy_patch_marker
+
+    - name: Read the patch digest recorded for the installed connectors
+      when: iggy_patch_marker.stat.exists
+      ansible.builtin.slurp:
+        src: "{{ iggy_bronze_patch_marker }}"
+      register: iggy_installed_patch
+
+    - name: Check the installed Apache Iggy server
+      ansible.builtin.stat:
+        path: "{{ iggy_bin_dir }}/iggy-server"
+      register: iggy_server_artifact
+
+    - name: Check the installed Apache Iggy connector artifacts
       ansible.builtin.stat:
         path: "{{ item }}"
       loop:
-        - "{{ iggy_bin_dir }}/iggy-server"
         - "{{ iggy_bin_dir }}/iggy-connectors"
         - "{{ iggy_lib_dir }}/libiggy_connector_iceberg_sink.so"
-      register: iggy_artifacts
+      register: iggy_connector_artifacts
 
-    - name: Determine whether native build is needed
+    - name: Determine whether to rebuild the patched connectors
       ansible.builtin.set_fact:
-        iggy_needs_build: "{{ iggy_artifacts.results | selectattr('stat.exists', 'equalto', false) | list | length > 0 }}"
+        iggy_connectors_need_build: >-
+          {{ iggy_connector_artifacts.results | selectattr('stat.exists', 'equalto', false) | list | length > 0
+             or (iggy_installed_patch.content | default('') | b64decode | trim) != iggy_patch.stat.checksum }}
 
-    - name: Clone Apache Iggy release tag
-      when: iggy_needs_build
+    - name: Restore the native build checkout to the Apache Iggy release tag
+      when: not iggy_server_artifact.stat.exists or iggy_connectors_need_build
       ansible.builtin.git:
         repo: https://github.com/apache/iggy.git
         dest: "{{ iggy_src_dir }}"
         version: "{{ iggy_git_tag }}"
         depth: 1
+        force: true
 
-    - name: Build Apache Iggy server, connectors runtime, and Iceberg sink plugin
-      when: iggy_needs_build
+    - name: Build the Apache Iggy server
+      when: not iggy_server_artifact.stat.exists
       ansible.builtin.shell: |
         set -euo pipefail
         export PATH="/root/.cargo/bin:${PATH}"
         cd "{{ iggy_src_dir }}"
-        cargo build --release --bin iggy-server --bin iggy-connectors
-        cargo build --release -p iggy_connector_iceberg_sink --lib
+        cargo build --release --bin iggy-server
         install -m 0755 target/release/iggy-server "{{ iggy_bin_dir }}/iggy-server"
-        install -m 0755 target/release/iggy-connectors "{{ iggy_bin_dir }}/iggy-connectors"
-        install -m 0755 target/release/libiggy_connector_iceberg_sink.so "{{ iggy_lib_dir }}/libiggy_connector_iceberg_sink.so"
       args:
         executable: /bin/bash
+
+    - name: Build and install the patched connectors
+      when: iggy_connectors_need_build
+      block:
+        - name: Invalidate the previous connector build marker
+          ansible.builtin.file:
+            path: "{{ iggy_bronze_patch_marker }}"
+            state: absent
+
+        - name: Apply the Bronze patch, test the Iceberg sink, and build the connector artifacts
+          ansible.builtin.shell: |
+            set -euo pipefail
+            export PATH="/root/.cargo/bin:${PATH}"
+            git clean -fd
+            git apply --check "{{ iggy_bronze_patch }}"
+            git apply "{{ iggy_bronze_patch }}"
+            rustup toolchain install 1.98.0 --profile minimal
+            export RUSTUP_TOOLCHAIN=1.98.0
+            cargo test --locked -p iggy_connector_iceberg_sink --lib
+            cargo build --release --locked --bin iggy-connectors
+            cargo build --release --locked -p iggy_connector_iceberg_sink --lib
+          args:
+            chdir: "{{ iggy_src_dir }}"
+            executable: /bin/bash
+
+        - name: Install the patched connector artifacts
+          ansible.builtin.copy:
+            src: "{{ iggy_src_dir }}/target/release/{{ item.artifact }}"
+            dest: "{{ item.directory }}/{{ item.artifact }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0755"
+          loop:
+            - artifact: iggy-connectors
+              directory: "{{ iggy_bin_dir }}"
+            - artifact: libiggy_connector_iceberg_sink.so
+              directory: "{{ iggy_lib_dir }}"
+
+        - name: Check if the connectors service is already running
+          ansible.builtin.service_facts:
+
+        - name: Restart the running connectors service with the installed artifacts
+          when: ansible_facts.services.get('iggy-connectors.service', {}).get('state') == 'running'
+          ansible.builtin.systemd:
+            name: iggy-connectors.service
+            state: restarted
+
+        - name: Record the patch digest after successful connector installation
+          ansible.builtin.copy:
+            content: "{{ iggy_patch.stat.checksum }}\n"
+            dest: "{{ iggy_bronze_patch_marker }}"
+            owner: root
+            group: root
+            mode: "0644"
 
     - name: Write iggy environment file
       ansible.builtin.copy:
@@ -108,8 +214,8 @@
           IGGY_HTTP_ADDRESS=0.0.0.0:3000
           IGGY_QUIC_ENABLED=false
           IGGY_WEBSOCKET_ENABLED=false
-          IGGY_ROOT_USERNAME={{ iggy_root_username }}
-          IGGY_ROOT_PASSWORD={{ iggy_root_password }}
+          IGGY_ROOT_USERNAME="{{ iggy_root_username | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          IGGY_ROOT_PASSWORD="{{ iggy_root_password | replace('\\', '\\\\') | replace('"', '\\"') }}"
       no_log: true
       notify: Restart iggy-server
 

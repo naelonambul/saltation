@@ -81,19 +81,82 @@ scp -B -i "$pdir\id_ed25519" `
 
 `wire-and-smoke.yml` discovers each VM's Bridged LAN IP from Ansible facts (falling back to `ansible_host`, overridable via `-e oracle_lan_ip=... -e mongo_lan_ip=... -e bank_lan_ip=... -e web_lan_ip=...`), configures `SALTATION_CORS_ORIGINS` for `saltation-web`, starts `saltation-bank.service` (applying all Oracle SQL migrations automatically), verifies `:8080/healthz`, `:9100/metrics`, and `saltation-web:8088/healthz`, seeds 20 customers and 5 counterparties from `saltation-gen`, switches the simulated clock to `live`, drives live transfers, and verifies delivered `bank_logs.events` and `truth.labels` counts on `saltation-mongo`.
 
-## Optional Stage 9 Streaming Tier (`saltation-iggy`)
+## Optional Stage 9 Streaming and Stage 10 v2 Lakehouse Tiers
 
-To deploy the dedicated Apache Iggy `0.9.0` streaming node(s) natively without Docker (isolated from batch storage/compute nodes), add one or more Ubuntu 24.04 VMs to the `iggy` Ansible group in `vms.tfvars.json`, define `iggy_root_password` in `~/.config/saltation-lab/secrets.yml` on `lab-controller`, and run:
+`bank` publishes canonical `saltation.log/1` JSON to Iggy at `saltation/bank_events` and continues writing to MongoDB `bank_logs.events` in Phase 1 Dual-Sink mode. Native x86-64 VMs and OCI ARM64 containers use the same [Iceberg sink patch](../iggy-connect/patches/iceberg-sink-raw-bronze.patch), [connectors config](../iggy-connect/config.toml), and [sink config](../iggy-connect/sinks/iceberg.toml). The patched sink consumes raw messages, stringifies `payload`, and preserves the incoming UTF-8 JSON byte for byte in `raw_json`. It appends to `bronze.raw_bank_events` through the Lakekeeper Iceberg REST catalog, with Parquet data in the RustFS bucket `saltation-lake`.
+
+Add one or more Ubuntu 24.04 x86-64 VMs to the `iggy` inventory group in `vms.tfvars.json`. For Stage 10 v2, add one Ubuntu 24.04 x86-64 VM to the `lakehouse` group. The Lakehouse playbook uses that guest's `ansible_host` for service traffic. If the guest has a separate service address, pass `-e "lake_lan_ip=<lake-lan-ip>"` when running `lakehouse.yml`.
+
+Set these keys as single-line YAML strings in the private `~/.config/saltation-lab/secrets.yml` on `lab-controller`.
+
+- `iggy_root_password` authenticates the bank and connector to Iggy. The default username is `iggy`. If you set `iggy_root_username` in the secrets file, set the bank's `IGGY_USERNAME` to match.
+- `rustfs_access_key` and `rustfs_secret_key` authenticate RustFS clients, including bootstrap and the sink. Update the Lakekeeper warehouse's stored S3 credential when rotating these keys.
+- `lakekeeper_pg_password` authenticates Lakekeeper to its PostgreSQL role. Keep `lakekeeper_pg_encryption_key` stable across redeployments that reuse the catalog database.
+
+PostgreSQL 16 listens on `127.0.0.1:5432` inside the Lakehouse VM. Restrict TCP `8181` (Lakekeeper) and `9000` (RustFS) to the Iggy VMs and trusted Lakehouse clients. Restrict `9102` to trusted metrics collectors. The RustFS console, table-catalog credential vending, and scanner are disabled. Lakekeeper handles Iceberg catalog operations, and the connectors HTTP API is disabled. [RustFS 1.0.7](https://github.com/rustfs/rustfs/releases/tag/1.0.7) · [Lakekeeper v0.15.1](https://github.com/lakekeeper/lakekeeper/releases/tag/v0.15.1)
+
+### Deploy
+
+The Windows lab runner transfers the directory containing the playbook to `lab-controller`. From the `win-vmware-lab` checkout, stage the playbooks and their shared inputs together.
 
 ```powershell
-.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\iggy.yml
+$saltation = '<path-to-saltation>'
+$stage = Join-Path $env:TEMP ('saltation-stage10-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $stage | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stage 'iggy-connect\patches') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stage 'iggy-connect\sinks') -Force | Out-Null
+foreach ($playbook in 'iggy.yml', 'lakehouse.yml') {
+    Copy-Item (Join-Path $saltation "infra\lab\ansible\$playbook") $stage
+}
+foreach ($asset in 'config.toml', 'sinks\iceberg.toml', 'patches\iceberg-sink-raw-bronze.patch') {
+    Copy-Item (Join-Path $saltation "infra\iggy-connect\$asset") (Join-Path $stage "iggy-connect\$asset")
+}
+Copy-Item (Join-Path $saltation 'scripts\ops\bootstrap_lakehouse.py') $stage
+.\lab.cmd configure (Join-Path $stage 'iggy.yml')
 ```
 
-The playbook builds `iggy-server`, `iggy-connectors`, and `libiggy_connector_iceberg_sink.so` from `apache/iggy` tag `server-0.9.0`, configures `iggy-server.service` with `LimitMEMLOCK=infinity`, and verifies `http://127.0.0.1:3000/ping`. To enable Phase 1 Dual-Sink on `saltation-bank`, set `IGGY_HTTP_URL=http://<iggy-ip>:3000` and `IGGY_PASSWORD=<iggy_root_password>` in `saltation-bank.service`.
+[`iggy.yml`](ansible/iggy.yml) builds the native Iggy server from `server-0.9.0` if needed, starts it, and checks its local HTTP ping. When the shared patch digest changes or a connector artifact is missing, the playbook restores the source tag, checks and applies the patch, runs the Iceberg sink unit tests, and rebuilds the connectors runtime and plugin.
+
+Enable Phase 1 Dual-Sink on the bank VM with `IGGY_HTTP_URL=http://<iggy-ip>:3000` and `IGGY_PASSWORD` set from the private Iggy password. Generate a bank event on a fresh broker so the bank creates `saltation/bank_events`. The Lakehouse playbook checks that topic before starting the sink. Preserve existing `saltation-bronze` consumer-group checkpoints on redeployment.
+
+For Stage 10 v2, run the Lakehouse playbook next.
+
+```powershell
+.\lab.cmd configure (Join-Path $stage 'lakehouse.yml')
+```
+
+[`lakehouse.yml`](ansible/lakehouse.yml) starts PostgreSQL and RustFS, migrates and starts Lakekeeper, then runs the shared bootstrap script to create or verify the bucket, warehouse, and Bronze table. On the Iggy VMs it copies the shared TOML files verbatim, sets VM endpoints and credentials through a protected systemd environment file, and starts `iggy-connectors.service` against the local broker at `127.0.0.1:8090`.
+
+### Verify
+
+On an Iggy VM, verify the services and inspect the sink log.
+
+```bash
+curl -fsS http://127.0.0.1:3000/ping
+systemctl is-active iggy-server.service iggy-connectors.service
+sudo journalctl -u iggy-connectors.service -n 50 --no-pager
+```
+
+On the Lakehouse VM, verify the PostgreSQL listener with `sudo ss -ltn 'sport = :5432'` and check `systemctl is-active postgresql@16-main.service rustfs.service lakekeeper.service`. From a trusted client, set `LAKE_LAN_IP` to the address used by the playbook and check both services and the catalog table.
+
+```bash
+set -euo pipefail
+lake="${LAKE_LAN_IP:?Set LAKE_LAN_IP}"
+curl -fsS "http://$lake:9000/health/ready"
+curl -fsS "http://$lake:8181/health"
+catalog="http://$lake:8181/catalog/v1"
+prefix=$(curl -fsS "$catalog/config?warehouse=saltation" | jq -er '(.overrides.prefix // .defaults.prefix // "saltation") | @uri')
+curl -fsS "$catalog/$prefix/namespaces/bronze/tables/raw_bank_events" \
+  | jq -e '.metadata as $m | $m.schemas[] | select(."schema-id" == $m."current-schema-id")'
+```
+
+Generate a smoke event through the bank and query `bronze.raw_bank_events` by `event_id` with an Iceberg reader against the Lakekeeper `/catalog` endpoint and path-style S3 access to RustFS. Compare `raw_json` with the original Iggy message bytes and verify that `payload` contains the same JSON value as the original envelope, serialized as a string. Reconcile settled MongoDB and Bronze event IDs and replay missing events as needed. Use the Iggy VM's local broker HTTP endpoint at `http://127.0.0.1:3000` for the replay commands. [Bronze cutover and canonical replay](../../docs/dev-host.md#canonical-replay)
 
 ## Step 5: Graceful Shutdown and Cleanup
 
 Stop application/driver VMs before stateful database VMs. Never use `--hard` on database nodes without explicit confirmation, and always preview `destroy` with `--dry-run`:
+
+With the optional tiers running, shut down the Iggy VMs after stopping the bank and then shut down the Lakehouse VM. For a Stage 10 v2 rollback with Phase 1 Dual-Sink still running, stop `iggy-connectors.service` on the Iggy VMs before stopping the Lakehouse services. Preserve the Iggy consumer-group state and Lakehouse data directories for the next deployment.
 
 ```powershell
 .\lab.cmd down saltation-gen saltation-web saltation-bank

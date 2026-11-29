@@ -1,0 +1,300 @@
+diff --git a/core/connectors/sinks/iceberg_sink/src/sink.rs b/core/connectors/sinks/iceberg_sink/src/sink.rs
+index 1dd33cd39dd23c675a6667caf4dc6d621c57bfc8..49924840474e7d997c3277b77155ab8981cdfdc8 100644
+--- a/core/connectors/sinks/iceberg_sink/src/sink.rs
++++ b/core/connectors/sinks/iceberg_sink/src/sink.rs
+@@ -22,7 +22,10 @@ use crate::{
+ };
+ use async_trait::async_trait;
+ use iceberg::Catalog;
+-use iggy_connector_sdk::{ConsumedMessage, Error, MessagesMetadata, Sink, TopicMetadata};
++use iggy_connector_sdk::{
++    ConsumedMessage, Error, MessagesMetadata, Payload, Schema, Sink, TopicMetadata,
++};
++use simd_json::{OwnedValue, StaticNode};
+ use tracing::{debug, error, info};
+ 
+ #[async_trait]
+@@ -42,13 +45,10 @@ impl Sink for IcebergSink {
+             &self.config.store_access_key_id,
+             &self.config.store_secret_access_key,
+         ) {
+-            (Some(store_access_key_id), Some(store_secret_access_key)) => {
+-                let redacted_store_key = store_access_key_id.chars().take(3).collect::<String>();
+-                let redacted_store_secret =
+-                    store_secret_access_key.chars().take(3).collect::<String>();
++            (Some(_), Some(_)) => {
+                 info!(
+-                    "Opened Iceberg sink connector with ID: {} for URL: {}, store access key ID: {redacted_store_key}***  store secret: {redacted_store_secret}***",
+-                    self.id, self.config.uri
++                    "Opened Iceberg sink connector with ID: {} using explicit object store credentials",
++                    self.id
+                 );
+             }
+             (None, None) => {
+@@ -91,8 +91,8 @@ impl Sink for IcebergSink {
+     async fn consume(
+         &self,
+         _topic_metadata: &TopicMetadata,
+-        messages_metadata: MessagesMetadata,
+-        messages: Vec<ConsumedMessage>,
++        mut messages_metadata: MessagesMetadata,
++        mut messages: Vec<ConsumedMessage>,
+     ) -> Result<(), Error> {
+         debug!(
+             "Iceberg sink with ID: {} received: {} messages, format: {}",
+@@ -101,6 +101,13 @@ impl Sink for IcebergSink {
+             messages_metadata.schema
+         );
+ 
++        if messages_metadata.schema == Schema::Raw {
++            for message in &mut messages {
++                message.payload = Payload::Json(project_raw_bronze(&message.payload)?);
++            }
++            messages_metadata.schema = Schema::Json;
++        }
++
+         match &self.router {
+             Some(router) => router.route_data(messages_metadata, messages).await?,
+             None => {
+@@ -119,3 +126,241 @@ impl Sink for IcebergSink {
+         Ok(())
+     }
+ }
++
++fn project_raw_bronze(payload: &Payload) -> Result<OwnedValue, Error> {
++    let Payload::Raw(bytes) = payload else {
++        return Err(Error::InvalidPayloadType);
++    };
++    let raw_json = std::str::from_utf8(bytes).map_err(|_| Error::InvalidTextPayload)?;
++    let mut buffer = raw_json.as_bytes().to_vec();
++    let value = simd_json::to_owned_value(&mut buffer).map_err(|_| Error::InvalidJsonPayload)?;
++    let OwnedValue::Object(event) = value else {
++        return Err(Error::InvalidRecordValue(
++            "Bronze event must be a JSON object".to_owned(),
++        ));
++    };
++
++    let required_string = |field: &str| match event.get(field) {
++        Some(OwnedValue::String(value)) => Ok(value.as_str()),
++        _ => Err(Error::InvalidRecordValue(format!(
++            "{field} must be a string"
++        ))),
++    };
++    let optional_string = |field: &str| match event.get(field) {
++        Some(OwnedValue::String(value)) => Ok(Some(value.as_str())),
++        None | Some(OwnedValue::Static(StaticNode::Null)) => Ok(None),
++        _ => Err(Error::InvalidRecordValue(format!(
++            "{field} must be a string or null"
++        ))),
++    };
++    let schema = required_string("schema")?;
++    if schema != "saltation.log/1" {
++        return Err(Error::InvalidRecordValue(
++            "schema must be saltation.log/1".to_owned(),
++        ));
++    }
++    let Some(payload) = event.get("payload") else {
++        return Err(Error::InvalidRecordValue("payload is required".to_owned()));
++    };
++    if matches!(payload, OwnedValue::Static(StaticNode::Null)) {
++        return Err(Error::InvalidRecordValue(
++            "payload must not be null".to_owned(),
++        ));
++    }
++    let payload = simd_json::to_string(payload).map_err(|_| Error::InvalidJsonPayload)?;
++
++    Ok(simd_json::json!({
++        "schema": schema,
++        "event_id": required_string("event_id")?,
++        "event_type": required_string("event_type")?,
++        "occurred_at": required_string("occurred_at")?,
++        "recorded_at": required_string("recorded_at")?,
++        "request_id": optional_string("request_id")?,
++        "session_id": optional_string("session_id")?,
++        "channel": required_string("channel")?,
++        "payload": payload,
++        "raw_json": raw_json,
++    }))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{IcebergSinkConfig, IcebergSinkStoreClass, IcebergSinkTypes, router::Router};
++
++    const EVENT: &str = r#"{
++        "schema": "saltation.log/1",
++        "event_id": "event-1",
++        "event_type": "transfer",
++        "occurred_at": "2026-11-29T00:00:00Z",
++        "recorded_at": "2026-11-29T00:00:01Z",
++        "request_id": "request-1",
++        "session_id": null,
++        "channel": "web",
++        "device_id": "device-1",
++        "payload": { "memo": "송금" }
++    } "#;
++
++    fn raw(input: &str) -> Payload {
++        Payload::Raw(input.as_bytes().to_vec())
++    }
++
++    #[test]
++    fn projects_exact_bronze_columns_and_preserves_raw_json() {
++        let projected = project_raw_bronze(&raw(EVENT)).unwrap();
++        assert_eq!(
++            projected,
++            simd_json::json!({
++                "schema": "saltation.log/1",
++                "event_id": "event-1",
++                "event_type": "transfer",
++                "occurred_at": "2026-11-29T00:00:00Z",
++                "recorded_at": "2026-11-29T00:00:01Z",
++                "request_id": "request-1",
++                "session_id": null,
++                "channel": "web",
++                "payload": r#"{"memo":"송금"}"#,
++                "raw_json": EVENT,
++            })
++        );
++    }
++
++    #[test]
++    fn accepts_explicit_empty_payload_and_absent_optional_ids() {
++        let event = EVENT
++            .replace(r#"{ "memo": "송금" }"#, "{}")
++            .replace(r#""request_id": "request-1","#, "")
++            .replace(r#""session_id": null,"#, "");
++        let OwnedValue::Object(projected) = project_raw_bronze(&raw(&event)).unwrap() else {
++            panic!("Expected a Bronze row object");
++        };
++        assert_eq!(
++            projected.get("payload"),
++            Some(&OwnedValue::String("{}".to_owned()))
++        );
++        assert_eq!(
++            projected.get("request_id"),
++            Some(&OwnedValue::Static(StaticNode::Null))
++        );
++        assert_eq!(
++            projected.get("session_id"),
++            Some(&OwnedValue::Static(StaticNode::Null))
++        );
++    }
++
++    #[test]
++    fn rejects_invalid_bronze_fields() {
++        for (event, field) in [
++            (
++                EVENT.replace(",\n        \"payload\": { \"memo\": \"송금\" }", ""),
++                "payload",
++            ),
++            (EVENT.replace(r#"{ "memo": "송금" }"#, "null"), "payload"),
++            (
++                EVENT.replace("saltation.log/1", "saltation.log/2"),
++                "schema",
++            ),
++            (EVENT.replace(r#""channel": "web","#, ""), "channel"),
++            (
++                EVENT.replace(r#""channel": "web""#, r#""channel": null"#),
++                "channel",
++            ),
++            (
++                EVENT.replace(r#""request_id": "request-1""#, r#""request_id": 1"#),
++                "request_id",
++            ),
++        ] {
++            assert!(
++                matches!(project_raw_bronze(&raw(&event)), Err(Error::InvalidRecordValue(message)) if message.contains(field)),
++                "Expected a validation error for {field}"
++            );
++        }
++    }
++
++    #[test]
++    fn rejects_invalid_raw_encoding_or_shape() {
++        assert_eq!(
++            project_raw_bronze(&Payload::Text(EVENT.to_owned())),
++            Err(Error::InvalidPayloadType)
++        );
++        assert_eq!(
++            project_raw_bronze(&Payload::Raw(vec![0xff])),
++            Err(Error::InvalidTextPayload)
++        );
++        assert_eq!(
++            project_raw_bronze(&raw("{")),
++            Err(Error::InvalidJsonPayload)
++        );
++        assert!(matches!(
++            project_raw_bronze(&raw("[]")),
++            Err(Error::InvalidRecordValue(_))
++        ));
++    }
++
++    #[derive(Debug)]
++    struct MustNotRoute;
++
++    #[async_trait]
++    impl Router for MustNotRoute {
++        async fn route_data(
++            &self,
++            _metadata: MessagesMetadata,
++            _messages: Vec<ConsumedMessage>,
++        ) -> Result<(), Error> {
++            panic!("Invalid batch reached the router");
++        }
++    }
++
++    #[tokio::test]
++    async fn rejects_mixed_batch_before_routing() {
++        let mut sink = IcebergSink::new(
++            1,
++            IcebergSinkConfig {
++                tables: vec!["bronze.raw_bank_events".to_owned()],
++                catalog_type: IcebergSinkTypes::REST,
++                warehouse: "saltation".to_owned(),
++                uri: String::new(),
++                dynamic_routing: false,
++                dynamic_route_field: String::new(),
++                store_url: String::new(),
++                store_access_key_id: None,
++                store_secret_access_key: None,
++                store_region: "us-east-1".to_owned(),
++                store_class: IcebergSinkStoreClass::S3,
++                store_path_style_access: true,
++            },
++        );
++        sink.router = Some(Box::new(MustNotRoute));
++        let messages = [raw(EVENT), raw(&EVENT.replace(r#""channel": "web","#, ""))]
++            .into_iter()
++            .enumerate()
++            .map(|(offset, payload)| ConsumedMessage {
++                id: offset as u128,
++                offset: offset as u64,
++                checksum: 0,
++                timestamp: 0,
++                origin_timestamp: 0,
++                headers: None,
++                payload,
++            })
++            .collect();
++        let result = sink
++            .consume(
++                &TopicMetadata {
++                    stream: "saltation".to_owned(),
++                    topic: "bank_events".to_owned(),
++                },
++                MessagesMetadata {
++                    partition_id: 1,
++                    current_offset: 1,
++                    schema: Schema::Raw,
++                },
++                messages,
++            )
++            .await;
++
++        assert!(
++            matches!(result, Err(Error::InvalidRecordValue(message)) if message.contains("channel"))
++        );
++    }
++}
