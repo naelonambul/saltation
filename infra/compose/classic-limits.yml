@@ -14,7 +14,7 @@ services:
   loadtest:
     deploy:
       resources:
-        limits: {cpus: "0.80", memory: 768m}
+        limits: {cpus: "0.80", memory: 1024m}
   alloy:
     deploy:
       resources:
