@@ -91,6 +91,53 @@ To deploy the dedicated Apache Iggy `0.9.0` streaming node(s) natively without D
 
 The playbook builds `iggy-server`, `iggy-connectors`, and `libiggy_connector_iceberg_sink.so` from `apache/iggy` tag `server-0.9.0`, configures `iggy-server.service` with `LimitMEMLOCK=infinity`, and verifies `http://127.0.0.1:3000/ping`. To enable Phase 1 Dual-Sink on `saltation-bank`, set `IGGY_HTTP_URL=http://<iggy-ip>:3000` and `IGGY_PASSWORD=<iggy_root_password>` in `saltation-bank.service`.
 
+## Optional Stage 10 Lakehouse Tier (saltation-lake & iggy-connectors)
+
+Add one Ubuntu 24.04 x86-64 VM to the `lake` Ansible group in `vms.tfvars.json`. The playbook uses that inventory entry's `ansible_host` as the Lakehouse address. Pass `-e "lake_lan_ip=<lake-lan-ip>"` if the guest uses a separate LAN address for service traffic.
+
+Extend `~/.config/saltation-lab/secrets.yml` on `lab-controller` with these single-line YAML strings and keep the Stage 9 `iggy_root_password` entry.
+
+- `rustfs_access_key` and `rustfs_secret_key` provide the S3 credentials for RustFS, bootstrap, and the Iceberg sink. When rotating the keys, update the existing Lakekeeper warehouse's stored S3 credential as part of the rotation.
+- `lakekeeper_pg_password` authenticates Lakekeeper to its dedicated PostgreSQL role and database.
+- `lakekeeper_pg_encryption_key` protects stored Lakekeeper credentials. Keep the same key across redeployments with the same catalog database.
+
+Before deployment, restrict inbound TCP `8181` (Lakekeeper catalog and management API) and `9000` (RustFS S3) to the Iggy VMs and trusted Lakehouse clients. Restrict `9102` to trusted metrics collectors. Keep those listeners off public routes, reverse proxies, and tunnels. PostgreSQL listens on `127.0.0.1:5432` inside the lake VM. The RustFS console and the connectors HTTP API are disabled.
+
+Use `saltation-lake` as a regular S3 bucket and use Lakekeeper for all Iceberg catalog operations. RustFS 1.0.7 always registers `/iceberg/v1` and `/_iceberg/v1` on its S3 listener. The playbook sets `RUSTFS_CONSOLE_ENABLE=false` and `RUSTFS_TABLE_CATALOG_CREDENTIAL_VENDING=disabled`. Keep the S3 listener on the private Lakehouse LAN address with the inbound restrictions above. Keep it off edge networks, reverse proxies, and tunnels, and leave RustFS table-bucket features unused. [RustFS 1.0.7 admin registration](https://github.com/rustfs/rustfs/blob/1.0.7/rustfs/src/admin/mod.rs) · [Credential vending settings](https://github.com/rustfs/rustfs/blob/1.0.7/scripts/table-catalog/README.md)
+
+Run [`iggy.yml`](ansible/iggy.yml) for Stage 9 first. On the isolated Iggy broker used for Stage 10 smoke testing, create the `saltation` stream and `bank_events` topic with four partitions, seven-day message expiry, and a 2 GiB topic cap. The playbook checks for that topic through the local Iggy server before starting the connector.
+
+The Stage 10 bank's Iggy publisher already stringifies `payload` and copies the original `saltation.log/1` JSON verbatim into `raw_json`. Keep Phase 1 Dual-Sink active after cutover, with the original full envelopes retained in MongoDB `bank_logs.events`.
+
+Before running the playbook on a broker with retained Stage 9 messages, keep the connector stopped and quiesce Stage 9 Iggy publishing while MongoDB delivery continues. Record the last legacy offset and collect the retained `event_id` values on each partition with a read-only poll under a separate consumer identity. Create the `saltation-bronze` group if needed, store and verify each nonempty partition's last legacy offset as the group's checkpoint, then resume Iggy publishing with the Stage 10 bank. The connector starts after each checkpoint. Leave empty partitions and fresh topics without checkpoints, and preserve the group's offsets on ordinary restarts.
+
+The VMware lab runner transfers the playbook's directory to its controller, so stage [`lakehouse.yml`](ansible/lakehouse.yml) and its bootstrap script together. From the Windows `win-vmware-lab` checkout in PowerShell, substitute the path to your Saltation checkout.
+
+```powershell
+$saltation = '<path-to-saltation>'
+$stage10 = Join-Path $env:TEMP ('saltation-stage10-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $stage10 | Out-Null
+Copy-Item (Join-Path $saltation 'infra\lab\ansible\lakehouse.yml') $stage10
+Copy-Item (Join-Path $saltation 'scripts\ops\bootstrap_lakehouse.py') $stage10
+.\lab.cmd configure (Join-Path $stage10 'lakehouse.yml')
+```
+
+The playbook waits for RustFS and Lakekeeper, bootstraps the `saltation-lake` bucket and `saltation` warehouse, then starts `iggy-connectors.service` on the Iggy VMs. It reads the local broker at `127.0.0.1:8090` and subscribes to `saltation/bank_events`.
+
+From a trusted client, check the catalog table and its active schema. Set `LAKE_LAN_IP` to the address used by the playbook.
+
+```bash
+set -euo pipefail
+catalog="http://${LAKE_LAN_IP:?Set LAKE_LAN_IP}:8181/catalog/v1"
+prefix=$(curl -fsS "$catalog/config?warehouse=saltation" | jq -er '(.overrides.prefix // .defaults.prefix // "saltation") | @uri')
+curl -fsS "$catalog/$prefix/namespaces/bronze/tables/raw_bank_events" \
+  | jq -e '.metadata as $m | $m.schemas[] | select(."schema-id" == $m."current-schema-id")'
+```
+
+For ingest verification, send a smoke event through the Stage 10 bank on an isolated Iggy broker with `saltation/bank_events` present. Use an Iceberg reader configured with the `saltation` warehouse, the Lakekeeper `/catalog` endpoint, and path-style S3 access with the lab credentials. Read `bronze.raw_bank_events` by the smoke event's `event_id` and verify the string payload and full `raw_json` envelope. Check `journalctl -u iggy-connectors` on the Iggy VM if the row is missing.
+
+After startup, reconcile MongoDB `_id` values against distinct Bronze `event_id` values over the same settled `recorded_at` window, including the MongoDB-only cutover interval. Repeat daily because the connector can commit offsets before Iceberg writes succeed. Repair any sink errors, then export the missing IDs from `bank_logs.events` as full documents in relaxed JSON Lines. Remove only MongoDB's `_id`, preserve the original `event_id` and every envelope field, serialize that envelope into `raw_json`, and stringify `payload` using the bank's rules. Append the re-encoded records to `saltation/bank_events` as new messages. Run the shared encoder and POST commands on the Iggy VM with `IGGY_HTTP_URL=http://127.0.0.1:3000` and a broker login token. Requery Bronze after each batch and retry only IDs that are still absent. Use MongoDB to recover messages already evicted from Iggy. [Bronze cutover and replay commands](../../docs/dev-host.md#bronze-cutover-and-replay)
+
 ## Step 5: Graceful Shutdown and Cleanup
 
 Stop application/driver VMs before stateful database VMs. Never use `--hard` on database nodes without explicit confirmation, and always preview `destroy` with `--dry-run`:

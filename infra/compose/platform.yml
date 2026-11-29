@@ -3,20 +3,30 @@ x-logging: &logging
   options: { max-size: "10m", max-file: "3" }
 
 services:
+  oracle:
+    deploy:
+      resources:
+        limits: { cpus: "0.95", memory: 6g }
+
+  mongo:
+    deploy:
+      resources:
+        limits: { cpus: "0.35", memory: 3g }
+
   bank:
     deploy:
       resources:
-        limits: { cpus: "1.15", memory: 1g }
+        limits: { cpus: "0.75", memory: 1g }
 
   generator:
     deploy:
       resources:
-        limits: { cpus: "0.55", memory: 768m }
+        limits: { cpus: "0.40", memory: 768m }
 
   loadtest:
     deploy:
       resources:
-        limits: { cpus: "0.55", memory: 768m }
+        limits: { cpus: "0.40", memory: 768m }
 
   iggy:
     image: apache/iggy:0.9.0
@@ -47,8 +57,121 @@ services:
         hard: -1
     deploy:
       resources:
-        limits: { cpus: "0.25", memory: 512m }
+        limits: { cpus: "0.20", memory: 512m }
     logging: *logging
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    profiles: [platform]
+    user: "10001:10001"
+    tmpfs: [/tmp]
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_TABLE_CATALOG_CREDENTIAL_VENDING: "disabled"
+      RUSTFS_ENABLE_SCANNER: "false"
+    ports:
+      - "${RUSTFS_API_PUBLISH:-127.0.0.1:9000}:9000"
+    volumes: [rustfsdata:/data, rustfslogs:/logs]
+    networks: [lakehouse]
+    deploy:
+      resources:
+        limits: { cpus: "0.20", memory: 384m }
+    logging: *logging
+
+  catalog-pg:
+    image: postgres:18-alpine
+    profiles: [platform]
+    environment:
+      POSTGRES_USER: ${CATALOG_PG_USER:-lakekeeper}
+      POSTGRES_PASSWORD: ${CATALOG_PG_PASSWORD:?}
+      POSTGRES_DB: ${CATALOG_PG_DB:-lakekeeper}
+    volumes: [catalogpgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks: [catalog_db]
+    deploy:
+      resources:
+        limits: { cpus: "0.15", memory: 256m }
+    logging: *logging
+
+  lakekeeper-migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.1
+    profiles: [platform]
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      catalog-pg: { condition: service_healthy }
+    environment: &lakekeeper-pg
+      LAKEKEEPER__PG_HOST_R: catalog-pg
+      LAKEKEEPER__PG_HOST_W: catalog-pg
+      LAKEKEEPER__PG_PORT: "5432"
+      LAKEKEEPER__PG_USER: ${CATALOG_PG_USER:-lakekeeper}
+      LAKEKEEPER__PG_PASSWORD: ${CATALOG_PG_PASSWORD:?}
+      LAKEKEEPER__PG_DATABASE: ${CATALOG_PG_DB:-lakekeeper}
+      LAKEKEEPER__PG_SSL_MODE: disable
+      LAKEKEEPER__PG_ENCRYPTION_KEY: ${LAKEKEEPER_PG_ENCRYPTION_KEY:?}
+    networks: [catalog_db]
+    deploy:
+      resources:
+        limits: { cpus: "0.10", memory: 256m }
+    logging: *logging
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.1
+    profiles: [platform]
+    command: ["serve"]
+    depends_on:
+      lakekeeper-migrate: { condition: service_completed_successfully }
+    environment:
+      <<: *lakekeeper-pg
+      LAKEKEEPER__LISTEN_PORT: "8181"
+      LAKEKEEPER__METRICS__PORT: "9102"
+      LAKEKEEPER__BASE_URI: http://lakekeeper:8181
+    ports: ["${LAKEKEEPER_PUBLISH:-127.0.0.1:8181}:8181"]
+    networks: [lakehouse, catalog_db]
+    deploy:
+      resources:
+        limits: { cpus: "0.15", memory: 256m }
+    logging: *logging
+
+  iggy-connect:
+    build:
+      context: ./iggy-connect
+    image: saltation/iggy-connect:local
+    profiles: [platform]
+    depends_on: [iggy, lakekeeper, rustfs]
+    environment:
+      IGGY_CONNECTORS_CONFIG_PATH: /etc/iggy/connectors/config.toml
+      IGGY_CONNECTORS_IGGY_USERNAME: ${IGGY_USERNAME:-iggy}
+      IGGY_CONNECTORS_IGGY_PASSWORD: ${IGGY_PASSWORD:?}
+      IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?}
+      IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?}
+    volumes:
+      - ./iggy-connect/config.toml:/etc/iggy/connectors/config.toml:ro
+      - ./iggy-connect/sinks/iceberg.toml:/etc/iggy/connectors/sinks/iceberg.toml:ro
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ulimits:
+      memlock: -1
+    networks: [data, lakehouse]
+    deploy:
+      resources:
+        limits: { cpus: "0.20", memory: 384m }
+    logging: *logging
+
+networks:
+  lakehouse: {}
+  catalog_db:
+    internal: true
 
 volumes:
   iggydata: {}
+  rustfsdata: {}
+  rustfslogs: {}
+  catalogpgdata: {}
