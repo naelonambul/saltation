@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "rust-generator",
+  "kind": "architecture",
+  "title": "Migrate the synthetic generator to Rust",
+  "base": {
+    "ref": "main",
+    "commit": "0a4bdf195e88f00976673856e7c39dc99de701af"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:74ece5fc6b9e4bda11d4586b0473da9a38b3f601fd8688c22111d045aa1d85b7"
+  },
+  "write_scope": [
+    "generator/**",
+    "checks.json",
+    "scripts/dev/ci-py.sh",
+    "scripts/dev/ci-generator.sh",
+    "scripts/dev/it-oracle.sh",
+    "infra/lab/ansible/site.yml",
+    "infra/lab/ansible/wire-and-smoke.yml",
+    "infra/lab/README.md",
+    "README.md",
+    "README.ko.md",
+    "docs/dev-host.md",
+    "docs/agent-testing.md",
+    "spec.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:2984ee9c975a579a5d93477ea3b4e0894157be8254d4707c04a5b1aa33bb4547",
+      "by": "naelonambul",
+      "at": "2026-11-29T23:38:15Z",
+      "note": "\uc751 \uc2b9\uc778"
+    }
+  ]
+}
