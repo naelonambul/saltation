@@ -17,8 +17,10 @@ SERVER = ("oracle", "mongo", "bank", "web", "alloy", "loki", "prometheus", "graf
 PLATFORM = ("iggy", "rustfs", "catalog-pg", "lakekeeper", "iggy-connect")
 PLATFORM_INIT = ("lakekeeper-migrate",)
 TOOLS = ("generator", "loadtest")
+BATCH_JOBS = ("pipelines", "ml")
+ON_DEMAND = TOOLS + BATCH_JOBS
 SERVICES = frozenset(SERVER + TOOLS)
-PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + PLATFORM_INIT + TOOLS)
+PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + PLATFORM_INIT + ON_DEMAND)
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -114,13 +116,16 @@ def static_platform_matrix(model):
         if name in TOOLS:
             if profiles != ["tools"]:
                 raise BudgetError(f"{name} must use the legacy tools profile exclusively")
+        elif name in BATCH_JOBS:
+            if profiles != [name]:
+                raise BudgetError(f"{name} must use the {name} profile exclusively")
         elif name in PLATFORM + PLATFORM_INIT:
             if profiles != ["platform"]:
                 raise BudgetError(f"{name} must use the platform profile exclusively")
         elif profiles and "local" not in profiles:
             raise BudgetError(f"{name} must be enabled in the local profile")
-        if set(service.get("depends_on", {})).intersection(TOOLS):
-            raise BudgetError(f"{name} must not start a tools service as a dependency")
+        if set(service.get("depends_on", {})).intersection(ON_DEMAND):
+            raise BudgetError(f"{name} must not start an on-demand service as a dependency")
         if name in PLATFORM_INIT and service.get("restart") != "no":
             raise BudgetError(f"{name} must set restart to 'no'")
         limits[name] = static_limits(name, service)
@@ -135,8 +140,8 @@ def static_platform_matrix(model):
     base = [limits[name] for name in SERVER + PLATFORM] + [CONNECTOR_RESERVATION]
     overlap = base + [limits[name] for name in PLATFORM_INIT]
     phases = {"platform-server": base}
-    phases.update({f"platform-{tool}": base + [limits[tool]] for tool in TOOLS})
-    phases.update({f"platform-migrate-{tool}": overlap + [limits[tool]] for tool in TOOLS})
+    phases.update({f"platform-{tool}": base + [limits[tool]] for tool in ON_DEMAND})
+    phases.update({f"platform-migrate-{tool}": overlap + [limits[tool]] for tool in ON_DEMAND})
     return {phase: total_limits(phase, members, PLATFORM_MEMORY_CAP) for phase, members in phases.items()}
 
 
@@ -265,14 +270,16 @@ def runtime_phase(project, containers, connectors, planned_tool=None, plan_platf
             raise BudgetError(f"duplicate active containers for {name}")
         if name in SERVER + PLATFORM + PLATFORM_INIT and container.oneoff.lower() == "true":
             raise BudgetError(f"{name} must be a regular Compose service")
-        if name in TOOLS and container.oneoff.lower() != "true":
+        if name in ON_DEMAND and container.oneoff.lower() != "true":
             raise BudgetError(f"{name} must be a Compose one-off")
         project_limits[name] = container.limits(name)
 
-    is_platform = bool(project_limits.keys() & set(PLATFORM + PLATFORM_INIT))
-    active_tools = sorted(project_limits.keys() & set(TOOLS))
+    is_platform = planned_tool in BATCH_JOBS or bool(
+        project_limits.keys() & set(PLATFORM + PLATFORM_INIT + BATCH_JOBS)
+    )
+    active_tools = sorted(project_limits.keys() & set(ON_DEMAND))
     if len(active_tools) > 1:
-        raise BudgetError("generator and loadtest are active concurrently")
+        raise BudgetError(f"on-demand services are active concurrently: {', '.join(active_tools)}")
     for connector in connectors:
         if connector.project == project:
             raise BudgetError("an external connector belongs to the selected Compose project")
@@ -281,6 +288,13 @@ def runtime_phase(project, containers, connectors, planned_tool=None, plan_platf
     if planned_tool:
         if active_tools:
             raise BudgetError("a tool is already active before the proposed launch")
+        if planned_tool in BATCH_JOBS:
+            if not plan_platform:
+                raise BudgetError(f"--plan-driver {planned_tool} requires --platform")
+            running = {container.service for container in containers if container.status == "running"}
+            missing = {"catalog-pg", "lakekeeper", "rustfs"} - running
+            if missing:
+                raise BudgetError(f"{planned_tool} needs running platform dependencies: {', '.join(sorted(missing))}")
         driver = render_compose(include_platform=plan_platform)["services"][planned_tool]
         proposed = static_limits(planned_tool, driver)
         project_limits[planned_tool] = Limits(Fraction(proposed.cpu), proposed.memory)
@@ -330,7 +344,7 @@ def parse_args(argv):
         epilog="Run against the OCI Docker daemon. This is a read-only snapshot. "
                "Supply the full external connector inventory for a host-wide Saltation check.",
     )
-    runtime.add_argument("--plan-driver", choices=TOOLS, help="include proposed single tool in the preflight")
+    runtime.add_argument("--plan-driver", choices=ON_DEMAND, help="include one proposed on-demand job in the preflight")
     runtime.add_argument(
         "--platform",
         action="store_true",

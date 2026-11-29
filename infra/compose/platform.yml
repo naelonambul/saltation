@@ -181,6 +181,65 @@ services:
         limits: { cpus: "0.20", memory: 384m }
     logging: *logging
 
+  pipelines:
+    build: { context: ../../pipelines }
+    image: saltation/pipelines:local
+    profiles: [pipelines]
+    depends_on: [lakekeeper, rustfs]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        : "$${RUSTFS_ACCESS_KEY:?RustFS access key must not be empty}"
+        : "$${RUSTFS_SECRET_KEY:?RustFS secret key must not be empty}"
+        exec python3 -m saltation_pipelines "$$@"
+      - --
+    environment:
+      TZ: UTC
+      LAKEKEEPER_URL: http://lakekeeper:8181
+      LAKEKEEPER_WAREHOUSE: saltation
+      RUSTFS_ENDPOINT: http://rustfs:9000
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-}
+      RUSTFS_REGION: us-east-1
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [lakehouse]
+    deploy:
+      resources:
+        limits: { cpus: "0.40", memory: 1g }
+    logging: *logging
+
+  ml:
+    build: { context: ../../ml }
+    image: saltation/ml:local
+    profiles: [ml]
+    depends_on: [lakekeeper, rustfs]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        : "$${RUSTFS_ACCESS_KEY:?RustFS access key must not be empty}"
+        : "$${RUSTFS_SECRET_KEY:?RustFS secret key must not be empty}"
+        exec python3 -m saltation_ml "$$@"
+      - --
+    environment:
+      TZ: UTC
+      LAKEKEEPER_URL: http://lakekeeper:8181
+      LAKEKEEPER_WAREHOUSE: saltation
+      RUSTFS_ENDPOINT: http://rustfs:9000
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-}
+      RUSTFS_REGION: us-east-1
+      RUSTFS_BUCKET: saltation-lake
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [lakehouse]
+    deploy:
+      resources:
+        limits: { cpus: "0.40", memory: 1g }
+    logging: *logging
+
 networks:
   lakehouse: {}
   catalog_db:

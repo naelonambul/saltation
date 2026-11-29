@@ -1,0 +1,151 @@
+---
+- name: Check the Stage 11 lab inventory
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require at least one Sail VM and exactly one Lakehouse VM
+      ansible.builtin.assert:
+        that:
+          - groups.get('sail', []) | length >= 1
+          - groups.get('lake', []) | length == 1
+
+- name: Deploy the native Saltation batch jobs
+  hosts: sail
+  become: true
+  any_errors_fatal: true
+  vars:
+    saltation_secrets_file: "{{ lookup('env', 'HOME') }}/.config/saltation-lab/secrets.yml"
+    lake_lan_ip: "{{ hostvars[groups['lake'][0]]['ansible_host'] }}"
+    sail_source_dir: "{{ playbook_dir }}"
+    sail_jobs:
+      - name: pipelines
+        module: saltation_pipelines
+      - name: ml
+        module: saltation_ml
+  tasks:
+    - name: Check the Sail VM platform
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+
+    - name: Load lab secrets
+      ansible.builtin.include_vars:
+        file: "{{ saltation_secrets_file }}"
+        name: sail_secrets
+      no_log: true
+
+    - name: Validate the RustFS credentials
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item | length > 0
+          - item.splitlines() == [item]
+      loop:
+        - "{{ sail_secrets.rustfs_access_key }}"
+        - "{{ sail_secrets.rustfs_secret_key }}"
+      no_log: true
+
+    - name: Install HTTPS trust for the uv installer and package downloads
+      ansible.builtin.apt:
+        name: ca-certificates
+        state: present
+        update_cache: true
+
+    - name: Create root-owned Stage 11 directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /opt/saltation
+        - /opt/saltation/stage11
+        - /opt/saltation/venvs
+        - /etc/saltation
+
+    - name: Download the pinned uv installer
+      ansible.builtin.get_url:
+        url: https://astral.sh/uv/0.9.0/install.sh
+        dest: /opt/saltation/stage11/uv-0.9.0-install.sh
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install uv
+      ansible.builtin.command:
+        argv: [/bin/sh, /opt/saltation/stage11/uv-0.9.0-install.sh]
+        creates: /usr/local/bin/uv
+      environment:
+        UV_UNMANAGED_INSTALL: /usr/local/bin
+
+    - name: Copy the staged batch projects
+      ansible.builtin.copy:
+        src: "{{ sail_source_dir }}/{{ item.name }}/"
+        dest: "/opt/saltation/stage11/{{ item.name }}/"
+        owner: root
+        group: root
+        mode: "u=rwX,go=rX"
+        directory_mode: "0755"
+      loop: "{{ sail_jobs }}"
+
+    - name: Create separate Python 3.14 virtual environments
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/uv
+          - venv
+          - --python
+          - "3.14"
+          - "/opt/saltation/venvs/{{ item.name }}"
+        creates: "/opt/saltation/venvs/{{ item.name }}/bin/python3"
+      loop: "{{ sail_jobs }}"
+
+    - name: Sync each project from its lockfile
+      ansible.builtin.command:
+        argv: [/usr/local/bin/uv, sync, --frozen, --no-dev, --python, "3.14"]
+        chdir: "/opt/saltation/stage11/{{ item.name }}"
+      environment:
+        UV_PROJECT_ENVIRONMENT: "/opt/saltation/venvs/{{ item.name }}"
+      loop: "{{ sail_jobs }}"
+
+    - name: Write the protected batch environments
+      ansible.builtin.copy:
+        dest: "/etc/saltation/{{ item.name }}.env"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          TZ=UTC
+          LAKEKEEPER_URL={{ ('http://' ~ lake_lan_ip ~ ':8181') | quote }}
+          LAKEKEEPER_WAREHOUSE=saltation
+          RUSTFS_ENDPOINT={{ ('http://' ~ lake_lan_ip ~ ':9000') | quote }}
+          RUSTFS_ACCESS_KEY={{ sail_secrets.rustfs_access_key | quote }}
+          RUSTFS_SECRET_KEY={{ sail_secrets.rustfs_secret_key | quote }}
+          RUSTFS_REGION=us-east-1
+          {% if item.name == 'ml' %}
+          RUSTFS_BUCKET=saltation-lake
+          {% endif %}
+      loop: "{{ sail_jobs }}"
+      no_log: true
+      diff: false
+
+    - name: Install on-demand cgroup-bounded batch wrappers
+      ansible.builtin.copy:
+        dest: "/usr/local/bin/saltation-{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0755"
+        validate: /bin/sh -n %s
+        content: |
+          #!/bin/sh
+          exec /usr/bin/systemd-run --scope -p MemoryMax={{ sail_memory_max | default('2G') | quote }} -- /bin/sh -ec '
+            set -a
+            . /etc/saltation/{{ item.name }}.env
+            set +a
+            cd /opt/saltation/stage11/{{ item.name }}
+            exec /opt/saltation/venvs/{{ item.name }}/bin/python3 -m {{ item.module }} "$@"
+          ' -- "$@"
+      loop: "{{ sail_jobs }}"
