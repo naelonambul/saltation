@@ -161,6 +161,40 @@ done
 
 Generate a smoke event through the bank and query `bronze.raw_bank_events` by `event_id` with an Iceberg reader against the Lakekeeper `/catalog` endpoint and path-style S3 access to RustFS. Compare `raw_json` with the original Iggy message bytes and verify that `payload` contains the same JSON value as the original envelope, serialized as a string. Reconcile settled MongoDB and Bronze event IDs and replay missing events as needed. Use the Iggy VM's local broker HTTP endpoint at `http://127.0.0.1:3000` for the replay commands. [Bronze cutover and canonical replay](../../docs/dev-host.md#canonical-replay)
 
+## Optional Stage 11 Native Sail and ML
+
+Add at least one Ubuntu 24.04 x86-64 VM to the `sail` inventory group and keep one VM in `lake`. Before deploying the batch jobs, rerun the staged Stage 10 Lakehouse playbook with the Sail VM's service-traffic LAN IP as a `/32` in `lakehouse_allowed_cidrs`. Include one entry per Sail VM, retain any existing additional allowlist entries, and carry forward Stage 10 extra vars such as `lake_lan_ip` and `lakehouse_allowed_sources` in the staged JSON.
+
+```powershell
+'{"lakehouse_allowed_cidrs":["<sail-lan-ip>/32"]}' |
+    Set-Content -Encoding ascii (Join-Path $stage 'stage11-lakehouse-vars.json')
+.\lab.cmd configure (Join-Path $stage 'lakehouse.yml') -e '@stage11-lakehouse-vars.json'
+```
+
+Stage `sail.yml` alongside both projects in a fresh directory. The lab runner copies this directory to `lab-controller`.
+
+```powershell
+$sailStage = Join-Path $env:TEMP ('saltation-stage11-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $sailStage | Out-Null
+Copy-Item (Join-Path $saltation 'infra\lab\ansible\sail.yml') $sailStage
+foreach ($project in 'pipelines', 'ml') {
+    $destination = Join-Path $sailStage $project
+    New-Item -ItemType Directory -Path $destination | Out-Null
+    foreach ($asset in 'pyproject.toml', 'uv.lock', "saltation_$project") {
+        Copy-Item -Recurse -ErrorAction Stop (Join-Path $saltation "$project\$asset") $destination
+    }
+}
+.\lab.cmd configure (Join-Path $sailStage 'sail.yml')
+```
+
+The playbook defaults to the Lakehouse VM's `ansible_host`. If you set `lake_lan_ip` during Stage 10 deployment, pass the same override to `sail.yml`. The playbook reads the RustFS keys from the private lab secrets file and writes root-only job environments. Each wrapper starts its own systemd scope with a `2G` memory cap by default. Set `sail_memory_max` at deployment to override that cap.
+
+On the Sail VM, run `sudo saltation-pipelines` after Bronze has data. Set `AI_READY_SNAPSHOT_ID` to its emitted `snapshot_id` and `MODEL_VERSION` to the version to archive, then launch ML.
+
+```bash
+sudo saltation-ml --snapshot-id "${AI_READY_SNAPSHOT_ID:?}" --model-version "${MODEL_VERSION:?}"
+```
+
 ## Step 5: Graceful Shutdown and Cleanup
 
 Stop application/driver VMs before stateful database VMs. Never use `--hard` on database nodes without explicit confirmation, and always preview `destroy` with `--dry-run`:

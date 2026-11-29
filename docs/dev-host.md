@@ -110,7 +110,7 @@ The `oracle` group needs the locally built Oracle image, which GitHub-hosted run
 
 ## OCI ARM resource budget
 
-The shared Ampere A1 host has 4 vCPU and 24 GB RAM. Saltation's N-7 CPU ceiling includes the active server, observability services, any Saltation connector and the single active one-off driver. On A1 one OCI OCPU represents one vCPU. On OCI x86 Compute one OCPU represents two vCPUs. In both cases, Docker CPU quotas are expressed in guest logical CPU equivalents. [Oracle Compute Shapes](https://docs.oracle.com/en-us/iaas/Content/Compute/References/computeshapes.htm)
+The shared Ampere A1 host has 4 vCPU and 24 GB RAM. Saltation's N-7 CPU ceiling includes the active server, observability services, any Saltation connector and the single active one-off job. On A1 one OCI OCPU represents one vCPU. On OCI x86 Compute one OCPU represents two vCPUs. In both cases, Docker CPU quotas are expressed in guest logical CPU equivalents. [Oracle Compute Shapes](https://docs.oracle.com/en-us/iaas/Content/Compute/References/computeshapes.htm)
 
 Before changing the shared deployment, render the checked-in phase budgets:
 
@@ -118,13 +118,13 @@ Before changing the shared deployment, render the checked-in phase budgets:
 python3 scripts/ops/check_compose_budget.py static
 ```
 
-The matrix reserves 0.15 vCPU and 128 MiB for a connector. Audit the actual Docker context before any one-off launch and again while it runs. Use the connector inventory for the project. The runtime audit requires the full server inventory. Use `--plan-driver loadtest` or `--plan-driver generator` before the launch to include the proposed quota and reject an existing one-off. Pass `--effective` on the Linux Docker host to read the applied cgroup v2 quota, memory limit, and CPU set.
+The matrix reserves 0.15 vCPU and 128 MiB for a connector. Audit the actual Docker context before any one-off launch and again while it runs. Use the connector inventory for the project. The runtime audit requires the full server inventory. Use `--plan-driver SERVICE` before the launch to include the proposed quota and reject an existing one-off. Pass `--effective` on the Linux Docker host to read the applied cgroup v2 quota, memory limit, and CPU set.
 
 ```sh
 python3 scripts/ops/check_compose_budget.py runtime --external-connector saltation-edge
 ```
 
-Replace `saltation-edge` with the actual container name or ID. Repeat the option for multiple external connectors, or use `--no-external-connectors` when there are none. Keep generator and load phases mutually exclusive and serialize their launches through the shared operator session. Use `docker compose --profile tools run --rm SERVICE ...` for a single tool. With a containerized load driver, create `.evidence/loadtest` with private permissions and ownership matching the container user (UID and GID 10001), or use Compose `run --user "$(id -u):$(id -g)"` with a private operator-owned directory. A passing quota snapshot does not establish N-8 health. Record lifecycle, restart and health evidence for the run separately.
+Replace `saltation-edge` with the actual container name or ID. Repeat the option for multiple external connectors, or use `--no-external-connectors` when there are none. Keep `generator`, `loadtest`, `pipelines`, and `ml` mutually exclusive and serialize their preflights and launches through the shared operator session. Use `docker compose --profile tools run --rm SERVICE ...` for a generator or loadtest run. With a containerized load driver, create `.evidence/loadtest` with private permissions and ownership matching the container user (UID and GID 10001), or use Compose `run --user "$(id -u):$(id -g)"` with a private operator-owned directory. A passing quota snapshot does not establish N-8 health. Record lifecycle, restart and health evidence for the run separately.
 
 ## Stage 10 v2 OCI lakehouse
 
@@ -196,3 +196,23 @@ With the same overlay loaded, stop only the Stage 10 services and keep their nam
 ```sh
 platform stop iggy-connect lakekeeper lakekeeper-migrate catalog-pg rustfs
 ```
+
+## Stage 11 OCI on-demand pipelines and ML
+
+Use the `platform` helper from Stage 10, which supplies both Compose files, the private environment file, and the `platform` profile. Ensure the Stage 10 lakehouse is running and Bronze has data. Both jobs reuse the RustFS keys in the private environment file. Build the local images before the run window with `platform --profile pipelines build pipelines` and `platform --profile ml build ml`.
+
+Under N-7, run one of `generator`, `loadtest`, `pipelines`, and `ml` at a time. Use the shared operator session to serialize each runtime preflight and launch through job exit. The preflight reads the current Docker state, so keep other operators from launching jobs or changing the stack during that interval. Use `--no-deps` to launch only the batch container against the audited services. Use the actual connector inventory in both commands.
+
+```sh
+python3 scripts/ops/check_compose_budget.py runtime --effective --platform --plan-driver pipelines --external-connector saltation-edge &&
+  platform --profile pipelines run --rm --no-deps pipelines
+```
+
+After the pipeline completes, set `AI_READY_SNAPSHOT_ID` to the reported `snapshot_id` and `MODEL_VERSION` to the version to archive.
+
+```sh
+python3 scripts/ops/check_compose_budget.py runtime --effective --platform --plan-driver ml --external-connector saltation-edge &&
+  platform --profile ml run --rm --no-deps ml --snapshot-id "${AI_READY_SNAPSHOT_ID:?}" --model-version "${MODEL_VERSION:?}"
+```
+
+Each batch phase totals 3.90 vCPU and 16,106,127,360 bytes with the reserved connector. If the catalog migration overlaps, the static total reaches 4.00 vCPU and 16,374,562,816 bytes within the 16,500,000,000-byte platform ceiling.

@@ -368,6 +368,78 @@
       ]
     },
     {
+      "id": "pipelines-lint",
+      "group": "python",
+      "argv": [
+        "scripts/dev/ci-pipelines.sh",
+        "lint"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "pipelines/**",
+        "scripts/dev/ci-pipelines.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
+      "id": "pipelines-test",
+      "group": "python",
+      "argv": [
+        "scripts/dev/ci-pipelines.sh",
+        "test"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "pipelines/**",
+        "scripts/dev/ci-pipelines.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
+      "id": "ml-lint",
+      "group": "python",
+      "argv": [
+        "scripts/dev/ci-ml.sh",
+        "lint"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "ml/**",
+        "scripts/dev/ci-ml.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
+      "id": "ml-test",
+      "group": "python",
+      "argv": [
+        "scripts/dev/ci-ml.sh",
+        "test"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "ml/**",
+        "scripts/dev/ci-ml.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
       "id": "compose-config",
       "group": "oracle",
       "argv": [

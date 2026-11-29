@@ -4,6 +4,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
 from fractions import Fraction
+from itertools import combinations
 from unittest.mock import patch
 
 from scripts.ops import check_compose_budget as budget
@@ -34,6 +35,8 @@ def rendered_platform_services():
                 ("lakekeeper-migrate", "0.10", 256),
             )),
             ("tools", (("generator", "0.40", 768), ("loadtest", "0.40", 768))),
+            ("pipelines", (("pipelines", "0.40", 1024),)),
+            ("ml", (("ml", "0.40", 1024),)),
         )
         for name, cpu, memory in members
     }
@@ -117,6 +120,15 @@ class StaticMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetError, "must not start a tools service"):
             self.matrix()
 
+    def test_rejects_platform_batch_in_core_model(self):
+        for name in ("pipelines", "ml"):
+            with self.subTest(service=name):
+                self.services[name] = rendered_service(name, "0.40", 1024 * MIB)
+                with self.assertRaisesRegex(budget.BudgetError, f"unknown: .*{name}"):
+                    self.matrix()
+                del self.services[name]
+
+
 class StaticPlatformMatrixTests(unittest.TestCase):
     def setUp(self):
         self.services = rendered_platform_services()
@@ -129,20 +141,40 @@ class StaticPlatformMatrixTests(unittest.TestCase):
             "platform-server": (Decimal("3.50"), 15_032_385_536),
             "platform-generator": (Decimal("3.90"), 15_837_691_904),
             "platform-loadtest": (Decimal("3.90"), 15_837_691_904),
+            "platform-pipelines": (Decimal("3.90"), 16_106_127_360),
+            "platform-ml": (Decimal("3.90"), 16_106_127_360),
             "platform-migrate-generator": (Decimal("4.00"), 16_106_127_360),
             "platform-migrate-loadtest": (Decimal("4.00"), 16_106_127_360),
+            "platform-migrate-pipelines": (Decimal("4.00"), 16_374_562_816),
+            "platform-migrate-ml": (Decimal("4.00"), 16_374_562_816),
         })
 
     def test_migration_overlap_enforces_both_caps(self):
         limits = self.services["lakekeeper-migrate"]["deploy"]["resources"]["limits"]
-        exact_memory = 16_500_000_000 - 15_837_691_904
+        exact_memory = 16_500_000_000 - 16_106_127_360
         limits["memory"] = str(exact_memory)
-        self.assertEqual(self.matrix()["platform-migrate-loadtest"], (Decimal("4"), 16_500_000_000))
-        for cpu, memory in (("0.100000001", exact_memory), ("0.10", exact_memory + 1)):
+        self.assertEqual(self.matrix()["platform-migrate-pipelines"], (Decimal("4"), 16_500_000_000))
+        for cpu, memory, service in (
+            ("0.100000001", exact_memory, "generator"),
+            ("0.10", exact_memory + 1, "pipelines"),
+        ):
             with self.subTest(cpu=cpu, memory=memory):
                 limits.update(cpus=cpu, memory=str(memory))
-                with self.assertRaisesRegex(budget.BudgetError, "platform-migrate-generator exceeds budget"):
+                with self.assertRaisesRegex(budget.BudgetError, f"platform-migrate-{service} exceeds budget"):
                     self.matrix()
+
+    def test_batches_require_separate_profiles_and_cannot_be_dependencies(self):
+        for name in ("pipelines", "ml"):
+            with self.subTest(service=name):
+                service = self.services[name]
+                service["profiles"].append("platform")
+                with self.assertRaisesRegex(budget.BudgetError, f"{name} must use the {name} profile exclusively"):
+                    self.matrix()
+                service["profiles"].pop()
+                self.services["iggy"]["depends_on"] = {name: {}}
+                with self.assertRaisesRegex(budget.BudgetError, "iggy must not start an on-demand service"):
+                    self.matrix()
+                del self.services["iggy"]["depends_on"]
 
     def test_validates_all_platform_members_and_init_settings(self):
         for name in ("iggy", "rustfs", "catalog-pg", "lakekeeper", "iggy-connect", "lakekeeper-migrate"):
@@ -221,6 +253,20 @@ class RuntimePhaseTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetError, "must be a Compose one-off"):
             self.phase([bank, loadtest._replace(oneoff="False")])
 
+    def test_rejects_every_pair_of_on_demand_jobs(self):
+        for first, second in combinations(("generator", "loadtest", "pipelines", "ml"), 2):
+            with self.subTest(first=first, second=second):
+                with self.assertRaisesRegex(budget.BudgetError, "active concurrently"):
+                    self.phase([container(first, oneoff="True"), container(second, oneoff="True")])
+
+    def test_active_batches_are_platform_one_offs(self):
+        for name in ("pipelines", "ml"):
+            with self.subTest(service=name):
+                batch = container(name, oneoff="True")
+                self.assertEqual(self.phase([batch])[0], f"platform-{name} (partial inventory)")
+                with self.assertRaisesRegex(budget.BudgetError, f"{name} must be a Compose one-off"):
+                    self.phase([batch._replace(oneoff="False")])
+
     def test_rejects_replicas_and_unknown_project_members(self):
         with self.assertRaisesRegex(budget.BudgetError, "duplicate active containers for oracle"):
             self.phase([container("oracle"), container("oracle", id="replica", status="paused")])
@@ -239,7 +285,7 @@ class RuntimePhaseTests(unittest.TestCase):
         services = rendered_platform_services()
         members = []
         for name, service in services.items():
-            if service["profiles"] != ["tools"]:
+            if name not in budget.ON_DEMAND:
                 limits = service["deploy"]["resources"]["limits"]
                 members.append(container(name, nano=int(Decimal(limits["cpus"]) * 10**9),
                                          memory=int(limits["memory"])))
@@ -258,6 +304,30 @@ class RuntimePhaseTests(unittest.TestCase):
         overlay_mock.assert_called_once_with(include_platform=True)
         self.assertEqual(phase, "platform-loadtest")
         self.assertEqual(total, (Fraction(4), 16_106_127_360))
+
+    def test_batch_preflight_uses_platform_and_requires_running_dependencies(self):
+        members = [
+            container(name, nano=100_000_000)
+            for name in (*budget.SERVER, "catalog-pg", "lakekeeper", "rustfs")
+        ]
+        rendered = {"services": rendered_platform_services()}
+        for name in ("pipelines", "ml"):
+            with self.subTest(service=name):
+                with self.assertRaisesRegex(budget.BudgetError, "requires --platform"):
+                    budget.runtime_phase("saltation", members, [], planned_tool=name)
+                with self.assertRaisesRegex(budget.BudgetError, "needs running platform dependencies: rustfs"):
+                    budget.runtime_phase("saltation", members[:-1], [], planned_tool=name, plan_platform=True)
+                with patch.object(budget, "render_compose", return_value=rendered) as render:
+                    self.assertEqual(
+                        budget.runtime_phase("saltation", members, [], planned_tool=name, plan_platform=True),
+                        (f"platform-{name}", (Fraction(3, 2), 1035 * MIB)),
+                    )
+                render.assert_called_once_with(include_platform=True)
+                with self.assertRaisesRegex(budget.BudgetError, "already active"):
+                    budget.runtime_phase(
+                        "saltation", [*members, container("generator", oneoff="True")], [],
+                        planned_tool=name, plan_platform=True,
+                    )
 
     def test_runtime_migration_alone_uses_platform_budget_and_requires_regular_service(self):
         migration = container("lakekeeper-migrate", nano=100_000_000, memory=256 * MIB)
