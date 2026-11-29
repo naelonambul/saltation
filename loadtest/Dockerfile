@@ -1,10 +1,16 @@
 # syntax=docker/dockerfile:1
-FROM ghcr.io/astral-sh/uv:0.9.0-python3.14-bookworm-slim
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv PATH="/opt/venv/bin:${PATH}"
+FROM rust:1.99.1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY pyproject.toml uv.lock ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
-COPY saltation_loadtest saltation_loadtest
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release --locked \
+    && install -m 0755 target/release/saltation-loadtest /usr/local/bin/saltation-loadtest
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/bin/saltation-loadtest /usr/local/bin/saltation-loadtest
 USER 10001:10001
 ENTRYPOINT ["saltation-loadtest"]

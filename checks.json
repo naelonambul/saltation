@@ -333,7 +333,7 @@
     },
     {
       "id": "loadtest-lint",
-      "group": "python",
+      "group": "rust",
       "argv": [
         "scripts/dev/ci-loadtest.sh",
         "lint"
@@ -351,7 +351,7 @@
     },
     {
       "id": "loadtest-test",
-      "group": "python",
+      "group": "rust",
       "argv": [
         "scripts/dev/ci-loadtest.sh",
         "test"

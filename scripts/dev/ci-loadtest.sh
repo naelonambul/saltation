@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
-# Runs loadtest gates inside a Python container with uv (no host toolchain).
-# Usage: scripts/dev/ci-loadtest.sh lock|lint|test
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-image="ghcr.io/astral-sh/uv:0.9.0-python3.14-bookworm-slim"
 run() {
-  docker run --rm -v "$root/loadtest":/app -w /app \
-    -v saltation-uv-cache:/root/.cache/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy \
-    "$image" sh -c "$*"
+  docker run --rm -v "$root/loadtest":/app:ro -w /app \
+    -v saltation-loadtest-cargo-registry:/usr/local/cargo/registry \
+    -v saltation-loadtest-cargo-target:/target -e CARGO_TARGET_DIR=/target \
+    rust:1.99.1-bookworm sh -ec '
+      if ! command -v cmake >/dev/null; then
+        apt-get update -qq
+        apt-get install -y --no-install-recommends cmake
+      fi
+      exec "$@"
+    ' sh "$@"
 }
 case "${1:-}" in
-  lock) run "uv lock" ;;
-  lint) run "uv sync --frozen --quiet && uv run --frozen ruff check . && uv run --frozen ruff format --check ." ;;
-  test) run "uv sync --frozen --quiet && uv run --frozen pytest -q" ;;
-  *) echo "usage: $0 lock|lint|test" >&2; exit 2 ;;
+  lint)
+    run sh -ec 'rustup component add rustfmt clippy && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings'
+    ;;
+  test)
+    run cargo test --locked
+    image=$(docker build --quiet "$root/loadtest")
+    docker run --rm "$image" --help
+    ;;
+  *) echo "usage: $0 lint|test" >&2; exit 2 ;;
 esac
