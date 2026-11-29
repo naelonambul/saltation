@@ -92,6 +92,23 @@ class StaticMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetError, "must not start a tools service"):
             self.matrix()
 
+    def test_platform_overlay_matrix_enforces_4_vcpu_cap(self):
+        platform_services = dict(self.services)
+        platform_services["bank"] = rendered_service("local", "0.60", 1024 * MIB)
+        platform_services["generator"] = rendered_service("tools", "0.40", 768 * MIB)
+        platform_services["loadtest"] = rendered_service("tools", "0.65", 768 * MIB)
+        platform_services["iggy"] = rendered_service("platform", "0.25", 512 * MIB)
+        result = budget.static_platform_matrix({"services": platform_services})
+        self.assertEqual(result["platform-server"], (Decimal("3.35"), 13056 * MIB))
+        self.assertEqual(result["platform-generator"], (Decimal("3.75"), 13824 * MIB))
+        self.assertEqual(result["platform-loadtest"], (Decimal("4.00"), 13824 * MIB))
+        platform_services["iggy"] = rendered_service("platform", "0.250000001", 512 * MIB)
+        with self.assertRaisesRegex(budget.BudgetError, "platform-loadtest exceeds budget"):
+            budget.static_platform_matrix({"services": platform_services})
+        platform_services["iggy"] = rendered_service("local", "0.25", 512 * MIB)
+        with self.assertRaisesRegex(budget.BudgetError, "platform profile exclusively"):
+            budget.static_platform_matrix({"services": platform_services})
+
 
 class RuntimePhaseTests(unittest.TestCase):
     def phase(self, members, connectors=()):
@@ -150,6 +167,34 @@ class RuntimePhaseTests(unittest.TestCase):
             self.phase([bank], [connector._replace(status="exited")])
         with self.assertRaisesRegex(budget.BudgetError, "duplicate container in Docker inventory"):
             self.phase([bank], [connector, connector])
+
+    def test_runtime_platform_inventory_uses_explicit_driver_compose_selection(self):
+        members = [
+            container("oracle", nano=1_050_000_000, memory=6144 * MIB),
+            container("mongo", nano=450_000_000, memory=3072 * MIB),
+            container("bank", nano=1_150_000_000, memory=1024 * MIB),
+            container("web", nano=50_000_000, memory=128 * MIB),
+            container("alloy", nano=50_000_000, memory=256 * MIB),
+            container("loki", nano=100_000_000, memory=768 * MIB),
+            container("prometheus", nano=100_000_000, memory=768 * MIB),
+            container("grafana", nano=100_000_000, memory=256 * MIB),
+            container("iggy", nano=250_000_000, memory=512 * MIB),
+        ]
+        edge = container("edge", project="", nano=150_000_000, memory=128 * MIB)
+        core_rendered = {"services": {"loadtest": rendered_service("tools", "0.65", 768 * MIB)}}
+        with patch.object(budget, "render_compose", return_value=core_rendered) as core_mock:
+            with self.assertRaisesRegex(budget.BudgetError, "platform-loadtest exceeds budget"):
+                budget.runtime_phase("saltation", members, [edge], planned_tool="loadtest")
+        core_mock.assert_called_once_with(include_platform=False)
+
+        overlay_rendered = {"services": {"loadtest": rendered_service("tools", "0.55", 768 * MIB)}}
+        with patch.object(budget, "render_compose", return_value=overlay_rendered) as overlay_mock:
+            phase, total = budget.runtime_phase(
+                "saltation", members, [edge], planned_tool="loadtest", plan_platform=True
+            )
+        overlay_mock.assert_called_once_with(include_platform=True)
+        self.assertEqual(phase, "platform-loadtest")
+        self.assertEqual(total, (Fraction(4), 13824 * MIB))
 
 
 class RuntimeCliTests(unittest.TestCase):

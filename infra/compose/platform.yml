@@ -1,0 +1,54 @@
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  bank:
+    deploy:
+      resources:
+        limits: { cpus: "1.15", memory: 1g }
+
+  generator:
+    deploy:
+      resources:
+        limits: { cpus: "0.55", memory: 768m }
+
+  loadtest:
+    deploy:
+      resources:
+        limits: { cpus: "0.55", memory: 768m }
+
+  iggy:
+    image: apache/iggy:0.9.0
+    profiles: [platform]
+    environment:
+      IGGY_PATH: /data/iggy
+      IGGY_NODE_ADVERTISED_ADDRESS: iggy
+      IGGY_TCP_ADDRESS: 0.0.0.0:8090
+      IGGY_HTTP_ADDRESS: 0.0.0.0:3000
+      IGGY_QUIC_ENABLED: "false"
+      IGGY_WEBSOCKET_ENABLED: "false"
+      IGGY_ROOT_USERNAME: ${IGGY_USERNAME:-iggy}
+      IGGY_ROOT_PASSWORD: ${IGGY_PASSWORD:?}
+    volumes:
+      - iggydata:/data/iggy
+    networks: [data]
+    ports:
+      - "${IGGY_HTTP_PUBLISH:-127.0.0.1:3001}:3000"
+      - "${IGGY_TCP_PUBLISH:-127.0.0.1:8090}:8090"
+    security_opt:
+      - seccomp:unconfined
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 512m }
+    logging: *logging
+
+volumes:
+  iggydata: {}

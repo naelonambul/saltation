@@ -131,9 +131,32 @@ async fn main() -> anyhow::Result<()> {
         limits,
         maintenance_minutes,
     };
+    let iggy_config = bank::features::outbox_relay::iggy::IggyConfig::from_env()
+        .map_err(anyhow::Error::msg)
+        .context("iggy configuration")?;
+    let iggy_sink = match iggy_config {
+        Some(cfg) => {
+            tracing::info!(
+                http_url = %cfg.http_url,
+                stream = %cfg.stream,
+                topic = %cfg.topic,
+                partitions = cfg.partitions_count,
+                message_expiry_micros = cfg.message_expiry_micros,
+                max_topic_size = cfg.max_topic_size,
+                "outbox relay dual-sink enabled for Apache Iggy"
+            );
+            Some(
+                bank::features::outbox_relay::iggy::IggySink::new(cfg)
+                    .context("initialize Iggy HTTP client")?,
+            )
+        }
+        None => None,
+    };
     match mongo_uri() {
         Ok(uri) => {
-            tokio::spawn(bank::features::outbox_relay::run(db, uri));
+            tokio::spawn(bank::features::outbox_relay::run_with_iggy(
+                db, uri, iggy_sink,
+            ));
         }
         Err(_) => tracing::warn!("MONGO_URI is not set; the outbox relay is not running"),
     }

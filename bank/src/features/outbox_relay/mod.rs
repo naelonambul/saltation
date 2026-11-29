@@ -3,6 +3,8 @@
 //! then deletes exactly those rows from `OUTBOX`. Delivery is at least once;
 //! `_id = event_id` makes a repeated insert a no-op (duplicate keys ignored).
 
+pub mod iggy;
+
 use std::time::Duration;
 
 use crate::shared::db::ToSql;
@@ -32,6 +34,8 @@ pub enum RelayError {
     Db(#[from] DbError),
     #[error("mongodb: {0}")]
     Mongo(#[from] mongodb::error::Error),
+    #[error("iggy: {0}")]
+    Iggy(#[from] iggy::IggyError),
     #[error("event JSON: {0}")]
     Json(String),
 }
@@ -87,6 +91,15 @@ pub async fn relay_once(
     events: &Collection<Document>,
     delete: bool,
 ) -> Result<usize, RelayError> {
+    relay_once_with_sink(db, events, None, delete).await
+}
+
+pub async fn relay_once_with_sink(
+    db: &Db,
+    events: &Collection<Document>,
+    iggy: Option<&iggy::IggySink>,
+    delete: bool,
+) -> Result<usize, RelayError> {
     let rows: Vec<(String, String)> = db
         .run(|s| s.query_all(&SELECT_BATCH, &[&BATCH_SIZE]))
         .await?;
@@ -106,6 +119,13 @@ pub async fn relay_once(
         Err(e) if only_duplicates(&e) => {}
         Err(e) => return Err(e.into()),
     }
+    if let Some(sink) = iggy {
+        if let Err(e) = sink.publish_batch(&rows).await {
+            metrics::counter!("bank_outbox_iggy_errors_total").increment(1);
+            return Err(e.into());
+        }
+        metrics::counter!("bank_outbox_iggy_delivered_total").increment(rows.len() as u64);
+    }
     if !delete {
         return Ok(0);
     }
@@ -124,8 +144,14 @@ pub async fn relay_once(
 /// Runs the relay until the process stops, backing off while MongoDB or
 /// Oracle is unavailable, and exporting the backlog gauges.
 pub async fn run(db: Db, mongo_uri: String) {
-    // Both futures belong to this run: aborting it cancels the sampler too.
-    tokio::join!(sample_backlog(&db), deliver(&db, &mongo_uri));
+    run_with_iggy(db, mongo_uri, None).await;
+}
+
+pub async fn run_with_iggy(db: Db, mongo_uri: String, iggy_sink: Option<iggy::IggySink>) {
+    tokio::join!(
+        sample_backlog(&db),
+        deliver(&db, &mongo_uri, iggy_sink.as_ref())
+    );
 }
 
 async fn sample_backlog(db: &Db) {
@@ -140,7 +166,7 @@ async fn sample_backlog(db: &Db) {
     }
 }
 
-async fn deliver(db: &Db, mongo_uri: &str) {
+async fn deliver(db: &Db, mongo_uri: &str, iggy: Option<&iggy::IggySink>) {
     let mut backoff = Duration::from_millis(500);
     let mut events: Option<Collection<Document>> = None;
     loop {
@@ -161,7 +187,7 @@ async fn deliver(db: &Db, mongo_uri: &str) {
         let Some(collection) = events.as_ref() else {
             continue;
         };
-        match relay_once(db, collection, true).await {
+        match relay_once_with_sink(db, collection, iggy, true).await {
             Ok(0) => {
                 backoff = Duration::from_millis(500);
                 tokio::time::sleep(IDLE_POLL).await;

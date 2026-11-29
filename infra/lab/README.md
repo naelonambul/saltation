@@ -81,6 +81,16 @@ scp -B -i "$pdir\id_ed25519" `
 
 `wire-and-smoke.yml` discovers each VM's Bridged LAN IP from Ansible facts (falling back to `ansible_host`, overridable via `-e oracle_lan_ip=... -e mongo_lan_ip=... -e bank_lan_ip=... -e web_lan_ip=...`), configures `SALTATION_CORS_ORIGINS` for `saltation-web`, starts `saltation-bank.service` (applying all Oracle SQL migrations automatically), verifies `:8080/healthz`, `:9100/metrics`, and `saltation-web:8088/healthz`, seeds 20 customers and 5 counterparties from `saltation-gen`, switches the simulated clock to `live`, drives live transfers, and verifies delivered `bank_logs.events` and `truth.labels` counts on `saltation-mongo`.
 
+## Optional Stage 9 Streaming Tier (`saltation-iggy`)
+
+To deploy the dedicated Apache Iggy `0.9.0` streaming node(s) natively without Docker (isolated from batch storage/compute nodes), add one or more Ubuntu 24.04 VMs to the `iggy` Ansible group in `vms.tfvars.json`, define `iggy_root_password` in `~/.config/saltation-lab/secrets.yml` on `lab-controller`, and run:
+
+```powershell
+.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\iggy.yml
+```
+
+The playbook builds `iggy-server`, `iggy-connectors`, and `libiggy_connector_iceberg_sink.so` from `apache/iggy` tag `server-0.9.0`, configures `iggy-server.service` with `LimitMEMLOCK=infinity`, and verifies `http://127.0.0.1:3000/ping`. To enable Phase 1 Dual-Sink on `saltation-bank`, set `IGGY_HTTP_URL=http://<iggy-ip>:3000` and `IGGY_PASSWORD=<iggy_root_password>` in `saltation-bank.service`.
+
 ## Step 5: Graceful Shutdown and Cleanup
 
 Stop application/driver VMs before stateful database VMs. Never use `--hard` on database nodes without explicit confirmation, and always preview `destroy` with `--dry-run`:

@@ -245,3 +245,164 @@ async fn outage_then_full_delivery() {
         "every transfer's event reached MongoDB exactly once"
     );
 }
+
+#[tokio::test]
+async fn dual_sink_outage_and_recovery() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use axum::extract::State;
+    use axum::http::{HeaderValue, header};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use bank::features::outbox_relay::iggy::{
+        DEFAULT_MAX_TOPIC_SIZE_BYTES, DEFAULT_MESSAGE_EXPIRY_MICROS, IggyConfig, IggySink,
+    };
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::Value;
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
+
+    struct MockIggy {
+        publish_status: std::sync::atomic::AtomicU16,
+        payloads: Mutex<Vec<Value>>,
+    }
+
+    async fn login() -> (StatusCode, Json<Value>) {
+        (
+            StatusCode::OK,
+            Json(json!({ "access_token": { "token": "test-jwt" } })),
+        )
+    }
+
+    async fn ok_created() -> StatusCode {
+        StatusCode::CREATED
+    }
+
+    async fn redirect_target() -> StatusCode {
+        StatusCode::OK
+    }
+
+    async fn send_messages(
+        State(mock): State<Arc<MockIggy>>,
+        Json(body): Json<Value>,
+    ) -> axum::response::Response {
+        let code = mock.publish_status.load(Ordering::SeqCst);
+        if code == 303 {
+            let mut resp = StatusCode::SEE_OTHER.into_response();
+            resp.headers_mut()
+                .insert(header::LOCATION, HeaderValue::from_static("/redirected"));
+            return resp;
+        }
+        if code != 201 {
+            return StatusCode::from_u16(code).expect("status").into_response();
+        }
+        let msgs = body["messages"].as_array().expect("messages");
+        let mut payloads = mock.payloads.lock().await;
+        for m in msgs {
+            let b64 = m["payload"].as_str().expect("payload");
+            let raw = STANDARD.decode(b64).expect("b64");
+            let val: Value = serde_json::from_slice(&raw).expect("json");
+            payloads.push(val);
+        }
+        StatusCode::CREATED.into_response()
+    }
+
+    let api = api().await;
+    let events = collection().await;
+    drain(&api, &events).await;
+
+    let mock = Arc::new(MockIggy {
+        publish_status: std::sync::atomic::AtomicU16::new(503),
+        payloads: Mutex::new(Vec::new()),
+    });
+    let app = Router::new()
+        .route("/users/login", post(login))
+        .route("/streams", post(ok_created))
+        .route("/streams/{stream}/topics", post(ok_created))
+        .route(
+            "/streams/{stream}/topics/{topic}/messages",
+            post(send_messages),
+        )
+        .route("/redirected", get(redirect_target))
+        .with_state(mock.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+
+    let sink = IggySink::new(IggyConfig {
+        http_url: format!("http://{addr}"),
+        username: "iggy".to_owned(),
+        password: "secret".to_owned(),
+        stream: "saltation".to_owned(),
+        topic: "bank_events".to_owned(),
+        partitions_count: 4,
+        message_expiry_micros: DEFAULT_MESSAGE_EXPIRY_MICROS,
+        max_topic_size: DEFAULT_MAX_TOPIC_SIZE_BYTES,
+    })
+    .expect("sink");
+
+    let req_ids = login_attempts(&api, 30).await;
+    let err = outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect_err("iggy outage must fail relay batch");
+    assert!(matches!(err, outbox_relay::RelayError::Iggy(_)));
+    assert!(
+        outbox_count(&api).await >= 60,
+        "OUTBOX rows must remain when Iggy fails"
+    );
+    assert_eq!(
+        mongo_count(&events, &req_ids).await,
+        60,
+        "MongoDB already persisted the batch"
+    );
+
+    mock.publish_status.store(202, Ordering::SeqCst);
+    let err_202 = outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect_err("202 Accepted must not delete OUTBOX rows");
+    assert!(matches!(err_202, outbox_relay::RelayError::Iggy(_)));
+    assert!(
+        outbox_count(&api).await >= 60,
+        "OUTBOX rows must remain after 202 Accepted"
+    );
+
+    mock.publish_status.store(303, Ordering::SeqCst);
+    let err_303 = outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect_err("303 redirect must not delete OUTBOX rows");
+    assert!(matches!(err_303, outbox_relay::RelayError::Iggy(_)));
+    assert!(
+        outbox_count(&api).await >= 60,
+        "OUTBOX rows must remain after 303 redirect"
+    );
+
+    mock.publish_status.store(201, Ordering::SeqCst);
+    while outbox_relay::relay_once_with_sink(&api.state.db, &events, Some(&sink), true)
+        .await
+        .expect("recovered relay")
+        > 0
+    {}
+
+    assert_eq!(outbox_count(&api).await, 0, "OUTBOX drained after recovery");
+    assert_eq!(
+        mongo_count(&events, &req_ids).await,
+        60,
+        "MongoDB retry produced zero duplicates"
+    );
+    let received = mock.payloads.lock().await;
+    let matched = received
+        .iter()
+        .filter(|v| {
+            v.get("request_id")
+                .and_then(|r| r.as_str())
+                .is_some_and(|r| req_ids.iter().any(|id| id == r))
+                && v.get("schema").and_then(|s| s.as_str()) == Some("saltation.log/1")
+        })
+        .count();
+    assert_eq!(matched, 60, "every event reached Iggy after recovery");
+}

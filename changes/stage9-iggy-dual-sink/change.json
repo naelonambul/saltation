@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "stage9-iggy-dual-sink",
+  "kind": "implementation",
+  "title": "Stage 9: Apache Iggy streaming hub and Phase 1 Dual-Sink outbox relay",
+  "base": {
+    "ref": "main",
+    "commit": "315427cb9e8d6d03ca3561adb44506dc68e04b61"
+  },
+  "baseline": {
+    "intent.md": "sha256:3779278f6d19dc7abb00f76a997ebc7b0d8521e25b29502edc9973e3759d469b",
+    "spec.md": "sha256:886e1662f645acd74f42abe58a4b70b59a5d4edbe679cc6d7b53a3c1cc94602c"
+  },
+  "write_scope": [
+    "bank/Cargo.toml",
+    "bank/Cargo.lock",
+    "bank/src/main.rs",
+    "bank/src/features/outbox_relay/**",
+    "bank/tests/outbox.rs",
+    "infra/compose/compose.yml",
+    "infra/compose/platform.yml",
+    "infra/compose/.env.example",
+    "infra/lab/ansible/iggy.yml",
+    "infra/lab/README.md",
+    "scripts/ops/check_compose_budget.py",
+    "scripts/ops/test_compose_budget.py"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:0a893e5fde1b572dabcbee14657b85f41eb20c91c698ddf5c9b3d4226f68fc4e",
+      "by": "naelonambul",
+      "at": "2026-11-28T23:23:44Z",
+      "write_scope_sha256": "sha256:97ec6693be807d24041f2eaaa0473f4a8dd80ead02e4b366a7020880d8d66b36"
+    }
+  ]
+}

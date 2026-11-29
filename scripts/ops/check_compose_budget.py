@@ -12,9 +12,12 @@ from typing import NamedTuple, Union
 
 CPU_CAP = 4
 MEMORY_CAP = 14_000_000_000
+PLATFORM_MEMORY_CAP = 15_000_000_000
 SERVER = ("oracle", "mongo", "bank", "web", "alloy", "loki", "prometheus", "grafana")
+PLATFORM = ("iggy",)
 TOOLS = ("generator", "loadtest")
 SERVICES = frozenset(SERVER + TOOLS)
+PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + TOOLS)
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -30,15 +33,15 @@ class BudgetError(ValueError):
     pass
 
 
-def total_limits(phase, members):
+def total_limits(phase, members, memory_cap=MEMORY_CAP):
     total = Limits(
         sum(member.cpu for member in members),
         sum(member.memory for member in members),
     )
-    if total.cpu > CPU_CAP or total.memory > MEMORY_CAP:
+    if total.cpu > CPU_CAP or total.memory > memory_cap:
         raise BudgetError(
             f"{phase} exceeds budget: {total.cpu} vCPU (cap {CPU_CAP}), "
-            f"{total.memory} bytes (cap {MEMORY_CAP})"
+            f"{total.memory} bytes (cap {memory_cap})"
         )
     return total
 
@@ -93,6 +96,44 @@ def static_matrix(model):
     }
 
 
+def static_platform_matrix(model):
+    services = model["services"]
+    missing = PLATFORM_SERVICES - services.keys()
+    unknown = services.keys() - PLATFORM_SERVICES
+    if missing or unknown:
+        raise BudgetError(
+            f"rendered platform services differ from the phase matrix "
+            f"(missing: {sorted(missing)}, unknown: {sorted(unknown)})"
+        )
+
+    limits = {}
+    for name in sorted(PLATFORM_SERVICES):
+        service = services[name]
+        profiles = service.get("profiles", [])
+        if name in TOOLS:
+            if profiles != ["tools"]:
+                raise BudgetError(f"{name} must use the legacy tools profile exclusively")
+        elif name in PLATFORM:
+            if profiles != ["platform"]:
+                raise BudgetError(f"{name} must use the platform profile exclusively")
+        elif profiles and "local" not in profiles:
+            raise BudgetError(f"{name} must be enabled in the local profile")
+        if set(service.get("depends_on", {})).intersection(TOOLS):
+            raise BudgetError(f"{name} must not start a tools service as a dependency")
+        limits[name] = static_limits(name, service)
+
+    base = [limits[name] for name in SERVER + PLATFORM] + [CONNECTOR_RESERVATION]
+    return {
+        "platform-server": total_limits("platform-server", base, PLATFORM_MEMORY_CAP),
+        **{
+            f"platform-{tool}": total_limits(
+                f"platform-{tool}", base + [limits[tool]], PLATFORM_MEMORY_CAP
+            )
+            for tool in TOOLS
+        },
+    }
+
+
 def docker_output(operation, *args, env=None):
     try:
         result = subprocess.run(
@@ -106,11 +147,14 @@ def docker_output(operation, *args, env=None):
     return result.stdout
 
 
-def render_compose():
+def render_compose(include_platform=False):
     env = {key: os.environ[key] for key in ("HOME", "PATH", "DOCKER_CONFIG")
            if key in os.environ}
+    files = ["-f", "infra/compose/compose.yml"]
+    if include_platform:
+        files.extend(["-f", "infra/compose/platform.yml"])
     output = docker_output(
-        "render Compose", "compose", "-f", "infra/compose/compose.yml",
+        "render Compose", "compose", *files,
         "--env-file", "infra/compose/.env.example", "--profile", "*",
         "config", "--format", "json", env=env,
     )
@@ -196,7 +240,7 @@ def runtime_inventory(project, connectors):
     return project_containers, containers[len(project_ids):]
 
 
-def runtime_phase(project, containers, connectors, planned_tool=None):
+def runtime_phase(project, containers, connectors, planned_tool=None, plan_platform=False):
     seen_ids = set()
     project_limits = {}
     external_limits = []
@@ -209,16 +253,17 @@ def runtime_phase(project, containers, connectors, planned_tool=None):
 
     for container in containers:
         name = container.service
-        if container.project != project or name not in SERVICES:
+        if container.project != project or name not in PLATFORM_SERVICES:
             raise BudgetError(f"unknown active project member {name!r}")
         if name in project_limits:
             raise BudgetError(f"duplicate active containers for {name}")
-        if name in SERVER and container.oneoff.lower() == "true":
+        if name in (SERVER + PLATFORM) and container.oneoff.lower() == "true":
             raise BudgetError(f"{name} must be a regular Compose service")
         if name in TOOLS and container.oneoff.lower() != "true":
             raise BudgetError(f"{name} must be a Compose one-off")
         project_limits[name] = container.limits(name)
 
+    is_platform = bool(project_limits.keys() & set(PLATFORM))
     active_tools = sorted(project_limits.keys() & set(TOOLS))
     if len(active_tools) > 1:
         raise BudgetError("generator and loadtest are active concurrently")
@@ -230,13 +275,16 @@ def runtime_phase(project, containers, connectors, planned_tool=None):
     if planned_tool:
         if active_tools:
             raise BudgetError("a tool is already active before the proposed launch")
-        driver = render_compose()["services"][planned_tool]
+        driver = render_compose(include_platform=plan_platform)["services"][planned_tool]
         proposed = static_limits(planned_tool, driver)
         project_limits[planned_tool] = Limits(Fraction(proposed.cpu), proposed.memory)
     phase = planned_tool or (active_tools[0] if active_tools else "server")
+    if is_platform:
+        phase = f"platform-{phase}"
     if project_limits.keys() & set(SERVER) != set(SERVER):
         phase = f"{phase} (partial inventory)"
-    return phase, total_limits(phase, [*project_limits.values(), *external_limits])
+    memory_cap = PLATFORM_MEMORY_CAP if is_platform else MEMORY_CAP
+    return phase, total_limits(phase, [*project_limits.values(), *external_limits], memory_cap)
 
 
 def effective_cgroup(container):
@@ -277,6 +325,11 @@ def parse_args(argv):
                "Supply the full external connector inventory for a host-wide Saltation check.",
     )
     runtime.add_argument("--plan-driver", choices=TOOLS, help="include proposed single tool in the preflight")
+    runtime.add_argument(
+        "--platform",
+        action="store_true",
+        help="use merged compose.yml + platform.yml limits when evaluating --plan-driver",
+    )
     runtime.add_argument("--effective", action="store_true", help="read cgroup v2 on the local Linux Docker host")
     runtime.add_argument("--project", default="saltation", help="Compose project (default: saltation)")
     external = runtime.add_mutually_exclusive_group(required=True)
@@ -305,9 +358,12 @@ def main(argv=None):
     try:
         if args.mode == "static":
             results = static_matrix(render_compose())
+            results.update(static_platform_matrix(render_compose(include_platform=True)))
         else:
             containers, connectors = runtime_inventory(args.project, args.external_connector)
-            phase, total = runtime_phase(args.project, containers, connectors, args.plan_driver)
+            phase, total = runtime_phase(
+                args.project, containers, connectors, args.plan_driver, args.platform
+            )
             if "partial inventory" in phase:
                 raise BudgetError("partial inventory cannot establish a phase budget")
             if args.effective:
