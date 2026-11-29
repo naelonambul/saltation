@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "spec-split-pipelines-ml",
+  "kind": "intent",
+  "title": "Split analytics/ into top-level pipelines/ and ml/ and pin Stage 10 connector boundary",
+  "base": {
+    "ref": "main",
+    "commit": "aff58c295c119b029c319de3f64e20dbf7b43ca8"
+  },
+  "baseline": {
+    "intent.md": "sha256:3779278f6d19dc7abb00f76a997ebc7b0d8521e25b29502edc9973e3759d469b",
+    "spec.md": "sha256:886e1662f645acd74f42abe58a4b70b59a5d4edbe679cc6d7b53a3c1cc94602c"
+  },
+  "write_scope": [
+    "intent.md",
+    "spec.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "intent.md",
+      "sha256": "sha256:042c4dc8f60f2a4784101798d2838556977ee7aab6a3bb1cba138212f98a6073",
+      "by": "naelonambul",
+      "at": "2026-11-29T04:00:12Z"
+    },
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:7cfac91bc7656cf76f51e888c48f1f8bff20c283cfd84b5f22794779d74ee6e7",
+      "by": "naelonambul",
+      "at": "2026-11-29T04:00:12Z"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:9281a0cf0f8abe74da76c4350e13629047c1b79eb0c7dad0ee4237d30a0f73dc",
+      "by": "naelonambul",
+      "at": "2026-11-29T04:00:12Z",
+      "write_scope_sha256": "sha256:38a33b23245be293f9d810ab5bdf8d77b032e7be87cce62a673b591a2b20843a"
+    }
+  ]
+}
