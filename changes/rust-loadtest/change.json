@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "rust-loadtest",
+  "kind": "architecture",
+  "title": "Migrate the transfer load test suite to Rust",
+  "base": {
+    "ref": "main",
+    "commit": "dac67a0f1e3123004b699cd08f29042fb5a1a5a0"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:35edd438aa12c5c8eb3f3c495d3f94279e55fcf3a6db2b537b714134cad8d78c"
+  },
+  "write_scope": [
+    "loadtest/**",
+    "scripts/dev/ci-loadtest.sh",
+    "checks.json",
+    "spec.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:74ece5fc6b9e4bda11d4586b0473da9a38b3f601fd8688c22111d045aa1d85b7",
+      "by": "naelonambul",
+      "at": "2026-11-29T21:42:31Z",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
