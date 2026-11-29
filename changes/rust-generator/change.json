@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "rust-generator",
   "kind": "architecture",
-  "title": "Migrate the synthetic generator to Rust",
+  "title": "Validate the Rust synthetic generator on Mac mini and OCI",
   "base": {
     "ref": "main",
     "commit": "0a4bdf195e88f00976673856e7c39dc99de701af"
@@ -14,25 +14,17 @@
   "write_scope": [
     "generator/**",
     "checks.json",
-    "scripts/dev/ci-py.sh",
     "scripts/dev/ci-generator.sh",
     "scripts/dev/it-oracle.sh",
-    "infra/lab/ansible/site.yml",
-    "infra/lab/ansible/wire-and-smoke.yml",
-    "infra/lab/README.md",
-    "README.md",
-    "README.ko.md",
-    "docs/dev-host.md",
-    "docs/agent-testing.md",
     "spec.md"
   ],
   "approvals": [
     {
       "artifact": "spec.md",
-      "sha256": "sha256:2984ee9c975a579a5d93477ea3b4e0894157be8254d4707c04a5b1aa33bb4547",
+      "sha256": "sha256:5a4d2d440b22efd6be009ee5b3205df5480b7bae492d2c9dff323ae1fb2c268f",
       "by": "naelonambul",
-      "at": "2026-11-29T23:38:15Z",
-      "note": "\uc751 \uc2b9\uc778"
+      "at": "2026-11-29T23:41:31Z",
+      "note": "\uc2b9\uc778"
     }
   ]
 }
