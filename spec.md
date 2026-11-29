@@ -2,7 +2,7 @@
 
 ## Summary
 
-This specification defines the **data foundation** — the Rust bank, its Open-Banking-shaped API, the simulated ATM channel, the simulated card network channel, the customer mobile web app, the analyst admin web app, the Python synthetic generator with ground truth, the Oracle 19c EE ledger, operational event logs, monitoring, the OCI ARM64 Docker Compose environment (`infra/compose/`), and the Docker-free x86-64 Terraform + Ansible VMware lab (`infra/lab/`) — together with the target **pure-Rust streaming, Apache Iceberg lakehouse, real-time FDS (`detect/`), and offline modeling/MLOps (`analytics/`)** architecture delivered in subsequent stages.
+This specification defines the **data foundation** — the Rust bank, its Open-Banking-shaped API, the simulated ATM channel, the simulated card network channel, the customer mobile web app, the analyst admin web app, the Python synthetic generator with ground truth, the Oracle 19c EE ledger, operational event logs, monitoring, the OCI ARM64 Docker Compose environment (`infra/compose/`), and the Docker-free x86-64 Terraform + Ansible VMware lab (`infra/lab/`) — together with the target **pure-Rust streaming, Apache Iceberg lakehouse, real-time FDS (`detect/`), offline medallion pipelines (`pipelines/`), and offline ML/ONNX workflows (`ml/`)** architecture delivered in subsequent stages.
 
 The data foundation stages (1–8) fix the hooks downstream stages rely on: a transactional outbox, request and session correlation, versioned event payload contracts (`contracts/schemas/event-payloads.schema.json`), an `fds_detect`-shaped alert contract, and isolated `truth` storage.
 
@@ -146,7 +146,8 @@ The code is organised **by feature** (vertical slices): the Rust server follows 
 | Web | `web/apps/mobile`, `web/apps/admin`, `web/packages/api-client` | Customer and analyst SPAs; a typed client generated from `contracts/` | TypeScript, React |
 | Generator | `generator/` | Personas, scenario engine, seed, backfill and live drivers, truth writer, run manifests | Python |
 | Real-time detection | `detect/` | Streaming FDS consumer on Apache Iggy, rule + `ort` (ONNX) inference, `fds_alerts` / `fds_detect` serving, Prometheus metrics (Stage 12+; never imports `bank`, never reads `truth`) | Rust |
-| Analytics & MLOps | `analytics/` | Sail (PySpark / Spark SQL) medallion & Kimball/AI-ready batch jobs (`bronze` → `silver` → `gold_dw` → `ai_ready`), offline ML training and ONNX export (Stage 11+; read-only on operational stores, may read `truth`) | Python, SQL |
+| Medallion pipelines | `pipelines/` | On-demand Sail (PySpark / Spark SQL) medallion & Kimball/AI-ready batch jobs (`bronze` → `silver` → `gold_dw` → `ai_ready`, Stage 11+; read-only on operational stores, may read `truth`, runs in its own on-demand container/venv separate from `ml/`) | Python, SQL |
+| Offline ML & MLOps | `ml/` | Offline model training, held-out temporal evaluation, ONNX export for `detect/` (`ort`), and model/snapshot archival (Stage 11+; consumes `ai_ready` Iceberg snapshots in its own on-demand container/venv separate from `pipelines/`) | Python |
 | Infra | `infra/compose`, `infra/oracle`, `infra/nginx`, `infra/cloudflare`, `infra/observability`, `infra/lab` | OCI ARM64 Docker Compose stacks (`compose.yml` core + `platform.yml` downstream), Oracle ARM64 image build steps and init scripts, nginx config, tunnel ingress rules, observability config/dashboards; x86-64 Docker-free Terraform + Ansible VMware lab (`infra/lab/`, `win-vmware-lab`) | YAML, shell, HCL |
 | Load tests | `loadtest/` | N-1 to N-5 tests and reports | Python |
 
@@ -195,7 +196,7 @@ Each feature folder holds its router, handlers, rules, repository and its own `s
 
 - Inside each app: `app` → `features` → `shared`, one way only. A feature never imports another feature; shared needs move to `shared`. `shared` never imports `features`. Cross-feature effects go through `shared` (ledger, outbox, rollover registry).
 - `web` and `generator` use the bank only through `contracts/` interfaces. The generator reads and writes only the `truth` database; it never connects to Oracle or `bank_logs`. The bank never reads or writes `truth`.
-- **Where new features go:** a new banking capability is a new folder under `bank/src/features/` with its interface first added to `contracts/`; a new screen is a new folder under the app's `src/features/`. Real-time detection is a top-level Rust module (`detect/`) consuming Apache Iggy events (and read-only Oracle views where needed) without importing `bank` or ever reading `truth`. Offline data modeling and ML training live in a top-level module (`analytics/`) driving `Sail` against the Apache Iceberg lakehouse and reading operational/truth stores read-only.
+- **Where new features go:** a new banking capability is a new folder under `bank/src/features/` with its interface first added to `contracts/`; a new screen is a new folder under the app's `src/features/`. Real-time detection is a top-level Rust module (`detect/`) consuming canonical `saltation.log/1` events from Apache Iggy (and read-only Oracle views where needed) without importing `bank` or ever reading `truth`. Offline medallion data modeling lives in a top-level module (`pipelines/`) driving `Sail` against the Apache Iceberg lakehouse and reading operational/`truth` stores read-only, while offline ML training, ONNX export, and model archival live in a separate top-level module (`ml/`) consuming `ai_ready` Iceberg snapshots in its own container/environment.
 
 ### Streaming, lakehouse, and FDS/MLOps architecture (Stages 9–12)
 
@@ -212,7 +213,7 @@ Downstream data engineering, real-time detection, and MLOps follow a 1:1 Rust-na
 
 - **Database vs. columnar boundary:** OLTP ledger (`Oracle 19c EE`), real-time alerts (`fds_alerts`), isolated ground truth (`truth`), and catalog lock metadata (`Lakekeeper` PostgreSQL) stay in databases. Medallion batch tables, Kimball Star Schema, and ML training datasets live in columnar Apache Iceberg (`Parquet`).
 - **Iceberg namespaces:**
-  - `bronze` (`raw_bank_events`): immutable `saltation.log/1` JSON appended by `iggy-connect`.
+  - `bronze` (`raw_bank_events`): immutable `saltation.log/1` JSON appended by `iggy-connect` (using shared `infra/iggy-connect/` connector config/patch across OCI and native lab; `bank` emits canonical `saltation.log/1` JSON only and owns zero Bronze schema logic).
   - `silver` (`clean_transactions`, `clean_auth_events`): deduplicated by `event_id`, typed against `contracts/schemas/event-payloads.schema.json`, normalized on `occurred_at` business time.
   - `gold_dw` (Kimball Star Schema): `fct_transactions`, SCD Type 2 `dim_customer` and `dim_account`, `dim_channel`, `dim_datetime` (KST business time).
   - `ai_ready` (wide OBT): built via point-in-time joins (`fct.event_time >= dim.valid_from AND fct.event_time < dim.valid_to` to prevent leakage), rolling velocity/channel-switch windows, offline `truth` label join, temporal `train`/`val`/`test` split by business date, and Iceberg Snapshot ID recorded alongside trained ONNX model metadata.
@@ -433,7 +434,7 @@ The data foundation is delivered in stages, one change per stage, so each pull r
 | 8 | operations | Cloudflare tunnel exposure and negative tests, Grafana dashboards, retention, load tests, the 365-day backfill and 24-hour live run |
 | 9 | streaming hub | Apache Iggy deployment (OCI `platform.yml` + x86 `infra/lab`), Phase 1 Dual-Sink outbox relay in `bank` (MongoDB + Iggy) |
 | 10 | lakehouse foundation | RustFS (S3) + Lakekeeper (Iceberg REST Catalog + PostgreSQL) + `iggy-connect` (`iceberg_sink`) writing `bronze.raw_bank_events` |
-| 11 | medallion & AI-ready modeling | `analytics/` Sail batch jobs (`bronze` → `silver` → `gold_dw` Kimball Star Schema → `ai_ready` point-in-time OBT) + offline ML training to ONNX + model/snapshot archival |
+| 11 | medallion & AI-ready modeling | `pipelines/` on-demand Sail batch jobs (`bronze` → `silver` → `gold_dw` Kimball Star Schema → `ai_ready` point-in-time OBT) + `ml/` offline ML training to ONNX + model/snapshot archival (separate on-demand containers/venvs) |
 | 12 | real-time FDS | `detect/` Iggy consumer + `ort` ONNX inference, `fds_alerts` / `GET /v2.0/inquiry/fds_detect`, admin web alert review UI, and OCI Autonomous JSON DB isolation (if verified) |
 | 13 | x86-64 classic comparison | Native `infra/lab` (`win-vmware-lab`) Kafka + Hadoop/HDFS + Spark profile and controlled downstream CPU/RAM utilization comparison against the Rust-native stack |
 
