@@ -11,7 +11,6 @@
     lakehouse_allowed_sources: >-
       {{ groups['iggy'] | map('extract', hostvars, 'ansible_host') | list }}
     lakehouse_allowed_cidrs: []
-    lakehouse_ssh_sources: "{{ (lakehouse_ssh_env.ansible_facts.ansible_env.SSH_CONNECTION | default('')).split()[:1] }}"
     lakehouse_firewall_input_rules:
       - 'tcp dport 22 accept'
       - 'iifname "lo" tcp dport { 8181, 9000, 9102 } accept'
@@ -81,19 +80,6 @@
         update_cache: true
         policy_rc_d: 101
 
-    - name: Gather the SSH peer address before privilege escalation
-      become: false
-      ansible.builtin.setup:
-        gather_subset: ['!all', '!min', env]
-        filter: ansible_env
-      register: lakehouse_ssh_env
-
-    - name: Require the SSH peer address for SSH deployments
-      when: ansible_connection | default('ssh') in ['ssh', 'paramiko', 'paramiko_ssh']
-      ansible.builtin.assert:
-        that: lakehouse_ssh_sources | length == 1
-        fail_msg: Could not determine the Ansible SSH peer from SSH_CONNECTION on the lake host.
-
     - name: Validate and normalize the Lakehouse firewall sources
       ansible.builtin.command:
         argv:
@@ -115,7 +101,7 @@
                 )]
                 for version in (4, 6)
             }))
-        stdin: "{{ (lakehouse_allowed_sources + lakehouse_allowed_cidrs + lakehouse_ssh_sources) | to_json }}"
+        stdin: "{{ (lakehouse_allowed_sources + lakehouse_allowed_cidrs) | to_json }}"
       register: lakehouse_firewall_sources
       changed_when: false
 
