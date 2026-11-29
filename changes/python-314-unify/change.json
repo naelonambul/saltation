@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "python-314-unify",
+  "kind": "repository",
+  "title": "Unify repository Python runtime, CI, and packages on Python 3.14",
+  "base": {
+    "ref": "main",
+    "commit": "5a94496a3dcf6991631ae571a3198eee3694d87a"
+  },
+  "baseline": {},
+  "write_scope": [
+    ".github/workflows/repository.yml",
+    ".github/workflows/weekly-fresh.yml",
+    "scripts/dev/ci-py.sh",
+    "scripts/dev/ci-loadtest.sh",
+    "generator/Dockerfile",
+    "generator/pyproject.toml",
+    "generator/uv.lock",
+    "loadtest/Dockerfile",
+    "loadtest/pyproject.toml",
+    "loadtest/uv.lock"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:e40f739b3892dac4a041212ba412f385330e7c8b23922618f70c23da9cb18c70",
+      "by": "naelonambul",
+      "at": "2026-11-29T06:15:24Z",
+      "write_scope_sha256": "sha256:7e96dcf61eed29c75ef9cdd9daa7ab13eec3b48c41b1ff4d6d6e7d925487604c"
+    }
+  ]
+}

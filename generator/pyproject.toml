@@ -2,7 +2,7 @@
 name = "saltation-gen"
 version = "0.1.0"
 description = "Persona-driven synthetic activity for the Saltation bank"
-requires-python = ">=3.13"
+requires-python = ">=3.14,<3.15"
 dependencies = ["httpx>=0.28", "pymongo>=4.13"]
 
 [dependency-groups]
