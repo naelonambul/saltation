@@ -153,6 +153,7 @@ def test_current_snapshot_is_pinned(config, rows, catalog):
         uri="http://lakekeeper:8181/catalog",
         warehouse="saltation",
         **{
+            "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
             "s3.endpoint": "http://rustfs:9000",
             "s3.access-key-id": "test-access",
             "s3.secret-access-key": "test-secret",

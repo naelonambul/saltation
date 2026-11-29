@@ -32,6 +32,7 @@ def load_snapshot(config: MlConfig) -> tuple[int, pa.Table]:
         uri=f"{config.lakekeeper_url.rstrip('/')}/catalog",
         warehouse=config.warehouse,
         **{
+            "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
             "s3.endpoint": config.s3_endpoint,
             "s3.access-key-id": config.s3_access_key,
             "s3.secret-access-key": config.s3_secret_key,
