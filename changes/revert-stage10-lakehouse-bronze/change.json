@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "revert-stage10-lakehouse-bronze",
+  "kind": "implementation",
+  "title": "Revert Stage 10 (PR #78) product files to restore Stage 9 canonical saltation.log/1 broker contract",
+  "base": {
+    "ref": "main",
+    "commit": "653c0f5712953cb3c2e0a77b2ee175dccaaff7ad"
+  },
+  "baseline": {
+    "intent.md": "sha256:3779278f6d19dc7abb00f76a997ebc7b0d8521e25b29502edc9973e3759d469b",
+    "spec.md": "sha256:886e1662f645acd74f42abe58a4b70b59a5d4edbe679cc6d7b53a3c1cc94602c"
+  },
+  "write_scope": [
+    "bank/src/features/outbox_relay/iggy.rs",
+    "bank/tests/outbox.rs",
+    "checks.json",
+    "docs/dev-host.md",
+    "infra/compose/.env.example",
+    "infra/compose/iggy-connect/**",
+    "infra/compose/platform.yml",
+    "infra/lab/README.md",
+    "infra/lab/ansible/lakehouse.yml",
+    "scripts/ops/bootstrap_lakehouse.py",
+    "scripts/ops/check_compose_budget.py",
+    "scripts/ops/test_bootstrap_lakehouse.py",
+    "scripts/ops/test_compose_budget.py"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:098ddf52b0445330fbcbbb796fc0a3a7e4894f6d94aff085c3204602d1433a45",
+      "by": "naelonambul",
+      "at": "2026-11-29T03:26:12Z",
+      "write_scope_sha256": "sha256:2e874dcec9fffd9318f306d0287958c54fd66e3b163c930bbfa2bab46601017d"
+    }
+  ]
+}
