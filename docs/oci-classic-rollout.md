@@ -1,0 +1,46 @@
+# OCI ARM64 classic downstream rollout
+
+The rollout uses the existing OCI Docker Compose core and a separate downstream overlay. The Rust relay writes to MongoDB `bank_logs` and Kafka `bank_events` before deleting Oracle outbox rows. The legacy Iggy deployment provides the prior read path during transition. Preserve its data and historical Bronze snapshots until their retention or migration is decided.
+
+## OCI deployment files
+
+Use `infra/compose/compose.yml`, `classic.yml`, `classic-bank.yml`, and `classic-limits.yml` in that order. Start the core services with `--profile local`. Supply the existing secret environment file and clear `IGGY_HTTP_URL` when Kafka is enabled. Kafka stays on the private Compose network. Run the topic provisioner before enabling Kafka on Bank.
+
+```bash
+dc=(docker compose --env-file infra/compose/.env -f infra/compose/compose.yml
+    -f infra/compose/classic.yml -f infra/compose/classic-bank.yml
+    -f infra/compose/classic-limits.yml --profile local)
+"${dc[@]}" up -d --wait kafka
+"${dc[@]}" exec -T kafka bash /opt/saltation/ensure-bank-topic.sh kafka:9092 bank_events 1
+```
+
+The single-broker topic candidate retains records for up to seven days or about 2 GiB on its single partition. Kafka deletes closed segments, so live storage can temporarily exceed the configured byte threshold. Verify retention against observed incoming event volume and the recovery objective before regular operation. A single broker and NameNode can recover from a container restart using their named volumes. Keep an independent backup for host or volume failure.
+
+## Batch phase
+
+Run batch jobs during the maintenance window or while the load driver is idle. Bring up the HDFS and YARN services and confirm a live DataNode and running NodeManager before the batch. Keep HDFS and Kafka data on persistent volumes.
+
+```bash
+"${dc[@]}" --profile bronze up -d --wait namenode datanode resourcemanager nodemanager
+"${dc[@]}" exec -T namenode /opt/hadoop/bin/hdfs dfsadmin -report
+"${dc[@]}" exec -T resourcemanager /opt/hadoop/bin/yarn node -list
+"${dc[@]}" --profile bronze run --rm -T bronze
+```
+
+Bronze writes through Iceberg's Hadoop catalog and reports `BRONZE_SNAPSHOT_ID` in the YARN driver log. Use the application ID printed by Spark to collect that log and confirm the final YARN state is `SUCCEEDED`. The default HDFS streaming checkpoint is `/saltation/checkpoints/bronze`. Reuse that checkpoint after restarting. Inspect the exact snapshot by substituting the reported numeric ID and a new export directory.
+
+```bash
+"${dc[@]}" --profile bronze run --rm -T bronze --snapshot-id "$snapshot" \
+    --output "hdfs://namenode:8020/saltation/readback/$snapshot"
+"${dc[@]}" stop nodemanager resourcemanager datanode namenode
+```
+
+Iceberg handles byte-identical repeated events by ID. If conflicting or malformed bytes halt ingestion, record the YARN application ID, preserve the checkpoint and export the Kafka record at the reported partition and offset before deciding how to repair the source. Preserve the original bytes with its topic, partition and offset. For an approved recovery to a replacement topic, reconstruct the retained range including a validated replacement for the bad record, verify its event IDs and hashes against the authoritative source and resume under a fresh checkpoint with the same Iceberg table. For an already committed conflicting value, investigate the two versions before changing the table or resuming. An interrupted writer can leave `.bronze-writer.lock` in the warehouse. Confirm all recorded YARN writer applications have terminated and no submission is active before removing that exact lock.
+
+## Verification commands
+
+- `SALTATION_CLASSIC_PROJECT=saltation-classic-topology-01 scripts/dev/it-classic-topology.sh` starts a dedicated three-node profile. It checks Kafka KRaft replication, HDFS block replication, YARN registration, and recovery after one instance of each worker service stops. Reserve a new project name for each proof.
+- `SALTATION_IT_PROJECT=saltation-it-classic-proof-01 scripts/dev/it-oracle.sh classic-e2e` runs the isolated synthetic ledger fixture, Kafka outage, checkpoint resume, replay and exact snapshot comparison. The proof requires empty Kafka and HDFS volumes. Data and logs are separate from regular services.
+- `python3 scripts/ops/check_compose_budget.py static --classic` checks candidate ceilings for server, generator, loadtest and Bronze phases. Run `python3 scripts/ops/check_compose_budget.py runtime --classic --project <project> --external-connector <name> --effective` on OCI to confirm effective cgroups. Include `--plan-driver bronze` to check the prospective batch with the storage services active. Do not run the baseline and classic deployment together on this host.
+
+CPU and RAM in `classic-limits.yml` are candidate ceilings pending representative OCI qualification. Complete the workload and ledger checks under these ceilings before using them in regular operation. Keep benchmark and reconciliation captures in ignored `.evidence/benchmarks/oci-classic-rollout/`.

@@ -1,0 +1,6 @@
+services:
+  bank:
+    networks: [classic_data]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-bank_events}

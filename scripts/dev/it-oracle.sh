@@ -40,6 +40,21 @@ state_dir="${SALTATION_IT_DIR:-$project_state}"
 mkdir -p "$project_state" "$state_dir" && chmod 700 "$project_state" "$state_dir"
 env_file="$state_dir/env"
 compose=(docker compose -p "$project" -f "$root/infra/compose/compose.yml" --env-file "$env_file" --profile ci)
+if [[ "$target" == classic-e2e ]]; then
+  [[ "$project" == saltation-it-classic-* ]] || { echo 'classic-e2e requires a dedicated saltation-it-classic-* project' >&2; exit 2; }
+  for volume in kafka_data namenode_data datanode_data; do
+    if docker volume inspect "${project}_$volume" >/dev/null 2>&1; then
+      echo 'classic-e2e requires a project with empty Kafka and HDFS volumes' >&2
+      exit 2
+    fi
+  done
+  compose+=(-f "$root/infra/compose/classic.yml" -f "$root/infra/compose/classic-bank.yml" -f "$root/infra/compose/classic-test.yml" --profile bronze)
+  if [[ "${SALTATION_CLASSIC_LIMITS:-0}" == 1 ]]; then
+    compose+=(-f "$root/infra/compose/classic-limits.yml")
+  fi
+  mkdir -p "$root/.evidence/benchmarks/oci-classic-rollout"
+  . "$root/scripts/dev/classic-proof.sh"
+fi
 
 # The parent keeps fd 9 open for the entire run. The kernel releases its lock on exit.
 exec 9>"$project_state/lock"
@@ -188,6 +203,9 @@ cleanup_it() {
     # Stop oracle and mongo on exit (keeping warm volumes intact) so idle CI
     # databases do not consume ~6-8 GB RAM or block check_compose_budget runtime.
     "${compose[@]}" stop oracle mongo >/dev/null 2>&1 || true
+    if [[ "$target" == classic-e2e ]]; then
+      "${compose[@]}" stop kafka namenode datanode resourcemanager nodemanager >/dev/null 2>&1 || true
+    fi
   fi
   exit "$rc"
 }
@@ -796,6 +814,7 @@ run_target() {
     outbox-outage) outbox_outage ;;
     observability) observability ;;
     e2e)         e2e ;;
+    classic-e2e) classic_e2e ;;
     generator-bc) generator_bc ;;
     generator-cards) generator_cards ;;
     generator-behavior) generator_behavior ;;

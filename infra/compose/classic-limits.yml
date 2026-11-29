@@ -1,0 +1,41 @@
+services:
+  oracle:
+    deploy:
+      resources:
+        limits: {cpus: "0.90", memory: 6g}
+  mongo:
+    deploy:
+      resources:
+        limits: {cpus: "0.35", memory: 3g}
+  bank:
+    deploy:
+      resources:
+        limits: {cpus: "1.15", memory: 1g}
+  kafka:
+    deploy:
+      resources:
+        limits: {cpus: "0.20", memory: 768m}
+  namenode:
+    profiles: [bronze]
+    deploy:
+      resources:
+        limits: {cpus: "0.09", memory: 768m}
+  datanode:
+    profiles: [bronze]
+    deploy:
+      resources:
+        limits: {cpus: "0.08", memory: 768m}
+  resourcemanager:
+    profiles: [bronze]
+    deploy:
+      resources:
+        limits: {cpus: "0.08", memory: 768m}
+  nodemanager:
+    profiles: [bronze]
+    deploy:
+      resources:
+        limits: {cpus: "0.35", memory: 3584m}
+  bronze:
+    deploy:
+      resources:
+        limits: {cpus: "0.15", memory: 896m}

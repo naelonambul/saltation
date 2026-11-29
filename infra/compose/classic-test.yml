@@ -1,0 +1,11 @@
+services:
+  oracle:
+    ports: !reset []
+  mongo:
+    ports: !reset []
+  bank:
+    ports: !reset []
+  web:
+    ports: !reset []
+  grafana:
+    ports: !reset []

@@ -389,5 +389,34 @@ class RuntimeCliTests(unittest.TestCase):
                 )
 
 
+class ClassicMatrixTests(unittest.TestCase):
+    def test_load_drivers_and_bronze_use_separate_phases(self):
+        members = [container(name, nano=100_000_000) for name in budget.CLASSIC_BASE]
+        edge = container("edge", project="", nano=150_000_000)
+        storage = [container(name, nano=100_000_000) for name in budget.CLASSIC_STORAGE]
+        bronze = container("bronze", nano=100_000_000, oneoff="true")
+        generator = container("generator", nano=100_000_000, oneoff="true")
+        phase, _ = budget.runtime_classic_phase("saltation", members + storage + [bronze], [edge])
+        self.assertEqual(phase, "classic-bronze")
+        phase, _ = budget.runtime_classic_phase("saltation", members + [generator], [edge])
+        self.assertEqual(phase, "classic-generator")
+        with self.assertRaisesRegex(budget.BudgetError, "do not match"):
+            budget.runtime_classic_phase("saltation", members + storage + [generator], [edge])
+
+    def test_static_classic_limits_include_connector_and_host_headroom(self):
+        services = {
+            name: rendered_service(
+                "tools" if name in budget.TOOLS else "bronze" if name in (*budget.CLASSIC_STORAGE, "bronze") else "local",
+                "0.25", MIB,
+            )
+            for name in budget.CLASSIC_SERVICES
+        }
+        phases = budget.static_classic_matrix({"services": services})
+        self.assertEqual(phases["classic-bronze"].cpu, Decimal("3.65"))
+        services["bronze"]["deploy"]["resources"]["limits"]["cpus"] = "0.51"
+        with self.assertRaisesRegex(budget.BudgetError, "classic-bronze exceeds budget"):
+            budget.static_classic_matrix({"services": services})
+
+
 if __name__ == "__main__":
     unittest.main()

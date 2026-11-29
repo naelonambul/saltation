@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 
 use anyhow::Context;
 use bank::app::{self, AppState};
+use bank::features::outbox_relay::{self, iggy, kafka};
 use bank::shared::clock::Clock;
 use bank::shared::db::{Db, DbConfig};
 use bank::shared::rollover::Registry;
@@ -73,6 +74,19 @@ fn mongo_uri() -> Result<String, std::env::VarError> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let iggy_config = iggy::IggyConfig::from_env()
+        .map_err(anyhow::Error::msg)
+        .context("iggy configuration")?;
+    let kafka_config = kafka::KafkaConfig::from_env();
+    anyhow::ensure!(
+        iggy_config.is_none() || kafka_config.is_none(),
+        "IGGY_HTTP_URL and KAFKA_BOOTSTRAP_SERVERS cannot both be configured"
+    );
+    let mongo = mongo_uri();
+    if kafka_config.is_some() && mongo.is_err() {
+        anyhow::bail!("KAFKA_BOOTSTRAP_SERVERS requires a MongoDB connection configuration");
+    }
+
     let limits = bank::shared::limits::Limits::from_env()?;
     let argon2 = bank::shared::auth::init_argon2_from_env().context("argon2 configuration")?;
     let log_dir =
@@ -131,9 +145,6 @@ async fn main() -> anyhow::Result<()> {
         limits,
         maintenance_minutes,
     };
-    let iggy_config = bank::features::outbox_relay::iggy::IggyConfig::from_env()
-        .map_err(anyhow::Error::msg)
-        .context("iggy configuration")?;
     let iggy_sink = match iggy_config {
         Some(cfg) => {
             tracing::info!(
@@ -145,20 +156,20 @@ async fn main() -> anyhow::Result<()> {
                 max_topic_size = cfg.max_topic_size,
                 "outbox relay dual-sink enabled for Apache Iggy"
             );
-            Some(
-                bank::features::outbox_relay::iggy::IggySink::new(cfg)
-                    .context("initialize Iggy HTTP client")?,
-            )
+            Some(iggy::IggySink::new(cfg).context("initialize Iggy HTTP client")?)
         }
         None => None,
     };
-    match mongo_uri() {
-        Ok(uri) => {
-            tokio::spawn(bank::features::outbox_relay::run_with_iggy(
-                db, uri, iggy_sink,
-            ));
+    match (mongo, kafka_config) {
+        (Ok(uri), Some(cfg)) => {
+            tracing::info!(topic = %cfg.topic, "outbox relay dual-sink enabled for Apache Kafka");
+            let sink = kafka::KafkaSink::new(cfg).context("initialize Kafka producer")?;
+            tokio::spawn(outbox_relay::run_with_kafka(db, uri, sink));
         }
-        Err(_) => tracing::warn!("MONGO_URI is not set; the outbox relay is not running"),
+        (Ok(uri), None) => {
+            tokio::spawn(outbox_relay::run_with_iggy(db, uri, iggy_sink));
+        }
+        (Err(_), _) => tracing::warn!("MONGO_URI is not set; the outbox relay is not running"),
     }
 
     let public = serve(
