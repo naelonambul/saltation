@@ -1,11 +1,12 @@
 import hashlib
 import json
 import socket
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from threading import Barrier, Lock, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -58,6 +59,7 @@ def s3(monkeypatch):
     responses = []
     objects = {}
     threads = []
+    lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -65,17 +67,28 @@ def s3(monkeypatch):
 
         def respond(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            requests.append((self.path, self.headers, body))
-            default_status = 404 if self.command == "GET" and self.path not in objects else 200
-            status = responses.pop(0) if responses else default_status
-            if 200 <= status < 300 and self.command == "PUT":
-                objects[self.path] = body
+            with lock:
+                requests.append((self.path, self.headers, body))
+                if self.command == "GET":
+                    default_status = 404 if self.path not in objects else 200
+                elif (
+                    self.command == "PUT"
+                    and self.headers.get("If-None-Match") == "*"
+                    and self.path in objects
+                ):
+                    default_status = 412
+                else:
+                    default_status = 200
+                status = responses.pop(0) if responses else default_status
+                if 200 <= status < 300 and self.command == "PUT":
+                    objects[self.path] = body
+                response_body = objects[self.path] if 200 <= status < 300 and self.command == "GET" else b""
             self.send_response(status)
             if 300 <= status < 400:
                 self.send_header("Location", "http://redirect.test/redirected")
             self.end_headers()
-            if 200 <= status < 300 and self.command == "GET":
-                self.wfile.write(objects[self.path])
+            if response_body:
+                self.wfile.write(response_body)
 
         do_PUT = respond
         do_GET = respond
@@ -307,7 +320,9 @@ def test_failed_upload_does_not_publish_latest(config, catalog, s3):
     "metadata_updates",
     [
         {"model_sha256": "different"},
+        {"sha256": "different"},
         {"ai_ready_snapshot_id": 9007199254740997},
+        "drop_feature_names",
         None,
         {"accuracy": float("nan")},
     ],
@@ -318,9 +333,13 @@ def test_published_version_conflict_preserves_objects(config, catalog, s3, metad
     published = smoke.run_smoke(config)
     metadata_path = f"/saltation-lake/{published['metadata_key']}"
     metadata = json.loads(objects[metadata_path])
-    objects[metadata_path] = (
-        b"{invalid" if metadata_updates is None else json.dumps(metadata | metadata_updates).encode()
-    )
+    if metadata_updates is None:
+        objects[metadata_path] = b"{invalid"
+    elif metadata_updates == "drop_feature_names":
+        metadata.pop("feature_names")
+        objects[metadata_path] = json.dumps(metadata).encode()
+    else:
+        objects[metadata_path] = json.dumps(metadata | metadata_updates).encode()
     preexisting = objects.copy()
     requests.clear()
 
@@ -339,3 +358,39 @@ def test_identical_published_version_retry_succeeds(config, catalog, s3):
 
     assert smoke.run_smoke(config) == published
     assert objects == preexisting
+
+
+def test_concurrent_conflicting_publishers_preserve_winning_version(monkeypatch, config, catalog, s3):
+    endpoint, _, _, objects = s3
+    barrier = Barrier(2)
+    real_get = smoke.get_object
+
+    def synchronized_get(cfg, key):
+        result = real_get(cfg, key)
+        if key == "models/smoke-v1/metadata.json" and result is None:
+            barrier.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(smoke, "get_object", synchronized_get)
+    cfg_a = replace(config, s3_endpoint=endpoint, seed=42)
+    cfg_b = replace(config, s3_endpoint=endpoint, seed=99)
+
+    def invoke(cfg):
+        try:
+            return ("ok", smoke.run_smoke(cfg))
+        except RuntimeError as error:
+            return ("err", str(error))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(invoke, (cfg_a, cfg_b)))
+
+    statuses = sorted(kind for kind, _ in outcomes)
+    assert statuses == ["err", "ok"], outcomes
+    stored_model = objects["/saltation-lake/models/smoke-v1/model.onnx"]
+    stored_metadata = json.loads(objects["/saltation-lake/models/smoke-v1/metadata.json"])
+    stored_latest = json.loads(objects["/saltation-lake/models/latest.json"])
+    model_hash = hashlib.sha256(stored_model).hexdigest()
+    assert stored_metadata["model_sha256"] == model_hash
+    assert stored_metadata["sha256"] == model_hash
+    assert stored_latest["model_sha256"] == model_hash
+    assert stored_latest["sha256"] == model_hash

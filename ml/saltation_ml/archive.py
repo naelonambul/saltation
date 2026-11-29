@@ -14,20 +14,40 @@ class RejectRedirects(HTTPRedirectHandler):
         raise HTTPError(req.full_url, code, msg, headers, fp)
 
 
-def sign_put(config: MlConfig, url: str, body: bytes, now: datetime) -> dict[str, str]:
-    return _sign_request(config, "PUT", url, body, now)
+def sign_put(
+    config: MlConfig,
+    url: str,
+    body: bytes,
+    now: datetime,
+    *,
+    if_none_match: bool = False,
+) -> dict[str, str]:
+    extra = {"if-none-match": "*"} if if_none_match else None
+    return _sign_request(config, "PUT", url, body, now, extra_headers=extra)
 
 
-def _sign_request(config: MlConfig, method: str, url: str, body: bytes, now: datetime) -> dict[str, str]:
+def _sign_request(
+    config: MlConfig,
+    method: str,
+    url: str,
+    body: bytes,
+    now: datetime,
+    *,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, str]:
     target = urlsplit(url)
     timestamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     date = timestamp[:8]
     payload_hash = hashlib.sha256(body).hexdigest()
-    headers = {
+    raw_headers = {
         "host": target.netloc,
         "x-amz-content-sha256": payload_hash,
         "x-amz-date": timestamp,
     }
+    if extra_headers:
+        for name, value in extra_headers.items():
+            raw_headers[name.lower()] = value
+    headers = dict(sorted(raw_headers.items()))
     signed_headers = ";".join(headers)
     canonical_headers = "".join(f"{name}:{value}\n" for name, value in headers.items())
     canonical_request = "\n".join((method, target.path, "", canonical_headers, signed_headers, payload_hash))
@@ -62,9 +82,9 @@ class S3Archive:
         self.base_url = f"{endpoint.geturl().rstrip('/')}/{quote(config.bucket, safe='')}"
         self.opener = build_opener(ProxyHandler({}), RejectRedirects())
 
-    def put(self, key: str, body: bytes, content_type: str) -> None:
+    def put(self, key: str, body: bytes, content_type: str, *, if_none_match: bool = False) -> None:
         url = f"{self.base_url}/{quote(key, safe='/')}"
-        headers = sign_put(self.config, url, body, datetime.now(UTC))
+        headers = sign_put(self.config, url, body, datetime.now(UTC), if_none_match=if_none_match)
         headers["Content-Type"] = content_type
         request = Request(url, data=body, headers=headers, method="PUT")
         try:
@@ -75,9 +95,9 @@ class S3Archive:
             error.close()
             raise
 
-    def put_json(self, key: str, value: dict) -> None:
+    def put_json(self, key: str, value: dict, *, if_none_match: bool = False) -> None:
         body = json.dumps(value, sort_keys=True, allow_nan=False).encode()
-        self.put(key, body, "application/json")
+        self.put(key, body, "application/json", if_none_match=if_none_match)
 
 
 def get_object(config: MlConfig, key: str) -> bytes | None:

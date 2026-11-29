@@ -1,6 +1,7 @@
 import hashlib
 import json
 from typing import NamedTuple
+from urllib.error import HTTPError
 
 import numpy as np
 import pyarrow as pa
@@ -121,28 +122,48 @@ def run_smoke(config: MlConfig) -> dict:
     }
     summary = {**metadata, "model_key": model_key, "metadata_key": metadata_key}
 
-    published = get_object(config, metadata_key)
-    if published is not None:
+    expected_metadata = json.loads(json.dumps(metadata, sort_keys=True, allow_nan=False))
+
+    def verify_published_metadata(raw: bytes) -> None:
         try:
-            existing = json.loads(published, parse_constant=_reject_json_constant)
+            existing = json.loads(raw, parse_constant=_reject_json_constant)
         except (ValueError, RecursionError) as error:
             raise RuntimeError(
                 f"Invalid published metadata for model version {config.model_version}"
             ) from error
-        if (
-            not isinstance(existing, dict)
-            or existing.get("model_sha256") != model_sha256
-            or type(existing.get("ai_ready_snapshot_id")) is not int
-            or existing["ai_ready_snapshot_id"] != snapshot_id
-        ):
+        if not isinstance(existing, dict) or existing != expected_metadata:
             raise RuntimeError(
                 f"Model version {config.model_version} is already published with different metadata"
             )
 
+    published = get_object(config, metadata_key)
+    if published is not None:
+        verify_published_metadata(published)
+
     archive = S3Archive(config)
     archive.put(snapshot_archive_key, parquet, "application/vnd.apache.parquet")
     archive.put_json(f"{snapshot_prefix}/manifest.json", manifest)
-    archive.put(model_key, model.onnx, "application/octet-stream")
-    archive.put_json(metadata_key, metadata)
+    if published is None:
+        try:
+            archive.put(model_key, model.onnx, "application/octet-stream", if_none_match=True)
+        except HTTPError as error:
+            if error.code not in {409, 412}:
+                raise
+            existing_model = get_object(config, model_key)
+            if existing_model is None or hashlib.sha256(existing_model).hexdigest() != model_sha256:
+                raise RuntimeError(
+                    f"Model version {config.model_version} was concurrently published with different bytes"
+                ) from error
+        try:
+            archive.put_json(metadata_key, metadata, if_none_match=True)
+        except HTTPError as error:
+            if error.code not in {409, 412}:
+                raise
+            existing_meta = get_object(config, metadata_key)
+            if existing_meta is None:
+                raise RuntimeError(
+                    f"Model version {config.model_version} metadata conflict could not be verified"
+                ) from error
+            verify_published_metadata(existing_meta)
     archive.put_json("models/latest.json", summary)
     return summary
