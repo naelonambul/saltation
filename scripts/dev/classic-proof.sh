@@ -43,7 +43,7 @@ classic_e2e() {
   offset=$(classic_kafka get-offsets --topic bank_events --time -1 | awk -F: '$1 == "bank_events" && $2 == 0 {print $3}')
   [[ "$offset" == "$final_offset" ]]
   classic_kafka console-consumer --topic bank_events --partition 0 --offset earliest \
-    --max-messages "$offset" --timeout-ms 30000 --property print.key=true >"$evidence/kafka.jsonl"
+    --max-messages "$offset" --timeout-ms 30000 --formatter-property print.key=true >"$evidence/kafka.jsonl"
   python3 "$root/scripts/dev/reconcile-bronze.py" "$evidence" | tee "$evidence/reconciliation.json"
 }
 
