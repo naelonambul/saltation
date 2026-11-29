@@ -65,7 +65,6 @@ def get_table_snapshot_id(lakekeeper_url: str, warehouse: str, namespace: str, t
 
 @contextmanager
 def _sail_environment(config: PipelineConfig) -> Iterator[None]:
-    """Use static S3 access with the Lakekeeper warehouse's STS-disabled storage profile."""
     catalog_uri = json.dumps(f"{config.lakekeeper_url.rstrip('/')}/catalog", ensure_ascii=False)
     warehouse = json.dumps(config.warehouse, ensure_ascii=False)
     settings = {
