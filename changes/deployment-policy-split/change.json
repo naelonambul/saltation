@@ -29,6 +29,14 @@
       "by": "ckh",
       "at": "2026-11-29T10:52:09Z",
       "note": "pr \uc774 \uc544\ub2c8\ub77c \uc2b9\uc778\uc774\uad6c\ub098."
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:b8d8693c9bc08bcc808867161e912f22fb9bf07ff6ccfda0761ff4221f43b687",
+      "by": "ckh",
+      "at": "2026-11-29T10:53:19Z",
+      "write_scope_sha256": "sha256:38a33b23245be293f9d810ab5bdf8d77b032e7be87cce62a673b591a2b20843a",
+      "note": "\uc2b9\uc778"
     }
   ]
 }
