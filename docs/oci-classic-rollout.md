@@ -44,3 +44,11 @@ Iceberg handles byte-identical repeated events by ID. If conflicting or malforme
 - `python3 scripts/ops/check_compose_budget.py static --classic` checks candidate ceilings for server, generator, loadtest and Bronze phases. Run `python3 scripts/ops/check_compose_budget.py runtime --classic --project <project> --external-connector <name> --effective` on OCI to confirm effective cgroups. Include `--plan-driver bronze` to check the prospective batch with the storage services active. Do not run the baseline and classic deployment together on this host.
 
 CPU and RAM in `classic-limits.yml` are candidate ceilings pending representative OCI qualification. Complete the workload and ledger checks under these ceilings before using them in regular operation. Keep benchmark and reconciliation captures in ignored `.evidence/benchmarks/oci-classic-rollout/`.
+
+## OCI correctness evidence
+
+The isolated ARM64 run passed the card and ATM ledger verifier. After Kafka was stopped and restarted, the outbox drained and the HDFS checkpoint resumed from offset 23 to 25. Spark on YARN produced Bronze snapshot `935192206556084204`. A replay from the beginning retained that snapshot ID. Exact snapshot readback matched 25 unique events in both MongoDB and Kafka. Kafka matched the Bronze raw JSON byte for byte. The Kafka CLI printed a deprecated-option banner during capture. The reconciliation was rerun against the same export after removing that exact banner, and the harness now uses `--formatter-property`.
+
+The separate three-node Compose proof observed three Kafka replicas in sync, three live HDFS block replicas and three registered YARN NodeManagers. Kafka accepted writes and HDFS served reads with one broker, DataNode and NodeManager stopped. The three services rejoined. A Spark application also placed its driver and executor on different NodeManagers.
+
+Evidence is under `.evidence/benchmarks/oci-classic-rollout/e2e.p5E1Bf/` and `.evidence/benchmarks/oci-classic-rollout/topology/`.
