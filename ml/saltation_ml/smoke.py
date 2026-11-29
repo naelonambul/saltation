@@ -6,6 +6,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from onnxruntime import InferenceSession, SessionOptions
 from pyiceberg.catalog import load_catalog
+from pyiceberg.io.pyarrow import PyArrowFileIO
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
 from sklearn.ensemble import RandomForestClassifier
@@ -26,21 +27,23 @@ class VerifiedModel(NamedTuple):
 
 
 def load_snapshot(config: MlConfig) -> tuple[int, pa.Table]:
+    s3_properties = {
+        "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
+        "s3.endpoint": config.s3_endpoint,
+        "s3.access-key-id": config.s3_access_key,
+        "s3.secret-access-key": config.s3_secret_key,
+        "s3.region": config.s3_region,
+        "s3.path-style-access": "true",
+    }
     catalog = load_catalog(
         "saltation",
         type="rest",
         uri=f"{config.lakekeeper_url.rstrip('/')}/catalog",
         warehouse=config.warehouse,
-        **{
-            "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
-            "s3.endpoint": config.s3_endpoint,
-            "s3.access-key-id": config.s3_access_key,
-            "s3.secret-access-key": config.s3_secret_key,
-            "s3.region": config.s3_region,
-            "s3.path-style-access": "true",
-        },
+        **s3_properties,
     )
     table = catalog.load_table(TABLE_NAME)
+    table.io = PyArrowFileIO(s3_properties)
     snapshot_id = config.snapshot_id
     if snapshot_id is None:
         snapshot = table.current_snapshot()
