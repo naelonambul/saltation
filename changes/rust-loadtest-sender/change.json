@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "rust-loadtest-sender",
+  "kind": "architecture",
+  "title": "Use a Rust sender for transfer load tests",
+  "base": {
+    "ref": "main",
+    "commit": "dac67a0f1e3123004b699cd08f29042fb5a1a5a0"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:35edd438aa12c5c8eb3f3c495d3f94279e55fcf3a6db2b537b714134cad8d78c"
+  },
+  "write_scope": [
+    "loadtest/rust-sender/**",
+    "loadtest/saltation_loadtest/cli.py",
+    "loadtest/saltation_loadtest/runner.py",
+    "loadtest/saltation_loadtest/rust_sender.py",
+    "loadtest/saltation_loadtest/scenarios.py",
+    "loadtest/tests/**",
+    "loadtest/Dockerfile",
+    "loadtest/README.md",
+    "scripts/dev/ci-loadtest.sh",
+    "spec.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:38b96532e260588e9fd69e61b6664ad6e9d23229ca268e8fb8f60e4b6b2bac6f",
+      "by": "naelonambul",
+      "at": "2026-11-29T21:35:39Z",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
