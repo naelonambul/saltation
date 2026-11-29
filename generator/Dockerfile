@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM ghcr.io/astral-sh/uv:0.8.17-python3.13-bookworm-slim
+FROM ghcr.io/astral-sh/uv:0.9.0-python3.14-bookworm-slim
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv PATH="/opt/venv/bin:${PATH}"
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
