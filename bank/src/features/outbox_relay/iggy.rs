@@ -1,9 +1,12 @@
+#![forbid(unsafe_code)]
+
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 
 const DEFAULT_USERNAME: &str = "iggy";
@@ -123,6 +126,34 @@ pub enum IggyError {
     },
     #[error("iggy invalid response: {0}")]
     InvalidResponse(&'static str),
+}
+
+fn encode_bronze_record(raw_json: &str) -> Result<String, IggyError> {
+    let event: Map<String, Value> = serde_json::from_str(raw_json)
+        .map_err(|_| IggyError::InvalidResponse("event JSON must be an object"))?;
+    let mut bronze = Map::new();
+    for field in [
+        "schema",
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "recorded_at",
+        "request_id",
+        "session_id",
+        "channel",
+    ] {
+        if let Some(value) = event.get(field).and_then(Value::as_str) {
+            bronze.insert(field.to_owned(), Value::from(value));
+        }
+    }
+    let payload = match event.get("payload") {
+        Some(Value::String(value)) => value.clone(),
+        Some(Value::Null) | None => "{}".to_owned(),
+        Some(value) => value.to_string(),
+    };
+    bronze.insert("payload".to_owned(), Value::String(payload));
+    bronze.insert("raw_json".to_owned(), Value::from(raw_json));
+    Ok(Value::Object(bronze).to_string())
 }
 
 #[derive(Default)]
@@ -432,11 +463,14 @@ impl IggySink {
             },
             messages: rows
                 .iter()
-                .map(|(_, json)| IggyMessage {
-                    id: 0,
-                    payload: STANDARD.encode(json.as_bytes()),
+                .map(|(_, json)| {
+                    let bronze = encode_bronze_record(json)?;
+                    Ok(IggyMessage {
+                        id: 0,
+                        payload: STANDARD.encode(bronze),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, IggyError>>()?,
         };
 
         let mut state = self.state.lock().await;
@@ -671,6 +705,63 @@ mod tests {
             message_expiry_micros: DEFAULT_MESSAGE_EXPIRY_MICROS,
             max_topic_size: DEFAULT_MAX_TOPIC_SIZE_BYTES,
         }
+    }
+
+    #[test]
+    fn bronze_record_rejects_invalid_or_non_object_json() {
+        for raw_json in ["{", "[]", "null", "42", r#""event""#] {
+            assert!(matches!(
+                encode_bronze_record(raw_json),
+                Err(IggyError::InvalidResponse("event JSON must be an object"))
+            ));
+        }
+    }
+
+    #[test]
+    fn bronze_record_handles_string_null_and_missing_payloads() {
+        for (raw_json, expected) in [
+            (r#"{"payload":"already encoded"}"#, "already encoded"),
+            (r#"{"payload":null}"#, "{}"),
+            ("{}", "{}"),
+        ] {
+            let encoded = encode_bronze_record(raw_json).expect("encode");
+            let record: Value = serde_json::from_str(&encoded).expect("Bronze JSON");
+            assert_eq!(record["payload"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn publishes_bronze_record_with_verbatim_event() {
+        let state = MockState::new();
+        let url = spawn_mock(state.clone()).await;
+        let sink = IggySink::new(test_config(url)).expect("sink");
+        let raw_json = r#" { "schema": "saltation.log/1", "event_id": "evt-1", "event_type": "transfer.completed",
+            "occurred_at": "2026-11-29T00:00:00Z", "recorded_at": "2026-11-29T00:00:01Z",
+            "request_id": "req-1", "session_id": "sess-1", "channel": "MOBILE",
+            "device_id": "device-1", "bank_rsp_code": null, "human": true,
+            "payload": { "amount": 100 } } "#;
+        let rows = [("evt-1".to_owned(), raw_json.to_owned())];
+
+        sink.publish_batch(&rows).await.expect("publish");
+
+        let received = state.received.lock().await;
+        assert_eq!(received.len(), 1);
+        let record: Value = serde_json::from_str(&received[0]).expect("Bronze JSON");
+        assert_eq!(
+            record,
+            json!({
+                "schema": "saltation.log/1",
+                "event_id": "evt-1",
+                "event_type": "transfer.completed",
+                "occurred_at": "2026-11-29T00:00:00Z",
+                "recorded_at": "2026-11-29T00:00:01Z",
+                "request_id": "req-1",
+                "session_id": "sess-1",
+                "channel": "MOBILE",
+                "payload": r#"{"amount":100}"#,
+                "raw_json": raw_json,
+            }),
+        );
     }
 
     #[test]
