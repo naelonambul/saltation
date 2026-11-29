@@ -12,12 +12,13 @@ from typing import NamedTuple, Union
 
 CPU_CAP = 4
 MEMORY_CAP = 14_000_000_000
-PLATFORM_MEMORY_CAP = 15_000_000_000
+PLATFORM_MEMORY_CAP = 16_500_000_000
 SERVER = ("oracle", "mongo", "bank", "web", "alloy", "loki", "prometheus", "grafana")
-PLATFORM = ("iggy",)
+PLATFORM = ("iggy", "rustfs", "catalog-pg", "lakekeeper", "iggy-connect")
+PLATFORM_INIT = ("lakekeeper-migrate",)
 TOOLS = ("generator", "loadtest")
 SERVICES = frozenset(SERVER + TOOLS)
-PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + TOOLS)
+PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + PLATFORM_INIT + TOOLS)
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -113,25 +114,30 @@ def static_platform_matrix(model):
         if name in TOOLS:
             if profiles != ["tools"]:
                 raise BudgetError(f"{name} must use the legacy tools profile exclusively")
-        elif name in PLATFORM:
+        elif name in PLATFORM + PLATFORM_INIT:
             if profiles != ["platform"]:
                 raise BudgetError(f"{name} must use the platform profile exclusively")
         elif profiles and "local" not in profiles:
             raise BudgetError(f"{name} must be enabled in the local profile")
         if set(service.get("depends_on", {})).intersection(TOOLS):
             raise BudgetError(f"{name} must not start a tools service as a dependency")
+        if name in PLATFORM_INIT and service.get("restart") != "no":
+            raise BudgetError(f"{name} must set restart to 'no'")
         limits[name] = static_limits(name, service)
 
+    dependencies = services["lakekeeper"].get("depends_on", {})
+    migration = dependencies.get("lakekeeper-migrate") if isinstance(dependencies, dict) else None
+    if (not isinstance(migration, dict)
+            or migration.get("condition") != "service_completed_successfully"
+            or migration.get("required", True) is not True):
+        raise BudgetError("lakekeeper must depend on lakekeeper-migrate with service_completed_successfully")
+
     base = [limits[name] for name in SERVER + PLATFORM] + [CONNECTOR_RESERVATION]
-    return {
-        "platform-server": total_limits("platform-server", base, PLATFORM_MEMORY_CAP),
-        **{
-            f"platform-{tool}": total_limits(
-                f"platform-{tool}", base + [limits[tool]], PLATFORM_MEMORY_CAP
-            )
-            for tool in TOOLS
-        },
-    }
+    overlap = base + [limits[name] for name in PLATFORM_INIT]
+    phases = {"platform-server": base}
+    phases.update({f"platform-{tool}": base + [limits[tool]] for tool in TOOLS})
+    phases.update({f"platform-migrate-{tool}": overlap + [limits[tool]] for tool in TOOLS})
+    return {phase: total_limits(phase, members, PLATFORM_MEMORY_CAP) for phase, members in phases.items()}
 
 
 def docker_output(operation, *args, env=None):
@@ -257,13 +263,13 @@ def runtime_phase(project, containers, connectors, planned_tool=None, plan_platf
             raise BudgetError(f"unknown active project member {name!r}")
         if name in project_limits:
             raise BudgetError(f"duplicate active containers for {name}")
-        if name in (SERVER + PLATFORM) and container.oneoff.lower() == "true":
+        if name in SERVER + PLATFORM + PLATFORM_INIT and container.oneoff.lower() == "true":
             raise BudgetError(f"{name} must be a regular Compose service")
         if name in TOOLS and container.oneoff.lower() != "true":
             raise BudgetError(f"{name} must be a Compose one-off")
         project_limits[name] = container.limits(name)
 
-    is_platform = bool(project_limits.keys() & set(PLATFORM))
+    is_platform = bool(project_limits.keys() & set(PLATFORM + PLATFORM_INIT))
     active_tools = sorted(project_limits.keys() & set(TOOLS))
     if len(active_tools) > 1:
         raise BudgetError("generator and loadtest are active concurrently")

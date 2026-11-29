@@ -1,0 +1,726 @@
+---
+- name: Deploy the native Saltation Lakehouse
+  hosts: lake
+  become: true
+  any_errors_fatal: true
+  vars:
+    saltation_secrets_file: "{{ lookup('env', 'HOME') }}/.config/saltation-lab/secrets.yml"
+    lake_lan_ip: "{{ hostvars[groups['lake'][0]]['ansible_host'] }}"
+    lakekeeper_url: "http://{{ lake_lan_ip }}:8181"
+    rustfs_endpoint: "http://{{ lake_lan_ip }}:9000"
+    lakehouse_allowed_sources: >-
+      {{ groups['iggy'] | map('extract', hostvars, 'ansible_host') | list }}
+    lakehouse_allowed_cidrs: []
+    lakehouse_firewall_input_rules:
+      - 'tcp dport 22 accept'
+      - 'iifname "lo" tcp dport { 8181, 9000, 9102 } accept'
+      - 'ip saddr @allowed_v4 tcp dport { 8181, 9000, 9102 } accept'
+      - 'ip6 saddr @allowed_v6 tcp dport { 8181, 9000, 9102 } accept'
+      - 'tcp dport { 8181, 9000, 9102 } drop'
+    lakehouse_release_dir: /opt/saltation-lake/releases
+    lakehouse_releases:
+      - binary: rustfs
+        version: "1.0.7"
+        archive: rustfs-linux-x86_64-gnu-v1.0.7.zip
+        url: https://github.com/rustfs/rustfs/releases/download/1.0.7/rustfs-linux-x86_64-gnu-v1.0.7.zip
+        checksum: sha256:4cd2ee55b75f7cb7c935eeb20f8c22f17e1453009cf1af1ff8b42f7986cba201
+      - binary: lakekeeper
+        version: v0.15.1
+        archive: lakekeeper-x86_64-unknown-linux-gnu.tar.gz
+        url: https://github.com/lakekeeper/lakekeeper/releases/download/v0.15.1/lakekeeper-x86_64-unknown-linux-gnu.tar.gz
+        checksum: sha256:450da6b37afce87a6e40ee94467def0664b5e879f5a8a2296b43c5a3e1796c33
+  tasks:
+    - name: Check the Lakehouse VM inventory and architecture
+      ansible.builtin.assert:
+        that:
+          - groups['lake'] | length == 1
+          - groups.get('iggy', []) | length > 0
+          - ansible_facts.architecture == 'x86_64'
+        fail_msg: Stage 10 requires one x86_64 VM in the lake inventory group and at least one VM in iggy.
+
+    - name: Load lab secrets
+      ansible.builtin.include_vars:
+        file: "{{ saltation_secrets_file }}"
+      no_log: true
+
+    - name: Validate the Lakehouse secrets
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item | length > 0
+          - item.splitlines() == [item]
+      loop:
+        - "{{ rustfs_access_key }}"
+        - "{{ rustfs_secret_key }}"
+        - "{{ lakekeeper_pg_password }}"
+        - "{{ lakekeeper_pg_encryption_key }}"
+      no_log: true
+
+    - name: Copy the Lakehouse bootstrap script from the checkout
+      ansible.builtin.copy:
+        src: "{{ lookup('first_found', lakehouse_bootstrap_paths) }}"
+        dest: /usr/local/bin/bootstrap_lakehouse.py
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        lakehouse_bootstrap_paths:
+          - "{{ playbook_dir }}/bootstrap_lakehouse.py"
+          - "{{ playbook_dir }}/../../../scripts/ops/bootstrap_lakehouse.py"
+
+    - name: Install PostgreSQL 16, nftables, and native release dependencies
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - nftables
+          - postgresql-16
+          - python3
+          - unzip
+        state: present
+        update_cache: true
+        policy_rc_d: 101
+
+    - name: Validate and normalize the Lakehouse firewall sources
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ipaddress
+            import json
+            import sys
+
+            networks = []
+            for source in json.load(sys.stdin):
+                if not isinstance(source, str) or '%' in source:
+                    sys.exit('Firewall sources must be IP addresses or CIDRs without interface scopes.')
+                networks.append(ipaddress.ip_network(source, strict=False))
+            print(json.dumps({
+                str(version): [str(network) for network in ipaddress.collapse_addresses(
+                    network for network in networks if network.version == version
+                )]
+                for version in (4, 6)
+            }))
+        stdin: "{{ (lakehouse_allowed_sources + lakehouse_allowed_cidrs) | to_json }}"
+      register: lakehouse_firewall_sources
+      changed_when: false
+
+    - name: Write the Lakehouse nftables rules
+      ansible.builtin.copy:
+        dest: /etc/saltation-lake-firewall.nft
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/nft -c -f %s
+        content: |
+          destroy table inet saltation_lake
+          table inet saltation_lake {
+          {% for version in ['4', '6'] %}
+            set allowed_v{{ version }} {
+              type ipv{{ version }}_addr
+              flags interval
+          {% if sources[version] %}
+              elements = { {{ sources[version] | join(', ') }} }
+          {% endif %}
+            }
+          {% endfor %}
+            chain input {
+              type filter hook input priority -10; policy accept;
+          {% for rule in lakehouse_firewall_input_rules %}
+              {{ rule }}
+          {% endfor %}
+            }
+          }
+      vars:
+        sources: "{{ lakehouse_firewall_sources.stdout | from_json }}"
+
+    - name: Preserve the Lakehouse allowlist on stock nftables reloads
+      ansible.builtin.lineinfile:
+        path: /etc/nftables.conf
+        line: 'include "/etc/saltation-lake-firewall.nft"'
+        insertafter: EOF
+        validate: /usr/sbin/nft -c -f %s
+
+    - name: Install the Lakehouse firewall systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/saltation-lake-firewall.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Saltation Lakehouse nftables allowlist
+          After=nftables.service
+          PartOf=nftables.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/sbin/nft -f /etc/saltation-lake-firewall.nft
+          ExecReload=/usr/sbin/nft -f /etc/saltation-lake-firewall.nft
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Read the existing Lakehouse firewall table
+      ansible.builtin.command:
+        argv: [/usr/sbin/nft, -nn, -y, list, table, inet, saltation_lake]
+      register: lakehouse_firewall_before
+      changed_when: false
+      failed_when: false
+
+    - name: Activate the Lakehouse firewall and enable it at boot
+      ansible.builtin.systemd:
+        name: saltation-lake-firewall.service
+        daemon_reload: true
+        enabled: true
+        state: started
+
+    - name: Reconcile the active Lakehouse firewall with the allowlist
+      ansible.builtin.systemd:
+        name: saltation-lake-firewall.service
+        state: reloaded
+      changed_when: false
+
+    - name: Verify the Lakehouse firewall table is active
+      ansible.builtin.command:
+        argv: [/usr/sbin/nft, -nn, -y, list, table, inet, saltation_lake]
+      register: lakehouse_firewall_active
+      changed_when: lakehouse_firewall_active.stdout != lakehouse_firewall_before.stdout
+      failed_when: >-
+        lakehouse_firewall_active.rc != 0 or
+        (lakehouse_firewall_active.stdout_lines | select('match', '^[ \t]*flags .*dormant') | list | length > 0)
+
+    - name: Verify the live Lakehouse allowlist sources
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ipaddress
+            import json
+            import subprocess
+            import sys
+
+            expected = json.load(sys.stdin)
+            active = json.loads(subprocess.check_output([
+                '/usr/sbin/nft', '-j', 'list', 'table', 'inet', 'saltation_lake',
+            ], text=True))['nftables']
+            def networks(element):
+                if isinstance(element, str):
+                    return [ipaddress.ip_network(element)]
+                if 'prefix' in element:
+                    prefix = element['prefix']
+                    return [ipaddress.ip_network((prefix['addr'], prefix['len']))]
+                start, end = map(ipaddress.ip_address, element['range'])
+                return ipaddress.summarize_address_range(start, end)
+
+            sets = {entry['set']['name']: entry['set'] for entry in active if 'set' in entry}
+            for version, addresses in expected.items():
+                name = f'allowed_v{version}'
+                elements = sets[name].get('elem', [])
+                if not isinstance(elements, list):
+                    elements = [elements]
+                live = ipaddress.collapse_addresses(
+                    network for element in elements for network in networks(element)
+                )
+                if [str(network) for network in live] != addresses:
+                    sys.exit(f'The live Lakehouse firewall set {name} differs from the configured allowlist.')
+        stdin: "{{ lakehouse_firewall_sources.stdout }}"
+      changed_when: false
+
+    - name: Verify the active input hook and ordered Lakehouse firewall rules
+      ansible.builtin.command:
+        argv: [/usr/sbin/nft, -nn, -y, list, chain, inet, saltation_lake, input]
+      register: lakehouse_firewall_chain
+      changed_when: false
+      failed_when: >-
+        lakehouse_firewall_chain.rc != 0 or
+        (lakehouse_firewall_chain.stdout_lines[2:-2] | map('trim') | list) !=
+        (['type filter hook input priority -10; policy accept;'] + lakehouse_firewall_input_rules)
+
+    - name: Configure PostgreSQL to listen only on IPv4 loopback
+      ansible.builtin.copy:
+        dest: /etc/postgresql/16/main/conf.d/99-saltation-lake.conf
+        owner: root
+        group: postgres
+        mode: "0644"
+        content: |
+          listen_addresses = '127.0.0.1'
+          port = 5432
+      notify: Restart Lakehouse PostgreSQL
+
+    - name: Enable and start the PostgreSQL 16 cluster
+      ansible.builtin.systemd:
+        name: postgresql@16-main
+        enabled: true
+        state: started
+
+    - name: Apply the PostgreSQL listener configuration
+      ansible.builtin.meta: flush_handlers
+
+    - name: Ensure the dedicated Lakekeeper database role and database exist
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -X, -p, "5432", -d, postgres, -v, "ON_ERROR_STOP=1"]
+        stdin: |
+          SELECT 'CREATE ROLE lakekeeper LOGIN'
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'lakekeeper')
+          \gexec
+          SELECT 'CREATE DATABASE lakekeeper OWNER lakekeeper'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'lakekeeper')
+          \gexec
+      register: lakekeeper_pg_init
+      changed_when: "'CREATE ROLE' in lakekeeper_pg_init.stdout or 'CREATE DATABASE' in lakekeeper_pg_init.stdout"
+
+    - name: Check Lakekeeper database password authentication
+      ansible.builtin.command:
+        argv: [psql, -X, -w, -h, 127.0.0.1, -p, "5432", -U, lakekeeper, -d, lakekeeper, -c, "SELECT 1"]
+      environment:
+        PGPASSWORD: "{{ lakekeeper_pg_password }}"
+      register: lakekeeper_pg_auth
+      failed_when: false
+      changed_when: false
+      no_log: true
+
+    - name: Set the Lakekeeper database password when authentication fails
+      when: lakekeeper_pg_auth.rc != 0
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -X, -p, "5432", -d, postgres, -v, "ON_ERROR_STOP=1"]
+        stdin: |
+          \getenv lakekeeper_password LAKEKEEPER_PG_PASSWORD
+          SET password_encryption = 'scram-sha-256';
+          ALTER ROLE lakekeeper PASSWORD :'lakekeeper_password';
+      environment:
+        LAKEKEEPER_PG_PASSWORD: "{{ lakekeeper_pg_password }}"
+      no_log: true
+
+    - name: Verify the Lakekeeper database connection and effective listener
+      ansible.builtin.command:
+        argv: [psql, -X, -w, -h, 127.0.0.1, -p, "5432", -U, lakekeeper, -d, lakekeeper, -Atc, "SHOW listen_addresses"]
+      environment:
+        PGPASSWORD: "{{ lakekeeper_pg_password }}"
+      register: lakekeeper_pg_listener
+      changed_when: false
+      failed_when: lakekeeper_pg_listener.rc != 0 or lakekeeper_pg_listener.stdout != '127.0.0.1'
+      no_log: true
+
+    - name: Ensure the Lakekeeper PostgreSQL extensions exist
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -X, -p, "5432", -d, lakekeeper, -v, "ON_ERROR_STOP=1"]
+        stdin: |
+          SELECT format('CREATE EXTENSION %I', name)
+          FROM (VALUES ('uuid-ossp'), ('pgcrypto'), ('pg_trgm'), ('btree_gin'), ('btree_gist')) AS required(name)
+          WHERE NOT EXISTS (SELECT FROM pg_extension WHERE extname = required.name)
+          \gexec
+      register: lakekeeper_pg_extensions
+      changed_when: "'CREATE EXTENSION' in lakekeeper_pg_extensions.stdout"
+
+    - name: Ensure the RustFS and Lakekeeper system users exist
+      ansible.builtin.user:
+        name: "{{ item }}"
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+      loop:
+        - rustfs
+        - lakekeeper
+
+    - name: Create the RustFS data and log directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: rustfs
+        group: rustfs
+        mode: "0750"
+      loop:
+        - /var/lib/rustfs
+        - /var/lib/rustfs/data
+        - /var/log/rustfs
+
+    - name: Create the native release directories
+      ansible.builtin.file:
+        path: "{{ lakehouse_release_dir }}/{{ item.binary }}-{{ item.version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ lakehouse_releases }}"
+
+    - name: Download and verify the pinned native release archives
+      ansible.builtin.get_url:
+        url: "{{ item.url }}"
+        dest: "{{ lakehouse_release_dir }}/{{ item.archive }}"
+        checksum: "{{ item.checksum }}"
+        mode: "0644"
+      loop: "{{ lakehouse_releases }}"
+
+    - name: Extract the native release archives
+      ansible.builtin.unarchive:
+        src: "{{ lakehouse_release_dir }}/{{ item.archive }}"
+        dest: "{{ lakehouse_release_dir }}/{{ item.binary }}-{{ item.version }}"
+        remote_src: true
+      loop: "{{ lakehouse_releases }}"
+
+    - name: Locate the native binaries in the release archives
+      ansible.builtin.find:
+        paths: "{{ lakehouse_release_dir }}/{{ item.binary }}-{{ item.version }}"
+        patterns: "{{ item.binary }}"
+        recurse: true
+      loop: "{{ lakehouse_releases }}"
+      register: lakehouse_binaries
+      failed_when: lakehouse_binaries.matched != 1
+
+    - name: Install the native release binaries
+      ansible.builtin.copy:
+        src: "{{ item.files[0].path }}"
+        dest: "/usr/local/bin/{{ item.item.binary }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ lakehouse_binaries.results }}"
+      loop_control:
+        label: "{{ item.item.binary }}"
+      notify: "Restart {{ item.item.binary }}"
+
+    - name: Write the RustFS environment file
+      ansible.builtin.copy:
+        dest: /etc/default/rustfs
+        owner: root
+        group: rustfs
+        mode: "0640"
+        content: |
+          RUSTFS_ACCESS_KEY="{{ rustfs_access_key | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          RUSTFS_SECRET_KEY="{{ rustfs_secret_key | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          RUSTFS_ADDRESS={{ lake_lan_ip }}:9000
+          RUSTFS_CONSOLE_ENABLE=false
+          RUSTFS_TABLE_CATALOG_CREDENTIAL_VENDING=disabled
+          RUSTFS_ENABLE_SCANNER=false
+          RUSTFS_OBS_LOG_DIRECTORY=/var/log/rustfs
+      no_log: true
+      notify: Restart rustfs
+
+    - name: Write the Lakekeeper environment file
+      ansible.builtin.copy:
+        dest: /etc/default/lakekeeper
+        owner: root
+        group: lakekeeper
+        mode: "0640"
+        content: |
+          LAKEKEEPER__PG_HOST_R=127.0.0.1
+          LAKEKEEPER__PG_HOST_W=127.0.0.1
+          LAKEKEEPER__PG_PORT=5432
+          LAKEKEEPER__PG_USER=lakekeeper
+          LAKEKEEPER__PG_DATABASE=lakekeeper
+          LAKEKEEPER__PG_SSL_MODE=disable
+          LAKEKEEPER__PG_PASSWORD="{{ lakekeeper_pg_password | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          LAKEKEEPER__PG_ENCRYPTION_KEY="{{ lakekeeper_pg_encryption_key | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          LAKEKEEPER__BIND_IP={{ lake_lan_ip }}
+          LAKEKEEPER__LISTEN_PORT=8181
+          LAKEKEEPER__METRICS__PORT=9102
+          LAKEKEEPER__BASE_URI={{ lakekeeper_url }}
+      no_log: true
+      notify: Restart lakekeeper
+
+    - name: Install the RustFS systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/rustfs.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=RustFS S3 Object Storage
+          After=network-online.target saltation-lake-firewall.service
+          Wants=network-online.target
+          Requires=saltation-lake-firewall.service
+
+          [Service]
+          Type=simple
+          User=rustfs
+          Group=rustfs
+          EnvironmentFile=/etc/default/rustfs
+          ExecStart=/usr/local/bin/rustfs /var/lib/rustfs/data
+          Restart=on-failure
+          RestartSec=3
+          LimitNOFILE=65536
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart rustfs
+
+    - name: Install the Lakekeeper systemd unit with a migration step
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/lakekeeper.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Lakekeeper Iceberg REST Catalog
+          After=network-online.target postgresql@16-main.service saltation-lake-firewall.service
+          Wants=network-online.target
+          Requires=postgresql@16-main.service saltation-lake-firewall.service
+
+          [Service]
+          Type=simple
+          User=lakekeeper
+          Group=lakekeeper
+          EnvironmentFile=/etc/default/lakekeeper
+          ExecStartPre=/usr/local/bin/lakekeeper migrate
+          ExecStart=/usr/local/bin/lakekeeper serve
+          Restart=on-failure
+          RestartSec=3
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart lakekeeper
+
+    - name: Enable the Lakehouse services at boot
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        daemon_reload: true
+        enabled: true
+      loop:
+        - rustfs
+        - lakekeeper
+
+    - name: Apply Lakehouse service changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Ensure the Lakehouse services are running
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+      loop:
+        - rustfs
+        - lakekeeper
+
+    - name: Wait for RustFS and Lakekeeper to be ready
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        status_code: 200
+        use_proxy: false
+      loop:
+        - "{{ rustfs_endpoint }}/health/ready"
+        - "{{ lakekeeper_url }}/health"
+      register: lakehouse_health
+      retries: 30
+      delay: 2
+      until: lakehouse_health.status == 200
+
+    - name: Bootstrap the bucket, catalog, warehouse, and Bronze table
+      ansible.builtin.command:
+        argv: [python3, /usr/local/bin/bootstrap_lakehouse.py]
+      environment:
+        LAKEKEEPER_URL: "{{ lakekeeper_url }}"
+        LAKEKEEPER_S3_ENDPOINT: "{{ rustfs_endpoint }}"
+        RUSTFS_ENDPOINT: "{{ rustfs_endpoint }}"
+        RUSTFS_ACCESS_KEY: "{{ rustfs_access_key }}"
+        RUSTFS_SECRET_KEY: "{{ rustfs_secret_key }}"
+        AWS_REGION: us-east-1
+        SALTATION_LAKE_BUCKET: saltation-lake
+        SALTATION_WAREHOUSE: saltation
+        no_proxy: "{{ lake_lan_ip }}"
+      changed_when: false
+      no_log: true
+
+  handlers:
+    - name: Restart Lakehouse PostgreSQL
+      ansible.builtin.systemd:
+        name: postgresql@16-main
+        state: restarted
+
+    - name: Restart rustfs
+      ansible.builtin.systemd:
+        name: rustfs
+        daemon_reload: true
+        state: restarted
+
+    - name: Restart lakekeeper
+      ansible.builtin.systemd:
+        name: lakekeeper
+        daemon_reload: true
+        state: restarted
+
+- name: Deploy the native Iggy Iceberg sink
+  hosts: iggy
+  become: true
+  vars:
+    saltation_secrets_file: "{{ lookup('env', 'HOME') }}/.config/saltation-lab/secrets.yml"
+    lake_lan_ip: "{{ hostvars[groups['lake'][0]]['ansible_host'] }}"
+    iggy_root_username: iggy
+    iggy_connectors_bin: /usr/local/bin/iggy-connectors
+    iggy_config_dir: /etc/iggy/connectors
+    iggy_config_files:
+      - config.toml
+      - sinks/iceberg.toml
+  tasks:
+    - name: Check that one Lakehouse VM is present in inventory
+      ansible.builtin.assert:
+        that: groups.get('lake', []) | length == 1
+
+    - name: Load lab secrets
+      ansible.builtin.include_vars:
+        file: "{{ saltation_secrets_file }}"
+      no_log: true
+
+    - name: Validate the Iggy connector credentials
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item | length > 0
+          - item.splitlines() == [item]
+      loop:
+        - "{{ iggy_root_username }}"
+        - "{{ iggy_root_password }}"
+        - "{{ rustfs_access_key }}"
+        - "{{ rustfs_secret_key }}"
+      no_log: true
+
+    - name: Check the Iggy connector executable, Iceberg library, and build marker
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ iggy_connectors_bin }}"
+        - /usr/local/lib/iggy/libiggy_connector_iceberg_sink.so
+        - /usr/local/lib/iggy/iceberg-sink-raw-bronze.sha256
+      register: iggy_connector_artifacts
+      failed_when: not (iggy_connector_artifacts.stat.isreg | default(false))
+
+    - name: Wait for the local Iggy TCP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8090
+        timeout: 30
+
+    - name: Sign in to the local Iggy server for the topic preflight
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/users/login
+        method: POST
+        body_format: json
+        body:
+          username: "{{ iggy_root_username }}"
+          password: "{{ iggy_root_password }}"
+        status_code: 200
+        follow_redirects: none
+        use_proxy: false
+      register: iggy_connector_login
+      no_log: true
+
+    - name: Verify the saltation bank_events topic exists before starting the sink
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/streams/saltation/topics/bank_events
+        headers:
+          Authorization: "Bearer {{ iggy_connector_login.json.access_token.token }}"
+        status_code: 200
+        follow_redirects: none
+        use_proxy: false
+      no_log: true
+
+    - name: Check Lakekeeper is reachable from Iggy
+      ansible.builtin.uri:
+        url: "http://{{ lake_lan_ip }}:8181/health"
+        status_code: 200
+        use_proxy: false
+
+    - name: Check RustFS is reachable from Iggy
+      ansible.builtin.uri:
+        url: "http://{{ lake_lan_ip }}:9000/health/ready"
+        status_code: 200
+        use_proxy: false
+
+    - name: Create the connector configuration directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: iggy
+        mode: "0750"
+      loop:
+        - /etc/iggy
+        - "{{ iggy_config_dir }}"
+        - "{{ iggy_config_dir }}/sinks"
+
+    - name: Copy the shared Iggy connector configuration verbatim
+      ansible.builtin.copy:
+        src: "{{ lookup('first_found', iggy_config_paths) }}"
+        dest: "{{ iggy_config_dir }}/{{ item }}"
+        owner: root
+        group: iggy
+        mode: "0640"
+      vars:
+        iggy_config_paths:
+          - "{{ playbook_dir }}/iggy-connect/{{ item }}"
+          - "{{ playbook_dir }}/../../iggy-connect/{{ item }}"
+      loop: "{{ iggy_config_files }}"
+      notify: Restart iggy-connectors
+
+    - name: Write native Iggy connector endpoints and credentials
+      ansible.builtin.copy:
+        dest: /etc/default/iggy-connectors
+        owner: root
+        group: iggy
+        mode: "0640"
+        content: |
+          IGGY_CONNECTORS_IGGY_ADDRESS=127.0.0.1:8090
+          IGGY_CONNECTORS_IGGY_USERNAME="{{ iggy_root_username | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          IGGY_CONNECTORS_IGGY_PASSWORD="{{ iggy_root_password | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_URI="http://{{ lake_lan_ip }}:8181/catalog"
+          IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_URL="http://{{ lake_lan_ip }}:9000"
+          IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_ACCESS_KEY_ID="{{ rustfs_access_key | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          IGGY_CONNECTORS_SINK_ICEBERG_PLUGIN_CONFIG_STORE_SECRET_ACCESS_KEY="{{ rustfs_secret_key | replace('\\', '\\\\') | replace('"', '\\"') }}"
+          IGGY_CONNECTORS_CONFIG_PATH={{ iggy_config_dir }}/config.toml
+      no_log: true
+      notify: Restart iggy-connectors
+
+    - name: Install the iggy-connectors systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/iggy-connectors.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Apache Iggy Iceberg Connectors Runtime
+          After=network-online.target iggy-server.service
+          Wants=network-online.target
+          Requires=iggy-server.service
+
+          [Service]
+          Type=simple
+          User=iggy
+          Group=iggy
+          StateDirectory=iggy-connectors
+          StateDirectoryMode=0750
+          EnvironmentFile=/etc/default/iggy-connectors
+          ExecStart=/usr/local/bin/iggy-connectors
+          Restart=on-failure
+          RestartSec=3
+          LimitMEMLOCK=infinity
+          LimitNOFILE=65536
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart iggy-connectors
+
+    - name: Enable the Iggy connectors service at boot
+      ansible.builtin.systemd:
+        name: iggy-connectors
+        daemon_reload: true
+        enabled: true
+
+    - name: Apply Iggy connector changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Ensure the Iggy connectors service is running
+      ansible.builtin.systemd:
+        name: iggy-connectors
+        state: started
+
+  handlers:
+    - name: Restart iggy-connectors
+      ansible.builtin.systemd:
+        name: iggy-connectors
+        daemon_reload: true
+        state: restarted

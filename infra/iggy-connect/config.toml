@@ -1,0 +1,16 @@
+[http]
+enabled = false
+
+[iggy]
+address = "iggy:8090"
+username = ""
+password = ""
+token = ""
+
+[state]
+path = "/var/lib/iggy-connectors"
+storage = "file"
+
+[connectors]
+config_type = "local"
+config_dir = "/etc/iggy/connectors/sinks"
