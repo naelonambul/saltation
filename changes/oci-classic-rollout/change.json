@@ -19,21 +19,21 @@
     "bank/Cargo.toml",
     "bank/src/**",
     "bank/tests/**",
-    "Cargo.lock",
+    "bank/Cargo.lock",
     "scripts/ops/check_compose_budget.py",
     "scripts/dev/**",
     "docs/oci-classic-rollout.md",
     "checks.json",
     "scripts/ops/test_compose_budget.py",
-    "Cargo.toml"
+    "bank/Dockerfile"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:3f064782b1369644b2276ce78bd1423922d822aa644515b23c0db53f8c355cd1",
+      "sha256": "sha256:85a746f9f00fe9c94b31152336e9b3ab6d4c0de0ddc861bb3de55e3b07a3ba47",
       "by": "naelonambul",
-      "at": "2026-11-29T12:21:14Z",
-      "write_scope_sha256": "sha256:e433a1331fc8f0c9b2d5a288db073cc9ab240778640bbc3915330e3f22bd9e9a",
+      "at": "2026-11-29T12:22:00Z",
+      "write_scope_sha256": "sha256:c4b0288bc0a756c6323fd8ff6411169b6d48027e8766508b1208cb390dd3e4d6",
       "note": "\uc2b9\uc778"
     }
   ]

@@ -7,14 +7,14 @@ Deploy the approved downstream stack on OCI ARM64 through Docker Compose. Keep M
 ## Files and components that change
 
 - `infra/compose/`, `infra/hadoop/` and `infra/kafka/` define pinned ARM64 artifacts, service topology, isolated test profiles, data paths, health checks, and YARN scheduler allocations.
-- `bank/src/`, `bank/tests/` and Cargo manifests and lockfile implement and verify phase 1 dual-sink delivery.
+- `bank/src/`, `bank/tests/` implement and verify phase 1 dual-sink delivery. `bank/Cargo.toml` and `bank/Cargo.lock` declare and pin the Kafka client. `bank/Dockerfile` provides its build dependencies for the OCI image.
 - `pipelines/` implements Spark on YARN ingestion, durable HDFS checkpointing, Bronze replay deduplication, and published snapshot readback.
 - `scripts/dev/`, `scripts/ops/check_compose_budget.py`, its tests, `checks.json` and `docs/oci-classic-rollout.md` provide acceptance commands, budget enforcement, and rollout instructions.
 
 ## Order of work
 
 1. Pin the Kafka and Spark native ARM64 images, Hadoop ARM64 distribution and Iceberg runtime in `infra/compose/`, `infra/hadoop/` and `infra/kafka/`. Start an isolated Compose project and verify one live HDFS DataNode, one registered YARN NodeManager and successful Kafka produce/consume. Use native Compose, Hadoop YARN and Kafka CLI reports. Include a three-node integration profile to verify Kafka quorum membership, HDFS block replication and YARN NodeManager registration under the OCI host budget.
-2. Add the Kafka publishing leg to the relay under `bank/src/` and register failure coverage in `bank/tests/`. Run `cargo test -p bank --locked` plus the repository Oracle integration check for delivery acknowledgement, one-sink failure, retry, and Oracle row deletion only after both sinks acknowledge.
+2. Add the Kafka publishing leg to the relay under `bank/src/` and register failure coverage in `bank/tests/`. Run `cargo test --manifest-path bank/Cargo.toml --locked --lib`, build the bank runtime image on ARM64, and run the repository Oracle integration check for delivery acknowledgement, one-sink failure, retry, and Oracle row deletion only after both sinks acknowledge.
 3. Implement Bronze ingestion and snapshot readback under `pipelines/`. Run Spark on YARN in cluster mode from the OCI test stack. Accept only completed YARN applications with driver and executor evidence. Prove HDFS checkpoint resume, duplicate input and replay idempotence, and raw event content through exact Iceberg snapshot readback.
 4. Add an OCI acceptance entry point under `scripts/dev/` and route it through `checks.json` where environments permit. Drive the bank from a known synthetic fixture, fail and restart one sink, then reconcile every canonical event ID and payload across MongoDB, Kafka and Bronze. Include the existing ledger correctness checks.
 5. Measure representative OCI load and batch combinations, with observability and the edge running. Set Compose CPU and memory ceilings in `infra/compose/` only after the measurements. Run `python3 scripts/ops/check_compose_budget.py static` and its `runtime` subcommand for supported profiles and rerun the OCI workload under the derived settings. Document results, placement and acceptance in `docs/oci-classic-rollout.md`. Record raw OCI measurements in ignored evidence and follow `REVIEW.md` for Oracle results.
