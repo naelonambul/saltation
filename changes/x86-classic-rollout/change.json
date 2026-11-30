@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "x86-classic-rollout",
+  "kind": "implementation",
+  "title": "Deploy the classic Saltation stack on native x86 VMware",
+  "base": {
+    "ref": "main",
+    "commit": "e45e7cb9dbe66563e0320d31a8f6734a5e59c5bd"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "infra/lab/**",
+    "docs/runbooks/x86-classic-rollout.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:d55c98c688ded02ee6e89a01965c9c026424e1b8f728c42cc0fdef8dd14551ad",
+      "by": "ckh",
+      "at": "2026-11-30T11:48:32Z",
+      "write_scope_sha256": "sha256:68c70c6de7f9f19363ec63639d58f27425c1a709fb3b3cbfb9994d90b69eabf2",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
