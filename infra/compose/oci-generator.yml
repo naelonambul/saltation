@@ -1,0 +1,8 @@
+services:
+  generator:
+    build: !reset null
+    image: ${SALTATION_OCI_GENERATOR_IMAGE:?Set the qualified OCI ARM64 generator digest}
+    platform: linux/arm64
+    environment:
+      SALTATION_CODE_REVISION: ${SALTATION_CODE_REVISION:-}
+      SALTATION_MAINTENANCE_MINUTES: ${SALTATION_MAINTENANCE_MINUTES:-30}
