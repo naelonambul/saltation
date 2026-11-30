@@ -160,7 +160,7 @@ docker logs --follow "$project-generator"
 docker wait "$project-generator"
 ```
 
-Run the active audit as soon as the driver starts. If the audit fails, stop the driver and inspect the applied limits. Compose can round the Docker CPU metadata below the actual cgroup quota. For example, qualification found Oracle at `1049999936` NanoCpus for the regular layout's configured 1.05 vCPU. If inspection identifies this discrepancy, use the guarded command below and repeat the audit. It checks each project container's kernel quota against its rendered Compose limit before updating Docker metadata.
+Run the active audit as soon as the driver starts. If either audit fails, inspect the applied limits. Compose can round the Docker CPU metadata below the actual cgroup quota. For example, qualification found Oracle at `1049999936` NanoCpus for the regular layout's configured 1.05 vCPU. If inspection identifies this discrepancy, use the guarded command below while the affected containers are running and repeat the audit. It checks each project container's kernel quota against its rendered Compose limit before updating Docker metadata. If the failure persists, stop any active driver and correct the limits before retrying.
 
 ```bash
 budget_evidence=$(mktemp -d)
@@ -223,7 +223,7 @@ Stage 9 broker-only operators can still run `platform up -d iggy` with `IGGY_PAS
      platform logs --tail 100 iggy-connect
    ```
 
-   Before launching a driver, run `python3 scripts/ops/check_compose_budget.py runtime --effective --platform --plan-driver SERVICE --external-connector saltation-edge` with the actual service and connector inventory. Then use `platform --profile tools run --rm SERVICE ...`.
+   Use the [fresh OCI generator launch](#fresh-synthetic-generator-runs-on-oci-arm64) for new generator runs. For load tests, run `python3 scripts/ops/check_compose_budget.py runtime --effective --platform --plan-driver loadtest --external-connector saltation-edge` with the actual connector inventory, then use `platform --profile tools run --rm --no-deps loadtest ...`.
 
 4. Run `python3 scripts/ops/retention.py --check-only` from the repository root. The N-9 **70 GB cap** and **56 GB alert** cover all `saltation_` volumes, including `saltation_iggydata`, `saltation_rustfsdata`, `saltation_rustfslogs`, and `saltation_catalogpgdata`.
 
