@@ -124,7 +124,55 @@ The matrix reserves 0.15 vCPU and 128 MiB for a connector. Audit the actual Dock
 python3 scripts/ops/check_compose_budget.py runtime --external-connector saltation-edge
 ```
 
-Replace `saltation-edge` with the actual container name or ID. Repeat the option for multiple external connectors, or use `--no-external-connectors` when there are none. Keep `generator`, `loadtest`, `pipelines`, and `ml` mutually exclusive and serialize their preflights and launches through the shared operator session. Use `docker compose --profile tools run --rm SERVICE ...` for a generator or loadtest run. With a containerized load driver, create `.evidence/loadtest` with private permissions and ownership matching the container user (UID and GID 10001), or use Compose `run --user "$(id -u):$(id -g)"` with a private operator-owned directory. A passing quota snapshot does not establish N-8 health. Record lifecycle, restart and health evidence for the run separately.
+Replace `saltation-edge` with the actual container name or ID. Repeat the option for multiple external connectors, or use `--no-external-connectors` when there are none. Keep `generator`, `loadtest`, `pipelines`, and `ml` mutually exclusive and serialize their preflights and launches through the shared operator session. Use the fresh OCI generator command below for new generator runs. For load tests, use `docker compose --profile tools run --rm --no-deps loadtest ...`. With a containerized load driver, create `.evidence/loadtest` with private permissions and ownership matching the container user (UID and GID 10001), or use Compose `run --user "$(id -u):$(id -g)"` with a private operator-owned directory. A passing quota snapshot does not establish N-8 health. Record lifecycle, restart and health evidence for the run separately.
+
+### Fresh synthetic generator runs on OCI ARM64
+
+Use the qualified Rust image for new run IDs on a dedicated synthetic bank. Use the same project name, environment file and server overlays as the running stack. The overlay pins the qualified digest. Clear any `SALTATION_OCI_GENERATOR_IMAGE` override from the shell and environment file for a fresh run. The example uses the regular OCI server profile. On the Stage 10 stack, include the platform overlay before the generator overlay and add `--platform` to both budget audits.
+
+```sh
+project=saltation
+connector=saltation-edge
+qualified_generator='127.0.0.1:38078/saltation/generator@sha256:89df512db19149f9ebf77e6635ae7e7e51271a8801d6450078a0da0793856646'
+oci_generator() {
+  docker compose -p "$project" --env-file infra/compose/.env \
+    -f infra/compose/compose.yml -f infra/compose/oci-generator.yml \
+    --profile local --profile tools "$@"
+}
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}' \
+  "$qualified_generator"
+```
+
+The image reference names the loopback registry used to transfer the qualified linux/arm64 manifest from the Mac mini. Confirm the digest is cached before launch. If the cache is missing, recover the same manifest and layers from the private registry or the Mac mini's `saltation/generator:rust-candidate-mac` image. Verify the source manifest digest before transferring it, then pull by digest on OCI and confirm the loaded platform and reference.
+
+Use the active OCI project name and connector inventory. Hold the shared operator session through job exit. Set `RUN_ID` and `FIRST_DATE` for the fresh fixture. This example uses the nine-day acceptance workload's customer count and scenario quotas. The launch leaves a named container available for the active audit.
+
+```sh
+python3 scripts/ops/check_compose_budget.py runtime --effective --project "$project" \
+  --plan-driver generator --external-connector "$connector" &&
+  oci_generator run -d --pull never --no-deps --name "$project-generator" generator \
+    run-backfill --run-id "${RUN_ID:?}" --first "${FIRST_DATE:?}" \
+    --days 9 --customers 20000 --normal \
+    --annual-quotas '{"A":2,"B":2,"C":2,"D":1,"E":2,"F":2,"G":2,"lookalike":7}'
+python3 scripts/ops/check_compose_budget.py runtime --effective --project "$project" \
+  --external-connector "$connector"
+docker logs --follow "$project-generator"
+docker wait "$project-generator"
+```
+
+Run the active audit as soon as the driver starts. If the audit fails, stop the driver and inspect the applied limits. Record the exit code and evidence, then remove the exited driver with `docker rm "$project-generator"`. When resuming a Rust run, set `SALTATION_OCI_GENERATOR_IMAGE` to that run's original image digest, reuse all original run arguments and append `--resume`.
+
+For an existing Python run, verify that the base Compose project still selects that run's original Python image. Use the base Compose files and pass the original arguments with `--resume`. Set `BACKFILL_DAYS` to the original value. Include any other options used for that run. Follow the same budget audit and serialization procedure around the launch.
+
+```sh
+docker compose -p "$project" --env-file infra/compose/.env \
+  -f infra/compose/compose.yml --profile local --profile tools \
+  run --rm --pull never --no-deps generator \
+  run-backfill --run-id "${RUN_ID:?}" --first "${FIRST_DATE:?}" \
+  --days "${BACKFILL_DAYS:?}" --normal --resume
+```
+
+To roll back future runs, use the Python launch command with a fresh synthetic fixture, a new run ID and fresh-run arguments.
 
 ## Stage 10 v2 OCI lakehouse
 

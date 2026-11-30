@@ -1,6 +1,6 @@
-# Rust generator candidate
+# Generator
 
-The Rust generator exposes the Python generator's commands and uses the same Bank HTTP contracts and MongoDB truth collections. The Compose and VMware defaults use the Python image. Start a Rust run in a fresh synthetic fixture and use the candidate for every restart of that run.
+The Rust generator exposes the Python generator's commands and uses the same Bank HTTP contracts and MongoDB truth collections. Fresh OCI ARM64 synthetic runs use the qualified Rust image through the OCI Compose overlay. Base Compose and the native x86-64 VMware lab use Python. Resume each run with the original implementation and image. See the [OCI launch and rollback commands](../docs/dev-host.md#fresh-synthetic-generator-runs-on-oci-arm64).
 
 ## Mac mini comparison
 
@@ -51,14 +51,14 @@ generator/tests/oci-candidate.sh "$candidate_digest_ref" \
   /path/to/private/mac-lifecycle-evidence /path/to/private/oci-lifecycle-evidence
 ```
 
-The proof exercises representative backfill, cutover, live activity and a fenced restart. The full 365-day backfill and 24-hour live run under N-4, N-7 and N-8 are required for any future delivery change.
+The candidate proof exercises representative backfill, cutover, live activity and a fenced restart. The default selection also requires an isolated 20,000-customer, nine-day backfill and a separate outbox pause and recovery proof using the same digest. Run `generator/tests/oci-default-qualification.sh` with `preflight`, `qualify` or `fault-outbox`, each with its own project and private evidence directory. Use `verify EVIDENCE_DIR` to repeat the evidence checks. Keep the 365-day backfill and 24-hour live run under N-4, N-7 and N-8 as the extended generator milestone.
 
 ## Checks
 
 ```sh
-scripts/dev/ci-generator.sh lint
-scripts/dev/ci-generator.sh test
+CARGO_BUILD_JOBS=1 scripts/dev/ci-generator.sh lint
+CARGO_BUILD_JOBS=1 scripts/dev/ci-generator.sh test
 SALTATION_TEST_MONGO_URI=mongodb://127.0.0.1:PORT \
-  cargo test --locked --manifest-path generator/Cargo.toml --test boundary_contracts -- --include-ignored
-python3 scripts/repo.py verify --change rust-generator --full
+  cargo test --jobs 1 --locked --manifest-path generator/Cargo.toml --test boundary_contracts -- --include-ignored
+CARGO_BUILD_JOBS=1 python3 scripts/repo.py verify --change rust-generator-default --full
 ```
