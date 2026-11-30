@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "rust-generator-default",
+  "kind": "behavior",
+  "title": "Qualify Rust as the default for fresh OCI generator runs",
+  "base": {
+    "ref": "main",
+    "commit": "8baefce9270b568b3ec9aaceeb69f76faa57c80a"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:5a4d2d440b22efd6be009ee5b3205df5480b7bae492d2c9dff323ae1fb2c268f"
+  },
+  "write_scope": [
+    "generator/README.md",
+    "infra/compose/compose.yml",
+    "spec.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:f3d5bb71378c38bf70208efa634c88296f591afd871643dc98ab9ff5d3942a49",
+      "by": "naelonambul",
+      "at": "2026-11-30T02:16:20Z",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
