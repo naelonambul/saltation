@@ -128,16 +128,16 @@ Replace `saltation-edge` with the actual container name or ID. Repeat the option
 
 ### Fresh synthetic generator runs on OCI ARM64
 
-Use the qualified Rust image for new run IDs on a dedicated synthetic bank. Use the same project name, environment file and server overlays as the running stack. The overlay pins the qualified digest. Clear any `SALTATION_OCI_GENERATOR_IMAGE` override from the shell and environment file for a fresh run. The example uses the regular OCI server profile. On the Stage 10 stack, include the platform overlay before the generator overlay and add `--platform` to both budget audits.
+Use the qualified Rust image for new run IDs on a dedicated synthetic bank. Use the same project name, environment file and server overlays as the running stack. The overlay pins the qualified digest. Clear any `SALTATION_OCI_GENERATOR_IMAGE` override from the shell and environment file for a fresh run. The example uses the regular OCI server profile. On Stage 10, add `-f infra/compose/platform.yml --profile platform` to `stack_compose` and add `--platform` to both budget audits.
 
-```sh
+```bash
 project=saltation
 connector=saltation-edge
 qualified_generator='127.0.0.1:38078/saltation/generator@sha256:89df512db19149f9ebf77e6635ae7e7e51271a8801d6450078a0da0793856646'
+stack_compose=(docker compose -p "$project" --env-file infra/compose/.env
+  -f infra/compose/compose.yml --profile local --profile tools)
 oci_generator() {
-  docker compose -p "$project" --env-file infra/compose/.env \
-    -f infra/compose/compose.yml -f infra/compose/oci-generator.yml \
-    --profile local --profile tools "$@"
+  "${stack_compose[@]}" -f infra/compose/oci-generator.yml "$@"
 }
 docker image inspect --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}' \
   "$qualified_generator"
@@ -160,14 +160,20 @@ docker logs --follow "$project-generator"
 docker wait "$project-generator"
 ```
 
-Run the active audit as soon as the driver starts. If the audit fails, stop the driver and inspect the applied limits. Record the exit code and evidence, then remove the exited driver with `docker rm "$project-generator"`. When resuming a Rust run, set `SALTATION_OCI_GENERATOR_IMAGE` to that run's original image digest, reuse all original run arguments and append `--resume`.
+Run the active audit as soon as the driver starts. If the audit fails, stop the driver and inspect the applied limits. Compose can round the Docker CPU metadata below the actual cgroup quota. For example, qualification found Oracle at `1049999936` NanoCpus for the regular layout's configured 1.05 vCPU. If inspection identifies this discrepancy, use the guarded command below and repeat the audit. It checks each project container's kernel quota against its rendered Compose limit before updating Docker metadata.
 
-For an existing Python run, verify that the base Compose project still selects that run's original Python image. Use the base Compose files and pass the original arguments with `--resume`. Set `BACKFILL_DAYS` to the original value. Include any other options used for that run. Follow the same budget audit and serialization procedure around the launch.
+```bash
+budget_evidence=$(mktemp -d)
+python3 -B generator/tests/default_qualification/evidence.py normalize-cpu "$budget_evidence" \
+  "$project" "${stack_compose[@]}"
+```
 
-```sh
-docker compose -p "$project" --env-file infra/compose/.env \
-  -f infra/compose/compose.yml --profile local --profile tools \
-  run --rm --pull never --no-deps generator \
+Record the exit code and evidence before removing the exited driver with `docker rm "$project-generator"`. For a Rust resume, export `SALTATION_OCI_GENERATOR_IMAGE` with that run's original `repository@sha256:…` reference, keep the original run arguments and append `--resume`. For an abrupt exit, inspect the recorded driver container and confirm it has exited, then confirm the runtime audit shows no active driver. Read the Bank lease in `truth.stage6_leases` with `_id: "bank"` and verify that its run ID matches the original run. If the lease still belongs to the exited driver, append `--recover-exited-owner` with its recorded owner token.
+
+For a Python resume, keep the same `stack_compose` paths and profiles, verify that they select the original Python image, and use the original run arguments with `--resume`. Use the preceding budget audit procedure around this named launch.
+
+```bash
+"${stack_compose[@]}" run -d --pull never --no-deps --name "$project-generator" generator \
   run-backfill --run-id "${RUN_ID:?}" --first "${FIRST_DATE:?}" \
   --days "${BACKFILL_DAYS:?}" --normal --resume
 ```
