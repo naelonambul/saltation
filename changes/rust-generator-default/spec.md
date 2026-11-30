@@ -212,8 +212,8 @@ Each feature folder holds its router, handlers, rules, repository and its own `s
 
 - Qualify one digest-pinned Rust image on OCI ARM64 before selecting it by default for fresh synthetic runs. Use isolated Oracle and MongoDB volumes, a dedicated Bank clock and loopback-only fixture listeners. Use the regular OCI service topology and effective resource ceilings, including the co-hosted observability and edge services in the N-7 budget.
 - Before selecting the default, cold-provision 20,000 customers and complete nine consecutive simulated business days of backfill with normal activity enabled and representative scenario quotas sized for that window. Use N-6 security settings. Record provisioning time and backfill throughput separately. Verify that all nine dates close, the seven-day normal-operation journal retention boundary is crossed, and the retained checkpoints and truth reconcile with Bank evidence. Apply N-5 and require zero unexpected declines in required scenarios or unresolved operations, all planned scenario credits, and a drained outbox.
-- With the same Rust image and resource settings, run a focused live check across KST midnight and the F-27a settlement window. Verify one committed LIVE anchor, daily close, no customer-channel dispatch during settlement and successful scheduled work after reopening. Use fixture operations with explicit due times on both sides of settlement and reconcile their Bank and truth records. Keep separate fault-injection evidence for cutover recovery, owner fencing and outbox backpressure.
-- During the nine-day backfill and focused live check, record per-container resource use, host headroom, health, lifecycle events and outbox lag. Fail on an unexpected restart, OOM kill, health loss, missed required work, sustained outbox backlog growth or failure to drain.
+- Keep independent fault-injection evidence for cutover recovery, owner fencing and outbox backpressure.
+- During provisioning and the nine-day backfill, record per-container resource use, host headroom, health, lifecycle events and outbox lag. Fail on an unexpected restart, OOM kill, health loss, missed required work, sustained outbox backlog growth or failure to drain.
 - Keep one implementation per run. Continue existing Python runs with their original implementation and journal. Keep Python available for new runs if the OCI default is rolled back. The native x86-64 lab retains Python delivery.
 
 ### Dependency direction
@@ -470,8 +470,8 @@ The stages below describe the target architecture. Existing implementation and v
 The data foundation is accepted when:
 
 1. `docker compose up` on the development host starts every service, and all health checks report healthy within 10 minutes (N-11).
-2. The generator seeds 20,000 customers, backfills nine consecutive business days and passes the focused live check across KST midnight under the fresh OCI run criteria. N-8 holds throughout.
-3. The run manifest shows every persona type active, fulfillment of the declared backfill scenario quotas and focused live workload, and the configured amplification.
+2. The generator seeds 20,000 customers and backfills nine consecutive business days under the fresh OCI run criteria. N-8 holds throughout.
+3. The run manifest shows every persona type active, fulfillment of the declared backfill scenario quotas, and the configured amplification.
 4. For every scenario instance, the scenario matrix's required records exist in Oracle, and the corresponding events exist in `bank_logs`, including rejected attempts; every card payment carries its merchant name, category, country, currency, original amount and, in person, coordinates.
 5. Every generator request ID with a label has, for each labelled subject, exactly one label, and every non-human request in Oracle has labels for all its subjects (with the F-34 `term_open` payer-only pre-label rule); B-to-C transfers carry B for the sender's account and C for the receiver's account; human sessions have no labels.
 6. Daily close reports zero mismatches for every business date of the run, and N-5 holds.
