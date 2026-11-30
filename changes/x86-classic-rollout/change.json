@@ -18,9 +18,9 @@
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:d55c98c688ded02ee6e89a01965c9c026424e1b8f728c42cc0fdef8dd14551ad",
+      "sha256": "sha256:427e2c9aa98708d3085bb276ccd79080150db879e3eae0f7b627873398a3ef21",
       "by": "ckh",
-      "at": "2026-11-30T11:48:32Z",
+      "at": "2026-11-30T20:35:16Z",
       "write_scope_sha256": "sha256:68c70c6de7f9f19363ec63639d58f27425c1a709fb3b3cbfb9994d90b69eabf2",
       "note": "\uc2b9\uc778"
     }
