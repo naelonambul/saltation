@@ -368,6 +368,44 @@
       ]
     },
     {
+      "id": "generator-rust-lint",
+      "group": "rust",
+      "argv": [
+        "scripts/dev/ci-generator.sh",
+        "lint"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "generator/**",
+        "contracts/**",
+        "scripts/dev/ci-generator.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
+      "id": "generator-rust-test",
+      "group": "rust",
+      "argv": [
+        "scripts/dev/ci-generator.sh",
+        "test"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "generator/**",
+        "contracts/**",
+        "scripts/dev/ci-generator.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
       "id": "pipelines-lint",
       "group": "python",
       "argv": [
