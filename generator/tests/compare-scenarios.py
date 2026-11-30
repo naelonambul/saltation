@@ -54,13 +54,27 @@ def normalized(directory):
     summary = manifest["summary"]
     return {
         "inputs": {key: value for key, value in manifest["inputs"].items() if key != "journal_format"},
-        "manifest": {key: summary[key] for key in ("status", "credit", "attempted", "operations", "planned_scenarios", "scenario_quotas",
-                                                    "operations_by_class_and_persona", "scenarios_by_window_class_and_persona") if key in summary},
+        "manifest": {
+            key: summary[key]
+            for key in (
+                "status",
+                "credit",
+                "attempted",
+                "operations",
+                "planned_scenarios",
+                "scenario_quotas",
+                "operations_by_class_and_persona",
+                "scenarios_by_window_class_and_persona",
+            )
+            if key in summary
+        },
         "operations": operations,
         "wire": waves,
         "labels": labels,
         "images": {name: value["image"] for name, value in services.items()},
-        "limits": {name: [value["nano_cpus"], value["memory_limit_bytes"]] for name, value in services.items()},
+        "limits": {
+            name: [value["nano_cpus"], value["memory_limit_bytes"]] for name, value in services.items()
+        },
     }
 
 
@@ -82,4 +96,8 @@ def diff(left, right, path="root"):
 if __name__ == "__main__":
     reference, candidate = map(normalized, sys.argv[1:])
     diff(reference, candidate)
-    print(json.dumps({"result": "PASS", "operations": len(reference["operations"]), "labels": len(reference["labels"])}))
+    print(
+        json.dumps(
+            {"result": "PASS", "operations": len(reference["operations"]), "labels": len(reference["labels"])}
+        )
+    )

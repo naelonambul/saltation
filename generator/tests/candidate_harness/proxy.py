@@ -10,9 +10,17 @@ TRANSFER = "/v2.0/transfer/withdraw/fin_num"
 MODE = "/internal/v1/mode/live"
 ORIGIN_PORT = 8081
 HOP_HEADERS = {
-    "connection", "content-length", "expect", "host", "keep-alive",
-    "proxy-authenticate", "proxy-authorization", "te", "trailer",
-    "transfer-encoding", "upgrade",
+    "connection",
+    "content-length",
+    "expect",
+    "host",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
 }
 bridge_lock = threading.Lock()
 
@@ -24,8 +32,13 @@ def event(record):
 
 
 GENERATED_OR_PRIVATE = {
-    "bank_tran_id", "idempotency_key", "password", "new_password", "pin",
-    "code", "client_secret",
+    "bank_tran_id",
+    "idempotency_key",
+    "password",
+    "new_password",
+    "pin",
+    "code",
+    "client_secret",
 }
 
 
@@ -70,10 +83,15 @@ class Proxy(BaseHTTPRequestHandler):
 
         if self.headers.get("X-Sim-Ip") and not path.startswith("/internal/v1/seed/"):
             record["wire"] = {
-                "method": self.command, "path": path,
-                "context": {name: self.headers[f"X-Sim-{name.title()}"] for name in ("ip", "region", "device")},
+                "method": self.command,
+                "path": path,
+                "context": {
+                    name: self.headers[f"X-Sim-{name.title()}"] for name in ("ip", "region", "device")
+                },
                 "query": stable_payload(dict(parse_qsl(url.query, keep_blank_values=True))),
-                "body": stable_payload(json.loads(body)) if body and self.headers.get("Content-Type", "").startswith("application/json") else None,
+                "body": stable_payload(json.loads(body))
+                if body and self.headers.get("Content-Type", "").startswith("application/json")
+                else None,
             }
 
         decision = event(record)
