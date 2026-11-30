@@ -13,17 +13,29 @@ def read(directory, name):
     return json.loads((directory / name).read_text())
 
 
-def verify_image(image, received, mac):
+def digest(ref):
+    _, separator, value = ref.rpartition("@")
+    require(separator and re.fullmatch(r"sha256:[a-f0-9]{64}", value), "candidate reference needs a manifest digest")
+    return value
+
+
+def received_image(image, received):
     digests, stop = json.JSONDecoder().raw_decode(received)
     platform, identity = received[stop:].split()
+    require(platform == "linux/arm64" and image in (digests or []),
+            "candidate manifest digest is unavailable in the local ARM64 image store")
+    return {"ref": image, "id": identity}
+
+
+def verify_image(image, received, mac):
+    local = received_image(image, received)
     record = read(mac, "image.json")
     proofs = (mac / "bank-verifier.log").read_text().splitlines()
     require(all(f"test generator_lifecycle_{name} ... ok" in proofs for name in (
         "proof", "rotated_log_order", "rejects_reversed_switch_times", "rejects_equal_switch_times"
     )), "Mac lifecycle fixture did not pass the independent Bank verifier")
-    require(platform == "linux/arm64" and image in (digests or [])
-            and record == {"ref": image, "id": identity},
-            "locally received ARM64 digest and image ID must match the Mac proof")
+    require(digest(record["ref"]) == digest(local["ref"]),
+            "locally received ARM64 manifest digest differs from the Mac proof")
 
 
 def scenario_counts(counts):
@@ -38,7 +50,10 @@ def memory_bytes(sample):
 
 
 def compare(mac, oci):
-    require(read(mac, "image.json") == read(oci, "image.json"), "candidate image identity changed")
+    image = read(oci, "image.json")
+    received = (oci / "received-image.txt").read_text()
+    require(digest(read(mac, "image.json")["ref"]) == digest(image["ref"])
+            and image == received_image(image["ref"], received), "candidate image identity changed")
     log = (oci / "verifier.log").read_text().splitlines()
     for name in ("proof", "rotated_log_order", "rejects_reversed_switch_times", "rejects_equal_switch_times"):
         require(f"test generator_lifecycle_{name} ... ok" in log, f"missing independent Bank verifier result: {name}")

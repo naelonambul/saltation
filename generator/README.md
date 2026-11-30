@@ -44,7 +44,7 @@ Keep the verifier log and private evidence, including the image reference and ID
 
 ## OCI verification
 
-Transfer the recorded image manifest and layers with a private registry or image archive after the Mac mini checks pass. Use the same digest-qualified reference in OCI. The candidate script checks the reference against the local OCI Docker image and the Mac lifecycle evidence, runs the lifecycle proof on an isolated project, and compares the results.
+Transfer the recorded image manifest and layers after the Mac mini checks pass. On OCI, pull the image by its recorded manifest digest from a private registry. If an image archive is used, verify that Docker retained the digest reference after loading it. The registry hostname can differ between hosts. The candidate script checks the local OCI reference against the Mac lifecycle evidence, runs the lifecycle proof on an isolated project, and compares the results.
 
 ```sh
 generator/tests/oci-candidate.sh "$candidate_digest_ref" \
