@@ -255,143 +255,19 @@
       "seed": 7,
       "count": 4,
       "start": 0,
-      "customers": [
-        {
-          "customer_no": "C00000000",
-          "name": "강도윤",
-          "phone": "01000000000",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-a6a36513270e",
-          "atm_pin": "6714",
-          "account_no": "99800000000",
-          "opening_balance": 300000
-        },
-        {
-          "customer_no": "C00000001",
-          "name": "이현우",
-          "phone": "01000000001",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-5d9d1818e811",
-          "atm_pin": "2713",
-          "account_no": "99800000001",
-          "opening_balance": 300000
-        },
-        {
-          "customer_no": "C00000002",
-          "name": "장하은",
-          "phone": "01000000002",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-1600099950d8",
-          "atm_pin": "2006",
-          "account_no": "99800000002",
-          "opening_balance": 10000000
-        },
-        {
-          "customer_no": "C00000003",
-          "name": "조서연",
-          "phone": "01000000003",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-17383d9c1724",
-          "atm_pin": "3371",
-          "account_no": "99800000003",
-          "opening_balance": 10000000
-        }
-      ]
+      "customers_digest": "sha256:55253074c1781cf16de1ee50683ffe9176a9f2d49da200162f31d126eca4404f"
     },
     {
       "seed": 62,
       "count": 4,
       "start": 303,
-      "customers": [
-        {
-          "customer_no": "C00000303",
-          "name": "임도윤",
-          "phone": "01000000303",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-f87b10adf348",
-          "atm_pin": "2954",
-          "account_no": "99800000303",
-          "opening_balance": 1000000
-        },
-        {
-          "customer_no": "C00000304",
-          "name": "윤지호",
-          "phone": "01000000304",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-abbce5d3b432",
-          "atm_pin": "1249",
-          "account_no": "99800000304",
-          "opening_balance": 3000000
-        },
-        {
-          "customer_no": "C00000305",
-          "name": "박현우",
-          "phone": "01000000305",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-29592fe442e9",
-          "atm_pin": "6666",
-          "account_no": "99800000305",
-          "opening_balance": 300000
-        },
-        {
-          "customer_no": "C00000306",
-          "name": "정도윤",
-          "phone": "01000000306",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-1f6ddd6e5825",
-          "atm_pin": "8397",
-          "account_no": "99800000306",
-          "opening_balance": 300000
-        }
-      ]
+      "customers_digest": "sha256:4e067fc0908ff44e3b2bf739ce56c7a44065406af74bec99679ecf0873603de3"
     },
     {
       "seed": 20261112,
       "count": 3,
       "start": 19997,
-      "customers": [
-        {
-          "customer_no": "C00019997",
-          "name": "최현우",
-          "phone": "01000019997",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-61eb34991a7b",
-          "atm_pin": "7197",
-          "account_no": "99800019997",
-          "opening_balance": 1000000
-        },
-        {
-          "customer_no": "C00019998",
-          "name": "임서연",
-          "phone": "01000019998",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-c2a5e2830ecb",
-          "atm_pin": "4630",
-          "account_no": "99800019998",
-          "opening_balance": 1000000
-        },
-        {
-          "customer_no": "C00019999",
-          "name": "조수아",
-          "phone": "01000019999",
-          "address": "서울",
-          "customer_type": "INDIVIDUAL",
-          "password": "pw-cb302d07e2ce",
-          "atm_pin": "9973",
-          "account_no": "99800019999",
-          "opening_balance": 10000000
-        }
-      ]
+      "customers_digest": "sha256:21398e9bf246c8e5424b306e7d2c3241cea014d933c180171eb78ff04f0989af"
     }
   ],
   "schedule": [

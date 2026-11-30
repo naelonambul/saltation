@@ -2,8 +2,9 @@ use std::collections::{BTreeSet, HashSet};
 
 use chrono::DateTime;
 use mongodb::bson::doc;
+use saltation_gen::shared::planning::digest;
 use saltation_gen::shared::seed::{
-    AnalystSeed, BATCH, CARD_FIXTURE_START, CustomerSeed, STAGE6_OPENING_BALANCE, WorldSeedOptions,
+    AnalystSeed, BATCH, CARD_FIXTURE_START, STAGE6_OPENING_BALANCE, WorldSeedOptions,
     fixture_mapping, make_card_fixture, make_clients, make_counterparties, make_customers,
     make_terminals, plan_world, valid_synthetic_card, validate_world_identity,
     world_customer_numbers,
@@ -21,7 +22,7 @@ struct SeedVector {
     seed: i64,
     count: usize,
     start: i64,
-    customers: Vec<CustomerSeed>,
+    customers_digest: String,
 }
 
 #[test]
@@ -31,8 +32,8 @@ fn all_python_customer_vectors_match() {
     assert_eq!(reference.seed.len(), 3);
     for case in reference.seed {
         assert_eq!(
-            make_customers(case.seed, case.count, case.start),
-            case.customers,
+            digest(&json!(make_customers(case.seed, case.count, case.start))),
+            case.customers_digest,
             "seed {}, start {}",
             case.seed,
             case.start,
@@ -44,7 +45,10 @@ fn all_python_customer_vectors_match() {
 fn a_custom_signed_range_restarts_both_seed_streams() {
     let customers = make_customers(-7, 2, -1);
     assert_eq!(customers[0].customer_no, "C-0000001");
-    assert_eq!(customers[0].password, "pw-a6a36513270e");
+    assert_eq!(
+        digest(&json!(customers[0].password)),
+        "sha256:529ec4771946a16c0eb544e79caf4198f649a43e56517f24a6024effb982dea4"
+    );
     assert_eq!(customers[0].atm_pin, "9320");
     assert_eq!(customers[1].customer_no, "C00000000");
     assert_eq!(customers[1].atm_pin, "8916");
@@ -60,8 +64,8 @@ fn party_terminal_and_card_fixture_plans_match() {
     let clients = make_clients(7);
     assert_eq!(clients[0].client_id, "cp-901");
     assert_eq!(
-        clients[0].client_secret,
-        "98b25bad76c27f9ad54d440d5d5caf98963f73f8604f0b694b017be533a942cc"
+        digest(&json!(clients[0].client_secret)),
+        "sha256:6d4f3712cf2feec5e035c27ca062f827245281625fdeb847669292bbcf824575"
     );
     assert_eq!(clients[2].scope, "oob");
     let terminals = make_terminals();
