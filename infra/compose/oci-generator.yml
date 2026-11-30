@@ -1,0 +1,8 @@
+services:
+  generator:
+    build: !reset null
+    image: "${SALTATION_OCI_GENERATOR_IMAGE:-127.0.0.1:38078/saltation/generator@sha256:89df512db19149f9ebf77e6635ae7e7e51271a8801d6450078a0da0793856646}"
+    platform: linux/arm64
+    environment:
+      SALTATION_CODE_REVISION: ${SALTATION_CODE_REVISION:-}
+      SALTATION_MAINTENANCE_MINUTES: ${SALTATION_MAINTENANCE_MINUTES:-30}

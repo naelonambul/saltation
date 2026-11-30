@@ -1,0 +1,13 @@
+services:
+  bank:
+    image: ${SALTATION_IT_BANK_IMAGE:-saltation/bank:local}
+  generator:
+    build: !reset null
+    image: ${SALTATION_IT_GENERATOR_IMAGE:?Set the ARM64 candidate image reference}
+    platform: linux/arm64
+    environment:
+      SALTATION_CODE_REVISION: ${SALTATION_CODE_REVISION:-}
+      SALTATION_MAINTENANCE_MINUTES: ${SALTATION_MAINTENANCE_MINUTES:-30}
+    deploy:
+      resources:
+        limits: !reset null

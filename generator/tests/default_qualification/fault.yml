@@ -1,0 +1,28 @@
+services:
+  bank:
+    environment:
+      MONGO_HOST: relay-mongo:27017
+    depends_on:
+      relay-mongo: {condition: service_healthy}
+  relay-mongo:
+    image: mongo:8.0.38
+    command: ["--auth", "--wiredTigerCacheSizeGB", "0.5"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?}
+      MONGO_BANK_PASSWORD: ${MONGO_BANK_PASSWORD:?}
+      MONGO_GENERATOR_PASSWORD: ${MONGO_GENERATOR_PASSWORD:?}
+    volumes:
+      - qualification_relay_data:/data/db
+      - ../mongo/init:/docker-entrypoint-initdb.d:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "0.4", memory: 1g}
+volumes:
+  qualification_relay_data: {}

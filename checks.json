@@ -333,7 +333,7 @@
     },
     {
       "id": "loadtest-lint",
-      "group": "python",
+      "group": "rust",
       "argv": [
         "scripts/dev/ci-loadtest.sh",
         "lint"
@@ -351,7 +351,7 @@
     },
     {
       "id": "loadtest-test",
-      "group": "python",
+      "group": "rust",
       "argv": [
         "scripts/dev/ci-loadtest.sh",
         "test"
@@ -361,6 +361,44 @@
       "paths": [
         "loadtest/**",
         "scripts/dev/ci-loadtest.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
+      "id": "generator-rust-lint",
+      "group": "rust",
+      "argv": [
+        "scripts/dev/ci-generator.sh",
+        "lint"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "generator/**",
+        "contracts/**",
+        "scripts/dev/ci-generator.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker"
+      ]
+    },
+    {
+      "id": "generator-rust-test",
+      "group": "rust",
+      "argv": [
+        "scripts/dev/ci-generator.sh",
+        "test"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "paths": [
+        "generator/**",
+        "contracts/**",
+        "scripts/dev/ci-generator.sh"
       ],
       "requires": [
         "bash",

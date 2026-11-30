@@ -102,7 +102,7 @@ All performance figures are server-side (request received to response sent) on t
 - N-6. **Security cost settings:** password and PIN hashing uses OWASP-minimum Argon2id (`m=19456 KiB, t=2, p=1` by default) with parameters fixed in configuration and not weakened for backfill (the plan measures and records Argon2 concurrency and ARM64 login cost).
 - N-7. **Resource budget:** On the OCI Ampere A1 ARM64 host (4 vCPU, 24 GB RAM, Docker Compose), size CPU and memory limits before a new or materially changed service enters regular operation. Run representative workloads and measure per-container CPU demand, peak memory use, and host headroom. New Compose CPU and memory ceilings may be omitted for these sizing runs. After the tests, set and apply explicit per-container Compose CPU and memory ceilings for regular operation based on the measurements. For each supported combination of active containers, including drivers, observability, and the edge connector, the combined ceilings must fit within the host's 4 vCPU and 24 GB RAM while leaving headroom for the OS and co-hosted services. Record the resulting limits in Compose and update `check_compose_budget.py` accordingly. Configure YARN scheduler vcore and memory allocations as needed to run Spark workloads during sizing. N-8 applies to sizing runs and regular operation. On-demand batch compute (Spark on YARN ETL and offline ML training) runs during the F-27a maintenance window (`00:00`–`00:30` KST) or while `generator`/`loadtest` is idle so concurrent active CPU stays within 4 vCPU. Oracle redo logs are sized for the backfill write rate (initially three groups of 1 GB); the database runs in NOARCHIVELOG mode (development system; crash recovery only); the undo tablespace has a 4 GB maximum.
   - For the native x86-64 deployment, derive VM CPU and memory allocations from repeated representative workload measurements. For both environments, document the service topology, load-driver placement, offered load, configured limits, ledger correctness, and host health. Keep raw captures in ignored `.evidence/` and follow `REVIEW.md` for Oracle Database performance measurements. OCI acceptance requires OCI measurements under N-1 through N-3, N-5, N-7, and N-8.
-- N-8. **Container stability:** during the backfill, the 24-hour live run and load tests, no Saltation container is OOM-killed or restarted, and all Saltation containers keep their health status.
+- N-8. **Container stability:** during generator acceptance tests, the extended generator milestone and load tests, no Saltation container is OOM-killed or restarted, and all Saltation containers keep their health status.
 - N-9. **Storage and retention:** Saltation uses at most 70 GB of the block volume. Retention: Oracle keeps all data; MongoDB `bank_logs` 18 months (until optionally retired after Iceberg cutover); delivered outbox rows are deleted on delivery (F-36); Apache Kafka retains a bounded rolling window sized for the supported Bronze replay and recovery period; Apache Iceberg (`bronze`, `silver`, `gold_dw`, `ai_ready`) retains curated columnar history within the block volume budget; Loki 14 days; Prometheus 15 days; `app.log` rotated daily, 7 files kept. An alert fires when Saltation's data volumes exceed 80% of the budget. Data beyond Oracle's budget is archived in a later change.
 - N-10. **Portability and environment split:** The Rust applications and Kafka, Hadoop HDFS, Iceberg, and Spark on YARN run on **OCI ARM64** via Docker Compose (`infra/compose/`) and on **local x86-64** via Terraform + Ansible (`infra/lab/`, `win-vmware-lab`, native Linux VMs). Pin OCI images to explicit `linux/arm64` tags. Document the local Oracle image build and any downstream image built from a verified architecture-specific release. Rust applications must build for both `linux/arm64` and `linux/amd64`.
 - N-11. **Operability:** one `docker compose up` starts all server-side services after documented prerequisites (the Oracle image built locally, secrets and the Cloudflare tunnel token in `.env`); every service has a health check, and all report healthy within 10 minutes of start (Oracle first start excluded). The mobile web app needs no installation.
@@ -111,7 +111,7 @@ All performance figures are server-side (request received to response sent) on t
 
 ### Scenario matrix
 
-Counts are scenario instances. "Year" is the 365-day backfill at the default amplification; "live" is the minimum in the 24-hour live run. Counts per year at amplification 1 and the default amplification factor (20) are set in `generator/config` with their sources; the yearly counts below are the configured targets.
+Counts are scenario instances. For the extended generator milestone, "Year" is the 365-day backfill at the default amplification and "Live" is the minimum in the 24-hour live run. Counts per year at amplification 1 and the default amplification factor (20) are set in `generator/config` with their sources. The nine-day acceptance test uses declared quotas sized for its window.
 
 | Scenario | Generator actions | Required records | Year | Live |
 |---|---|---|---|---|
@@ -149,7 +149,15 @@ The code is organised **by feature** (vertical slices): the Rust server follows 
 | Medallion pipelines | `pipelines/` | On-demand Spark on YARN (PySpark / Spark SQL) medallion & Kimball/AI-ready batch jobs (`bronze` → `silver` → `gold_dw` → `ai_ready`, Stage 11+; read-only on operational stores, may read `truth`, runs in its own on-demand container/venv separate from `ml/`) | Python, SQL |
 | Offline ML & MLOps | `ml/` | Offline model training, held-out temporal evaluation, ONNX export for `detect/` (`ort`), and model/snapshot archival (Stage 11+; consumes `ai_ready` Iceberg snapshots in its own on-demand container/venv separate from `pipelines/`) | Python |
 | Infra | `infra/compose`, `infra/oracle`, `infra/nginx`, `infra/cloudflare`, `infra/observability`, `infra/lab` | OCI ARM64 Docker Compose stacks (`compose.yml` core + `platform.yml` downstream), Oracle ARM64 image build steps and init scripts, nginx config, tunnel ingress rules, observability config/dashboards; x86-64 Docker-free Terraform + Ansible VMware lab (`infra/lab/`, `win-vmware-lab`) | YAML, shell, HCL |
-| Load tests | `loadtest/` | N-1 to N-5 tests and reports | Python |
+| Load tests | `loadtest/` | N-1 to N-3 workloads, N-5 ledger and daily-close proof, N-7/N-8 host evidence, and reports | Rust |
+
+**Transfer load test layout**
+
+- `loadtest/` builds and ships a single Rust `saltation-loadtest` executable for native and Compose use. The suite owns synthetic account setup and authentication, scenario selection, pacing and HTTP transfer outcomes, server metrics, Oracle and host evidence, acceptance decisions, and report files. It uses the Bank HTTP contract and read-only Oracle evidence queries as an external test operator. It does not link the Bank crate or reuse its ledger calculations.
+- Keep the current CLI commands, options, environment variables, exit codes, and required JSON and Markdown evidence fields compatible. Additive diagnostics may identify dispatch misses by cause. Existing Compose entry points, bind mounts, private endpoints, and the unprivileged runtime remain supported. The Rust CLI owns the full run and needs no Python runtime.
+- Preserve the fixed N-1 through N-3 workloads, reproducible actor selection, single-receiver contention, window and drain boundaries, bounded concurrency, and per-attempt request and transaction IDs. The sender counts missed and late dispatches explicitly. Missing slots are never silently replaced. The acceptance thresholds and the conditions for `PASS`, `FAIL`, `INCOMPLETE`, and `EXPLORATORY` remain in force.
+- Preserve independent Oracle proof of request outcomes, ledger balances and sequences, duplicate movements, F-21 violations, and completed daily close. Preserve primary-host target binding, cgroup and co-tenant evidence, server-side metric coverage and private handling of Oracle performance captures. Never silently skip a required check or repeat a partially sent workload.
+- Before removing the Python suite from runtime delivery, run both implementations against the same isolated Mac mini Bank and Oracle fixture. Compare the 200 TPS N-3 window in both execution orders, run the other scenario entry points, and cover success, typed business rejection, transport uncertainty, ledger inconsistency, and missing host evidence with regression tests. Qualifying the primary OCI host still requires its own prescribed runs and evidence.
 
 **Bank server layout**
 
@@ -191,6 +199,22 @@ Each feature folder holds its router, handlers, rules, repository and its own `s
 **Web app layout** (both apps): `src/app/` → `src/features/<feature>/` (`api/`, `components/`, `hooks/`, `types.ts`, `index.ts`) → `src/shared/`. Mobile features: auth, accounts, transfers, payees, deposits, loans. Admin features: auth, customer-lookup, account-transactions, transfer-detail, daily-close.
 
 **Generator layout:** `generator/saltation_gen/` with `personas/`, `scenarios/` (one module per scenario and per lookalike), `drivers/` (seed, backfill, live), `client/` (generated from `contracts/`), `truth/`, `config/`.
+
+**Rust generator candidate on Mac mini and OCI**
+
+- Build one Rust `saltation-gen` executable and a non-root ARM64 candidate image for Compose. Develop and run the first verification on Mac mini. The application entry point wires feature modules for seeding, normal activity, scenario and lookalike planning, and Stage 6 execution. Stage 6 owns backfill, cutover, live scheduling and resume decisions. Shared modules own the typed Bank HTTP boundary, MongoDB truth and run journal access, and common persona and configuration types. Features use shared interfaces without importing sibling features. Each module keeps its implementation private. Automated checks cover dependency direction and OpenAPI conformance.
+- Compare the candidate with the pinned Python generator in the same isolated, task-owned Mac mini environment. Use the same Bank, Oracle and MongoDB images, fresh equivalent synthetic state and the same seed, clock and workload inputs. Keep the public CLI commands, arguments, defaults, environment and exit behavior compatible. Compare planned identities, subjects, scenario counts, schedule and checkpoint digests, outbound requests, terminal outcomes and run manifests. Preserve request context, retry identifiers, maintenance-window handling and outbox hysteresis.
+- Preserve the MongoDB truth document and journal contracts, including journaled pre-label writes before HTTP, account and customer subject scope, and records for two-subject operations. Test exclusive ownership, stale-owner fencing, interrupted writes, partial work, and recovery after a lost acknowledgement during backfill-to-live cutover. Use a single implementation per run. A candidate rejects incompatible journals before claiming ownership, changing the fixture clock or sending workload requests. The generator uses the existing Bank HTTP contracts and connects only to MongoDB `truth` for persistence.
+- Exercise the existing B/C, cards, normal behavior, Stage 6 scenario and lifecycle proofs on Mac mini with the real Bank and MongoDB and independent Bank-side verification. Run the Rust candidate through its non-root Compose entry point and capture elapsed time and resource evidence.
+- After the Mac mini proofs pass, verify the same candidate image on OCI ARM64 in a dedicated Compose project with isolated synthetic data and a separate business clock. Confirm that representative backfill and live activity, run manifests, truth reconciliation and restart recovery agree with the Mac mini proof. Record throughput, container CPU, peak memory, health and restarts under the OCI host constraints.
+
+**Default generator for fresh OCI runs**
+
+- Qualify one digest-pinned Rust image on OCI ARM64 before selecting it by default for fresh synthetic runs. Use isolated Oracle and MongoDB volumes, a dedicated Bank clock and loopback-only fixture listeners. Use the regular OCI service topology and effective resource ceilings, including the co-hosted observability and edge services in the N-7 budget.
+- Before selecting the default, cold-provision 20,000 customers and complete nine consecutive simulated business days of backfill with normal activity enabled and representative scenario quotas sized for that window. Use N-6 security settings. Record provisioning time and backfill throughput separately. Verify that all nine dates close, the seven-day normal-operation journal retention boundary is crossed, and the retained checkpoints and truth reconcile with Bank evidence. Apply N-5 and require zero unexpected declines in required scenarios or unresolved operations, all planned scenario credits, and a drained outbox.
+- Keep independent fault-injection evidence for cutover recovery, owner fencing and outbox backpressure.
+- During provisioning and the nine-day backfill, record per-container resource use, host headroom, health, lifecycle events and outbox lag. Fail on an unexpected restart, OOM kill, health loss, missed required work, sustained outbox backlog growth or failure to drain.
+- Keep one implementation per run. Continue existing Python runs with their original implementation and journal. Keep Python available for new runs if the OCI default is rolled back. The native x86-64 lab retains Python delivery.
 
 ### Dependency direction
 
@@ -434,7 +458,7 @@ The stages below describe the target architecture. Existing implementation and v
 | 5 | admin interface (API server) | analyst login and the read-only endpoints behind every F-39 lookup |
 | 6 | generator scenarios | personas, scenarios A to G, lookalikes, truth labels, backfill and live drivers, run manifests |
 | 7 | web UI | the mobile screens of F-38 that stage 1 did not build (password reset, payees, recipient inquiry in the transfer flow, products, term deposits, loans); the admin web app with every F-39 lookup |
-| 8 | operations | Cloudflare tunnel exposure and negative tests, Grafana dashboards, retention, load tests, the 365-day backfill and 24-hour live run |
+| 8 | operations | Cloudflare tunnel exposure and negative tests, Grafana dashboards, retention, load tests and the extended generator milestone |
 | 9 | streaming hub | Apache Kafka deployment and Phase 1 Dual-Sink relay in `bank` (MongoDB + Kafka) |
 | 10 | lakehouse foundation | Hadoop HDFS, Iceberg catalog, and Kafka ingestion into `bronze.raw_bank_events` |
 | 11 | medallion & AI-ready modeling | `pipelines/` on-demand Spark on YARN jobs (`bronze` → `silver` → `gold_dw` Kimball Star Schema → `ai_ready` point-in-time OBT) + `ml/` offline ML training to ONNX + model/snapshot archival (separate on-demand containers/venvs) |
@@ -446,8 +470,8 @@ The stages below describe the target architecture. Existing implementation and v
 The data foundation is accepted when:
 
 1. `docker compose up` on the development host starts every service, and all health checks report healthy within 10 minutes (N-11).
-2. The generator seeds 20,000 customers, backfills 365 business days within 48 hours (N-4), switches to live mode and runs 24 hours with no manual intervention; N-8 holds throughout.
-3. The run manifest shows every persona type active, the scenario matrix's yearly counts met in the backfill, its live minimums met in the live run, and the amplification factor.
+2. The generator seeds 20,000 customers and backfills nine consecutive business days under the fresh OCI run criteria. N-8 holds throughout.
+3. The run manifest shows every persona type active, fulfillment of the declared backfill scenario quotas, and the configured amplification.
 4. For every scenario instance, the scenario matrix's required records exist in Oracle, and the corresponding events exist in `bank_logs`, including rejected attempts; every card payment carries its merchant name, category, country, currency, original amount and, in person, coordinates.
 5. Every generator request ID with a label has, for each labelled subject, exactly one label, and every non-human request in Oracle has labels for all its subjects (with the F-34 `term_open` payer-only pre-label rule); B-to-C transfers carry B for the sender's account and C for the receiver's account; human sessions have no labels.
 6. Daily close reports zero mismatches for every business date of the run, and N-5 holds.
@@ -458,6 +482,10 @@ The data foundation is accepted when:
 11. Grafana shows `app.log` lines from Loki and bank metrics from Prometheus, including N-1 percentiles and outbox lag.
 12. The negative tests in Security pass.
 13. Saltation's disk use stays within N-9; all images build for arm64 and amd64 (Oracle from documented steps).
+
+## Extended generator milestone
+
+On OCI, seed 20,000 customers, backfill 365 business days within 48 hours under N-4, then run live continuously for 24 hours without manual intervention. Use default amplification and verify the scenario matrix's yearly and live counts, N-5 ledger correctness, N-7 resource budget, N-8 container stability and outbox reconciliation across the full run. Track the milestone independently of data-foundation acceptance and default selection for fresh OCI runs.
 
 ## Open questions
 

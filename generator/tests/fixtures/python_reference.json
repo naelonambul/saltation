@@ -1,0 +1,414 @@
+{
+  "baseline_revision": "0a4bdf195e88f00976673856e7c39dc99de701af",
+  "cli": [
+    {
+      "argv": [
+        "seed",
+        "--customers",
+        "3"
+      ],
+      "parsed": {
+        "command": "seed",
+        "customers": 3,
+        "start": 0
+      }
+    },
+    {
+      "argv": [
+        "run-normal",
+        "--minutes",
+        "0.25"
+      ],
+      "parsed": {
+        "command": "run-normal",
+        "minutes": 0.25,
+        "rate": 5.0
+      }
+    },
+    {
+      "argv": [
+        "seed-parties",
+        "--counterparties",
+        "0"
+      ],
+      "parsed": {
+        "command": "seed-parties",
+        "counterparties": 0
+      }
+    },
+    {
+      "argv": [
+        "seed-terminals"
+      ],
+      "parsed": {
+        "command": "seed-terminals"
+      }
+    },
+    {
+      "argv": [
+        "atm-smoke"
+      ],
+      "parsed": {
+        "command": "atm-smoke"
+      }
+    },
+    {
+      "argv": [
+        "generator-bc",
+        "--run-id",
+        "bc",
+        "--sender-account",
+        "1",
+        "--receiver-account",
+        "2",
+        "--transfer-amount",
+        "1000",
+        "--withdraw-amount",
+        "900"
+      ],
+      "parsed": {
+        "command": "generator-bc",
+        "run_id": "bc",
+        "sender_account": "1",
+        "receiver_account": "2",
+        "transfer_amount": 1000,
+        "withdraw_amount": 900,
+        "recover_exited_owner": null
+      }
+    },
+    {
+      "argv": [
+        "generator-cards",
+        "--run-id",
+        "cards",
+        "--date",
+        "2024-01-01"
+      ],
+      "parsed": {
+        "command": "generator-cards",
+        "run_id": "cards",
+        "date": "2024-01-01",
+        "recover_exited_owner": null
+      }
+    },
+    {
+      "argv": [
+        "generator-behavior",
+        "--run-id",
+        "behavior",
+        "--date",
+        "2024-01-01"
+      ],
+      "parsed": {
+        "command": "generator-behavior",
+        "run_id": "behavior",
+        "date": "2024-01-01",
+        "recover_exited_owner": null
+      }
+    },
+    {
+      "argv": [
+        "run-backfill",
+        "--run-id",
+        "stage6",
+        "--first",
+        "2024-01-01"
+      ],
+      "parsed": {
+        "command": "run-backfill",
+        "run_id": "stage6",
+        "first": "2024-01-01",
+        "days": 365,
+        "live_at": null,
+        "live_seconds": 86400,
+        "customers": 20000,
+        "start": 0,
+        "amplification": 20,
+        "annual_quotas": null,
+        "live_quotas": null,
+        "normal": true,
+        "workers": 8,
+        "bucket_seconds": 60,
+        "resume": false,
+        "recover_exited_owner": null
+      }
+    },
+    {
+      "argv": [
+        "run-live",
+        "--run-id",
+        "stage6",
+        "--first",
+        "20240101",
+        "--resume"
+      ],
+      "parsed": {
+        "command": "run-live",
+        "run_id": "stage6",
+        "first": "2024-01-01",
+        "days": 365,
+        "live_at": null,
+        "live_seconds": 86400,
+        "customers": 20000,
+        "start": 0,
+        "amplification": 20,
+        "annual_quotas": null,
+        "live_quotas": null,
+        "normal": true,
+        "workers": 8,
+        "bucket_seconds": 60,
+        "resume": true,
+        "recover_exited_owner": null
+      }
+    },
+    {
+      "argv": [
+        "run-backfill-live",
+        "--run-id",
+        "stage6",
+        "--first",
+        "2024-01-01",
+        "--live-at",
+        "2025-01-01T00:30:00+09:00",
+        "--annual-quotas",
+        "{\"B\":2,\"C\":1}",
+        "--live-quotas",
+        "{}",
+        "--no-normal",
+        "--workers",
+        "2",
+        "--bucket-seconds",
+        "17",
+        "--recover-exited-owner",
+        "old"
+      ],
+      "parsed": {
+        "command": "run-backfill-live",
+        "run_id": "stage6",
+        "first": "2024-01-01",
+        "days": 365,
+        "live_at": "2025-01-01T00:30:00+09:00",
+        "live_seconds": 86400,
+        "customers": 20000,
+        "start": 0,
+        "amplification": 20,
+        "annual_quotas": {
+          "B": 2,
+          "C": 1
+        },
+        "live_quotas": {},
+        "normal": false,
+        "workers": 2,
+        "bucket_seconds": 17,
+        "resume": false,
+        "recover_exited_owner": "old"
+      }
+    },
+    {
+      "argv": [
+        "clock",
+        "show"
+      ],
+      "parsed": {
+        "command": "clock",
+        "clock_command": "show"
+      }
+    },
+    {
+      "argv": [
+        "clock",
+        "set",
+        "2024-01-01T00:30:00+09:00"
+      ],
+      "parsed": {
+        "command": "clock",
+        "clock_command": "set",
+        "business_time": "2024-01-01T00:30:00+09:00"
+      }
+    },
+    {
+      "argv": [
+        "clock",
+        "advance",
+        "--",
+        "-5"
+      ],
+      "parsed": {
+        "command": "clock",
+        "clock_command": "advance",
+        "seconds": -5
+      }
+    },
+    {
+      "argv": [
+        "clock",
+        "live"
+      ],
+      "parsed": {
+        "command": "clock",
+        "clock_command": "live"
+      }
+    }
+  ],
+  "seed": [
+    {
+      "seed": 7,
+      "count": 4,
+      "start": 0,
+      "customers_digest": "sha256:55253074c1781cf16de1ee50683ffe9176a9f2d49da200162f31d126eca4404f"
+    },
+    {
+      "seed": 62,
+      "count": 4,
+      "start": 303,
+      "customers_digest": "sha256:4e067fc0908ff44e3b2bf739ce56c7a44065406af74bec99679ecf0873603de3"
+    },
+    {
+      "seed": 20261112,
+      "count": 3,
+      "start": 19997,
+      "customers_digest": "sha256:21398e9bf246c8e5424b306e7d2c3241cea014d933c180171eb78ff04f0989af"
+    }
+  ],
+  "schedule": [
+    {
+      "seed": 62,
+      "days": 365,
+      "first": "2024-01-01",
+      "cutover": "2024-12-31T00:00:00+09:00",
+      "config": {
+        "population": 20000,
+        "amplification": 20,
+        "annual": null,
+        "live": null,
+        "normal": true
+      },
+      "episodes_digest": "sha256:eb47399e96bb4cb033c62dc2c7cb50cc73f81ab1c60ae472386f4f36601c66f8",
+      "count": 3219,
+      "first_episodes": [
+        {
+          "id": "annual-G-1064",
+          "kind": "G",
+          "start": "2024-01-01T10:00:00+09:00",
+          "roles": {
+            "actor": "customer-7333"
+          },
+          "window": "annual",
+          "carry_in": false
+        },
+        {
+          "id": "annual-G-1137",
+          "kind": "G",
+          "start": "2024-01-01T10:00:00+09:00",
+          "roles": {
+            "actor": "customer-1159"
+          },
+          "window": "annual",
+          "carry_in": false
+        },
+        {
+          "id": "annual-household-2333",
+          "kind": "household",
+          "start": "2024-01-01T10:00:00+09:00",
+          "roles": {
+            "actor": "customer-16096",
+            "second": "customer-16193"
+          },
+          "window": "annual",
+          "carry_in": false
+        }
+      ]
+    },
+    {
+      "seed": 7,
+      "days": 3,
+      "first": "2024-01-01",
+      "cutover": "2024-01-04T00:00:00+09:00",
+      "config": {
+        "population": 32,
+        "amplification": 20,
+        "annual": {
+          "A": 1,
+          "B": 2,
+          "C": 1,
+          "D": 1,
+          "G": 1,
+          "lookalike": 3
+        },
+        "live": {
+          "E": 1,
+          "F": 1,
+          "lookalike": 1
+        },
+        "normal": true
+      },
+      "episodes_digest": "sha256:e4f1e8bbf2f08759cbb8d52b425722746b658e7ce3bc7e9b33e81971a84f39f4",
+      "count": 10,
+      "first_episodes": [
+        {
+          "id": "annual-BC-0",
+          "kind": "BC",
+          "start": "2024-01-01T10:00:00+09:00",
+          "roles": {
+            "victim_1": "customer-18",
+            "mule": "customer-6",
+            "victim_2": "customer-29"
+          },
+          "window": "annual",
+          "carry_in": false
+        },
+        {
+          "id": "annual-D-2",
+          "kind": "D",
+          "start": "2024-01-01T10:00:00+09:00",
+          "roles": {
+            "actor": "customer-7",
+            "second": "customer-13"
+          },
+          "window": "annual",
+          "carry_in": false
+        },
+        {
+          "id": "annual-A-1",
+          "kind": "A",
+          "start": "2024-01-02T10:00:00+09:00",
+          "roles": {
+            "actor": "customer-17",
+            "receiver": "customer-26"
+          },
+          "window": "annual",
+          "carry_in": false
+        }
+      ]
+    }
+  ],
+  "label": [
+    {
+      "request_id": "01J00000000000000000000000",
+      "subject_type": "account",
+      "subject_id": "99800000001",
+      "label": "B",
+      "run_id": "test",
+      "scenario": null,
+      "scenario_instance_id": null
+    },
+    {
+      "request_id": "01J00000000000000000000000",
+      "subject_type": "account",
+      "subject_id": "99800000002",
+      "label": "C",
+      "run_id": "test",
+      "scenario": null,
+      "scenario_instance_id": null
+    },
+    {
+      "request_id": "01J00000000000000000000000",
+      "subject_type": "customer",
+      "subject_id": "C00000000",
+      "label": "normal",
+      "run_id": "test",
+      "scenario": null,
+      "scenario_instance_id": null
+    }
+  ]
+}
