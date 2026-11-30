@@ -5,11 +5,11 @@
   "title": "Validate and deploy the classic downstream stack on OCI ARM64",
   "base": {
     "ref": "main",
-    "commit": "dac67a0f1e3123004b699cd08f29042fb5a1a5a0"
+    "commit": "e45e7cb9dbe66563e0320d31a8f6734a5e59c5bd"
   },
   "baseline": {
     "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
-    "spec.md": "sha256:35edd438aa12c5c8eb3f3c495d3f94279e55fcf3a6db2b537b714134cad8d78c"
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
   },
   "write_scope": [
     "infra/compose/**",
@@ -25,15 +25,17 @@
     "docs/oci-classic-rollout.md",
     "checks.json",
     "scripts/ops/test_compose_budget.py",
-    "bank/Dockerfile"
+    "bank/Dockerfile",
+    "generator/tests/oci-default-qualification.sh",
+    "generator/tests/default_qualification/evidence.py"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:85a746f9f00fe9c94b31152336e9b3ab6d4c0de0ddc861bb3de55e3b07a3ba47",
-      "by": "naelonambul",
-      "at": "2026-11-29T12:22:00Z",
-      "write_scope_sha256": "sha256:c4b0288bc0a756c6323fd8ff6411169b6d48027e8766508b1208cb390dd3e4d6",
+      "sha256": "sha256:67c1cfb70f894d901761f3056dc9729058481c5b5f3a55e2ea720480a4686fc8",
+      "by": "ckh",
+      "at": "2026-11-30T22:09:42Z",
+      "write_scope_sha256": "sha256:d6738ce3a899214620ad71434e0d442c4b62c5fe48f6fd04b2966b1e9fe7e136",
       "note": "\uc2b9\uc778"
     }
   ]

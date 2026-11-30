@@ -4,12 +4,15 @@
 
 Deploy the approved downstream stack on OCI ARM64 through Docker Compose. Keep MongoDB operational log delivery active while the Rust relay also publishes the same event envelope to Kafka. Prove Kafka-to-Bronze recovery and Iceberg snapshot readback with Spark on YARN. Apply CPU and memory ceilings after representative OCI measurements. The x86 rollout and retirement of MongoDB log delivery each require a later change.
 
+Use the merged Rust transfer driver for OCI load qualification and the approved Rust generator image for fresh OCI generator runs. The generator acceptance workload is 20,000 customers over nine consecutive business days with declared scenario quotas. The 365-day backfill and 24-hour live run remain the extended generator milestone.
+
 ## Files and components that change
 
 - `infra/compose/`, `infra/hadoop/` and `infra/kafka/` define pinned ARM64 artifacts, service topology, isolated test profiles, data paths, health checks, and YARN scheduler allocations.
 - `bank/src/`, `bank/tests/` implement and verify phase 1 dual-sink delivery. `bank/Cargo.toml` and `bank/Cargo.lock` declare and pin the Kafka client. `bank/Dockerfile` provides its build dependencies for the OCI image.
 - `pipelines/` implements Spark on YARN ingestion, durable HDFS checkpointing, Bronze replay deduplication, and published snapshot readback.
 - `scripts/dev/`, `scripts/ops/check_compose_budget.py`, its tests, `checks.json` and `docs/oci-classic-rollout.md` provide acceptance commands, budget enforcement, and rollout instructions.
+- `generator/tests/oci-default-qualification.sh` and its evidence helper add an explicit Classic target to the existing OCI generator qualification harness.
 
 ## Order of work
 
@@ -17,7 +20,7 @@ Deploy the approved downstream stack on OCI ARM64 through Docker Compose. Keep M
 2. Add the Kafka publishing leg to the relay under `bank/src/` and register failure coverage in `bank/tests/`. Run `cargo test --manifest-path bank/Cargo.toml --locked --lib`, build the bank runtime image on ARM64, and run the repository Oracle integration check for delivery acknowledgement, one-sink failure, retry, and Oracle row deletion only after both sinks acknowledge.
 3. Implement Bronze ingestion and snapshot readback under `pipelines/`. Run Spark on YARN in cluster mode from the OCI test stack. Accept only completed YARN applications with driver and executor evidence. Prove HDFS checkpoint resume, duplicate input and replay idempotence, and raw event content through exact Iceberg snapshot readback.
 4. Add an OCI acceptance entry point under `scripts/dev/` and route it through `checks.json` where environments permit. Drive the bank from a known synthetic fixture, fail and restart one sink, then reconcile every canonical event ID and payload across MongoDB, Kafka and Bronze. Include the existing ledger correctness checks.
-5. Measure representative OCI load and batch combinations, with observability and the edge running. Set Compose CPU and memory ceilings in `infra/compose/` only after the measurements. Run `python3 scripts/ops/check_compose_budget.py static` and its `runtime` subcommand for supported profiles and rerun the OCI workload under the derived settings. Document results, placement and acceptance in `docs/oci-classic-rollout.md`. Record raw OCI measurements in ignored evidence and follow `REVIEW.md` for Oracle results.
+5. Measure representative OCI load and batch combinations, with observability and the edge running. Set Compose CPU and memory ceilings in `infra/compose/` only after the measurements. Run `python3 scripts/ops/check_compose_budget.py static` and its `runtime` subcommand for supported profiles. Rerun the OCI workload under the derived settings with the merged `loadtest/` Rust driver and capture dispatch, N-5 ledger reconciliation and N-8 stability. Add a Classic option to the existing Rust generator qualification harness so it starts a dedicated Kafka broker, checks the resolved topic and effective Classic budget, and verifies the nine-day workload with the same acceptance checks as the base path. Exercise both resolved Compose paths in preflight before launching the Classic qualification. Run the transfer driver, generator and Spark batch at separate times. Document results, placement and acceptance in `docs/oci-classic-rollout.md`. Record raw OCI measurements in ignored evidence and follow `REVIEW.md` for Oracle results.
 6. Run `python3 scripts/repo.py verify --change oci-classic-rollout --full` and review the candidate against `REVIEW.md` before the PR.
 
 ## Expected byproducts and cleanup
