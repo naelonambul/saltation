@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "rust-generator",
+  "kind": "architecture",
+  "title": "Validate the Rust synthetic generator on Mac mini and OCI",
+  "base": {
+    "ref": "main",
+    "commit": "0a4bdf195e88f00976673856e7c39dc99de701af"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:74ece5fc6b9e4bda11d4586b0473da9a38b3f601fd8688c22111d045aa1d85b7"
+  },
+  "write_scope": [
+    "generator/**",
+    "checks.json",
+    "scripts/dev/ci-generator.sh",
+    "scripts/dev/it-oracle.sh",
+    "spec.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:5a4d2d440b22efd6be009ee5b3205df5480b7bae492d2c9dff323ae1fb2c268f",
+      "by": "naelonambul",
+      "at": "2026-11-29T23:41:31Z",
+      "note": "\uc2b9\uc778"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:eb6c21f469fdc4c45b58ad6b416805a4986c4b2c22f12ab22f1fa3e669f9c9e4",
+      "by": "naelonambul",
+      "at": "2026-11-29T23:42:22Z",
+      "write_scope_sha256": "sha256:9d7ded266be77a48c01087911358e9f1f6d4456d026d7489d00de76fe59d38e6",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

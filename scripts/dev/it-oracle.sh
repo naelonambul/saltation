@@ -15,6 +15,29 @@ case "$project" in
 esac
 cargo_name="${project}-cargo"
 target="${1:-all}"
+candidate_image="${SALTATION_IT_GENERATOR_IMAGE:-}"
+candidate_bank_image="${SALTATION_IT_BANK_IMAGE:-}"
+maintenance_minutes="${SALTATION_MAINTENANCE_MINUTES:-0}"
+if [[ -n "$candidate_image" ]]; then
+  case "$target" in
+    generator-bc|generator-cards|generator-behavior|generator-scenarios|generator-lifecycle) ;;
+    *) echo "generator candidate mode requires an explicit generator proof target" >&2; exit 2 ;;
+  esac
+  if [[ "$project" == saltation-it ]]; then
+    echo "generator candidate mode requires a dedicated SALTATION_IT_PROJECT" >&2
+    exit 2
+  fi
+  if [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$candidate_image")" != "linux/arm64 10001:10001" ]]; then
+    echo "generator candidate image must be available locally for Linux ARM64 and run as 10001:10001" >&2
+    exit 2
+  fi
+  if [[ -n "$candidate_bank_image" ]] &&
+    [[ ! "$candidate_bank_image" =~ ^[^@[:space:]]+@sha256:[a-f0-9]{64}$ ||
+      "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$candidate_bank_image")" != "linux/arm64" ]]; then
+    echo "the candidate Bank image must be digest-pinned and available locally for Linux ARM64" >&2
+    exit 2
+  fi
+fi
 restored_outbox_mode="${TUNE_RESTORED_OUTBOX_STATS-0}"
 case "$restored_outbox_mode" in
   0) ;;
@@ -40,6 +63,9 @@ state_dir="${SALTATION_IT_DIR:-$project_state}"
 mkdir -p "$project_state" "$state_dir" && chmod 700 "$project_state" "$state_dir"
 env_file="$state_dir/env"
 compose=(docker compose -p "$project" -f "$root/infra/compose/compose.yml" --env-file "$env_file" --profile ci)
+if [[ -n "$candidate_image" ]]; then
+  compose+=(-f "$root/generator/compose.rust.yml")
+fi
 
 # The parent keeps fd 9 open for the entire run. The kernel releases its lock on exit.
 exec 9>"$project_state/lock"
@@ -106,7 +132,8 @@ PY
 
 # Keep clock-independent wall-clock CI suites immune to 00:00-00:30 KST; F-27a is proven
 # explicitly with maintenance_minutes=30 in bank/tests/backfill.rs.
-set_env SALTATION_MAINTENANCE_MINUTES "${SALTATION_MAINTENANCE_MINUTES:-0}"
+export SALTATION_MAINTENANCE_MINUTES="$maintenance_minutes"
+set_env SALTATION_MAINTENANCE_MINUTES "$SALTATION_MAINTENANCE_MINUTES"
 set_env BANK_GENERATOR_PUBLISH "127.0.0.1:"
 set_env BANK_METRICS_PUBLISH "127.0.0.1:"
 
@@ -183,8 +210,10 @@ cleanup_it() {
     docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.oneoff=True" \
       | xargs -r docker rm -f >/dev/null 2>&1 || true
     "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null 2>&1 || true
-    "${compose[@]}" start oracle mongo >/dev/null 2>&1 || true
-    reset_schema >/dev/null 2>&1 || true
+    if [[ -z "$candidate_image" ]]; then
+      "${compose[@]}" start oracle mongo >/dev/null 2>&1 || true
+      reset_schema >/dev/null 2>&1 || true
+    fi
     # Stop oracle and mongo on exit (keeping warm volumes intact) so idle CI
     # databases do not consume ~6-8 GB RAM or block check_compose_budget runtime.
     "${compose[@]}" stop oracle mongo >/dev/null 2>&1 || true
@@ -194,6 +223,9 @@ cleanup_it() {
 trap cleanup_it EXIT INT TERM HUP
 
 ensure_bank_image() {
+  if [[ -n "$candidate_image" && -n "$candidate_bank_image" ]]; then
+    return
+  fi
   if [ ! -f "$build_stamps/bank" ]; then
     "${compose[@]}" build bank >/dev/null
     : > "$build_stamps/bank"
@@ -208,6 +240,9 @@ ensure_web_image() {
 }
 
 ensure_generator_image() {
+  if [[ -n "$candidate_image" ]]; then
+    return
+  fi
   if [ ! -f "$build_stamps/generator" ]; then
     "${compose[@]}" --profile tools build generator >/dev/null
     : > "$build_stamps/generator"
@@ -481,6 +516,11 @@ observability() {
   echo "observability: Grafana serves the Saltation bank dashboard"
 }
 
+candidate_fixture() {
+  local proof="$1"
+  "$root/generator/tests/candidate-$proof.sh" "$project" -- "${compose[@]:4}"
+}
+
 generator_bc() (
   local_dir=$(mktemp -d)
   trap 'rm -f "$local_dir/fault.jsonl" "$local_dir/resume.jsonl" "$local_dir/verifier.log"; rmdir "$local_dir"' EXIT
@@ -489,21 +529,26 @@ generator_bc() (
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   ensure_generator_image
-  harness="$root/generator/tests/bc_harness.py"
-  gen=("${compose[@]}" --profile tools run --rm -T -v "$harness:/proof.py:ro" --entrypoint python generator /proof.py)
-  run_id=$("${compose[@]}" --profile tools run --rm -T --entrypoint python generator -c \
-    'from saltation_gen.client.bank import new_ulid; print(new_ulid())')
-  owner="$run_id-fault"
-  status=0
-  "${gen[@]}" fault "$run_id" "$owner" >"$local_dir/fault.jsonl" || status=$?
-  cat "$local_dir/fault.jsonl"
-  [ "$status" -eq 75 ] || { echo "generator-bc: expected fault exit 75, got $status" >&2; exit 1; }
-  grep -Fq '"fault": "discarded_committed_transfer_response"' "$local_dir/fault.jsonl"
-  status=0
-  "${gen[@]}" resume "$run_id" "$owner" >"$local_dir/resume.jsonl" || status=$?
-  cat "$local_dir/resume.jsonl"
-  [ "$status" -eq 0 ] || exit "$status"
-  fixture=$(python3 "$harness" combine "$local_dir/fault.jsonl" "$local_dir/resume.jsonl" "$owner")
+  if [[ -n "$candidate_image" ]]; then
+    fixture=$(candidate_fixture bc)
+    printf '%s\n' "$fixture"
+  else
+    harness="$root/generator/tests/bc_harness.py"
+    gen=("${compose[@]}" --profile tools run --rm -T -v "$harness:/proof.py:ro" --entrypoint python generator /proof.py)
+    run_id=$("${compose[@]}" --profile tools run --rm -T --entrypoint python generator -c \
+      'from saltation_gen.client.bank import new_ulid; print(new_ulid())')
+    owner="$run_id-fault"
+    status=0
+    "${gen[@]}" fault "$run_id" "$owner" >"$local_dir/fault.jsonl" || status=$?
+    cat "$local_dir/fault.jsonl"
+    [ "$status" -eq 75 ] || { echo "generator-bc: expected fault exit 75, got $status" >&2; exit 1; }
+    grep -Fq '"fault": "discarded_committed_transfer_response"' "$local_dir/fault.jsonl"
+    status=0
+    "${gen[@]}" resume "$run_id" "$owner" >"$local_dir/resume.jsonl" || status=$?
+    cat "$local_dir/resume.jsonl"
+    [ "$status" -eq 0 ] || exit "$status"
+    fixture=$(python3 "$harness" combine "$local_dir/fault.jsonl" "$local_dir/resume.jsonl" "$owner")
+  fi
   GENERATOR_BC_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
     cargo_test generator_bc -- --ignored --exact generator_bc_recovery_proof 2>&1 | tee "$local_dir/verifier.log"
   grep -Fxq 'test generator_bc_recovery_proof ... ok' "$local_dir/verifier.log"
@@ -517,8 +562,12 @@ generator_cards() (
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   ensure_generator_image
-  fixture=$("${compose[@]}" --profile tools run --rm -T \
-    -v "$root/generator/tests/cards_harness.py:/proof.py:ro" --entrypoint python generator /proof.py)
+  if [[ -n "$candidate_image" ]]; then
+    fixture=$(candidate_fixture cards)
+  else
+    fixture=$("${compose[@]}" --profile tools run --rm -T \
+      -v "$root/generator/tests/cards_harness.py:/proof.py:ro" --entrypoint python generator /proof.py)
+  fi
   printf '%s\n' "$fixture"
   GENERATOR_CARDS_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
     cargo_test generator_cards -- --ignored --exact generator_cards_proof 2>&1 | tee "$verifier"
@@ -533,8 +582,12 @@ generator_behavior() (
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   ensure_generator_image
-  fixture=$("${compose[@]}" --profile tools run --rm -T \
-    -v "$root/generator/tests/behavior_harness.py:/proof.py:ro" --entrypoint python generator /proof.py)
+  if [[ -n "$candidate_image" ]]; then
+    fixture=$(candidate_fixture behavior)
+  else
+    fixture=$("${compose[@]}" --profile tools run --rm -T \
+      -v "$root/generator/tests/behavior_harness.py:/proof.py:ro" --entrypoint python generator /proof.py)
+  fi
   printf '%s\n' "$fixture"
   GENERATOR_BEHAVIOR_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
     cargo_test generator_behavior -- --ignored --exact generator_behavior_proof 2>&1 | tee "$verifier"
@@ -596,8 +649,13 @@ generator_stage6() (
   ensure_bank_image
   time_oracle_phase "generator-$target bank startup" "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   time_oracle_phase "generator-$target build generator" ensure_generator_image
-  run_id="stage6-ci-$("${compose[@]}" --profile tools run --rm -T --entrypoint python generator -c \
-    'from saltation_gen.client.bank import new_ulid; print(new_ulid())')"
+  if [[ -n "$candidate_image" ]]; then
+    run_id="stage6-ci-$(python3 -c 'import secrets; print(secrets.token_hex(13).upper())')"
+    export SALTATION_CANDIDATE_RUN_ID="$run_id"
+  else
+    run_id="stage6-ci-$("${compose[@]}" --profile tools run --rm -T --entrypoint python generator -c \
+      'from saltation_gen.client.bank import new_ulid; print(new_ulid())')"
+  fi
   verify_user="stage6_verifier_${run_id#stage6-ci-}"
   verify_password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
   "${compose[@]}" exec -T -e STAGE6_VERIFY_USER="$verify_user" -e STAGE6_VERIFY_PASSWORD="$verify_password" \
@@ -609,18 +667,26 @@ for (const name of ["truth","bank_logs"]) {
   export MONGO_TRUTH_URI="mongodb://$verify_user:$verify_password@mongo:27017/truth"
   export IT_MONGO_URI="mongodb://$verify_user:$verify_password@mongo:27017/bank_logs"
   if [ "$target" = scenarios ]; then
-    fixture=$(time_oracle_phase "generator-scenarios fixture" "${compose[@]}" --profile tools run --rm -T \
-      generator run-backfill --run-id "$run_id" \
-      --first 2025-10-18 --days 4 --customers 16 --start 71000000 --no-normal --workers 4 \
-      --annual-quotas '{"A":1,"B":2,"C":2,"D":1}')
+    if [[ -n "$candidate_image" ]]; then
+      fixture=$(time_oracle_phase "generator-scenarios fixture" candidate_fixture scenarios)
+    else
+      fixture=$(time_oracle_phase "generator-scenarios fixture" "${compose[@]}" --profile tools run --rm -T \
+        generator run-backfill --run-id "$run_id" \
+        --first 2025-10-18 --days 4 --customers 16 --start 71000000 --no-normal --workers 4 \
+        --annual-quotas '{"A":1,"B":2,"C":2,"D":1}')
+    fi
     printf '%s\n' "$fixture"
     GENERATOR_SCENARIOS_FIXTURE="$fixture" \
       time_oracle_phase "generator-scenarios verifier" cargo_test generator_scenarios -- --ignored \
         --exact generator_scenarios_proof 2>&1 | tee "$verifier"
   else
-    fixture=$(time_oracle_phase "generator-lifecycle fixture" "${compose[@]}" --profile tools run --rm -T \
-      -v "$root/generator/tests/stage6_lifecycle_harness.py:/proof.py:ro" \
-      --entrypoint python generator /proof.py "$run_id")
+    if [[ -n "$candidate_image" ]]; then
+      fixture=$(time_oracle_phase "generator-lifecycle fixture" candidate_fixture lifecycle)
+    else
+      fixture=$(time_oracle_phase "generator-lifecycle fixture" "${compose[@]}" --profile tools run --rm -T \
+        -v "$root/generator/tests/stage6_lifecycle_harness.py:/proof.py:ro" \
+        --entrypoint python generator /proof.py "$run_id")
+    fi
     printf '%s\n' "$fixture"
     GENERATOR_LIFECYCLE_FIXTURE="$fixture" \
       time_oracle_phase "generator-lifecycle verifier" cargo_test generator_lifecycle -- --include-ignored \
@@ -631,7 +697,13 @@ for (const name of ["truth","bank_logs"]) {
     done
   fi
   grep -Fxq "test generator_${target}_proof ... ok" "$verifier"
-  cleanup_stage6_proof "$run_id"
+  if [[ -n "$candidate_image" ]]; then
+    if [[ -n "${SALTATION_CANDIDATE_EVIDENCE_DIR:-}" ]]; then
+      cp "$verifier" "$SALTATION_CANDIDATE_EVIDENCE_DIR/bank-verifier.log"
+    fi
+  else
+    cleanup_stage6_proof "$run_id"
+  fi
 )
 
 # Plan step 10: the whole stack, 1,000 seeded customers, 10 minutes of normal
