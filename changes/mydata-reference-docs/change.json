@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "mydata-reference-docs",
+  "kind": "implementation",
+  "title": "Add MyData and Open Banking reference CSVs",
+  "base": {
+    "ref": "main",
+    "commit": "7794b06abba76fa957e3e188b5582e4032101282"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "docs/mydata-dictionary-untyped.csv",
+    "docs/mydata-dictionary-typed.csv",
+    "docs/open-banking-api-v1-and-v3.3.6.csv"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:29941db30d091024815ce6b82ac92c0da6cca6eb303f5fdc742e3ff9f9271e0c",
+      "by": "ckh",
+      "at": "2026-12-01T02:58:09Z",
+      "write_scope_sha256": "sha256:5381e2582b4a22db68bd87eae64aaa8a5103fda0da96235176ee8be1d0329904",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
