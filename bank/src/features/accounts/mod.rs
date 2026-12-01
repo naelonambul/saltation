@@ -1,6 +1,8 @@
 //! Open Banking inquiries (spec: Public interface): user info, account list,
 //! balance and transaction history. Numbers are JSON strings, as in KFTC v3.3.6.
 
+mod core;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -22,7 +24,6 @@ use crate::sql_stmt;
 
 const SELECT_USER: SqlStmt = sql_stmt!("accounts.select_user", "sql/select_user.sql");
 const SELECT_ACCOUNTS: SqlStmt = sql_stmt!("accounts.select_accounts", "sql/select_accounts.sql");
-const SELECT_BALANCE: SqlStmt = sql_stmt!("accounts.select_balance", "sql/select_balance.sql");
 const SELECT_HISTORY_ACCOUNT: SqlStmt = sql_stmt!(
     "accounts.select_history_account",
     "sql/select_history_account.sql"
@@ -163,17 +164,6 @@ struct BalanceQuery {
     tran_dtime: String,
 }
 
-type BalanceRow = (
-    i64,
-    String,
-    i64,
-    String,
-    String,
-    DateTime<FixedOffset>,
-    Option<String>,
-    Option<String>,
-);
-
 fn not_found(ctx: &RequestContext) -> ApiError {
     ApiError::new(
         ctx,
@@ -217,34 +207,27 @@ async fn balance(
         ));
     }
 
-    let fin = q.fintech_use_num.clone();
-    let customer_id = who.customer_id;
-    let row: Option<BalanceRow> = state
-        .db
-        .run_in(&stats, move |s| {
-            s.query_opt(&SELECT_BALANCE, &[&fin, &customer_id])
-        })
+    let balance = core::read_balance(&state.db, &stats, who.customer_id, &q.fintech_use_num)
         .await
-        .map_err(|e| db_error(&ctx, &e))?;
-    let (_, account_no, balance, subtype, product, opened, last, maturity) =
-        row.ok_or_else(|| not_found(&ctx))?;
+        .map_err(|e| db_error(&ctx, &e))?
+        .ok_or_else(|| not_found(&ctx))?;
     let mut response = api::ok(
         &ctx,
         merge(
             bank_part(&q.bank_tran_id, now),
             json!({
                 "fintech_use_num": q.fintech_use_num,
-                "balance_amt": balance.to_string(),
-                "available_amt": if subtype == "DEMAND" { balance.to_string() } else { "0".to_owned() },
-                "account_type": fields::account_type(&subtype),
-                "product_name": product,
-                "account_issue_date": fields::date(opened),
-                "maturity_date": maturity.unwrap_or_default(),
-                "last_tran_date": last.unwrap_or_default(),
+                "balance_amt": balance.amount.to_string(),
+                "available_amt": balance.available_amount.to_string(),
+                "account_type": fields::account_type(&balance.subtype),
+                "product_name": balance.product_name,
+                "account_issue_date": fields::date(balance.opened_at),
+                "maturity_date": balance.maturity_date.unwrap_or_default(),
+                "last_tran_date": balance.last_transaction_date.unwrap_or_default(),
             }),
         ),
     );
-    crate::shared::outcome::annotate(&mut response, Some(account_no), None, None);
+    crate::shared::outcome::annotate(&mut response, Some(balance.account_no), None, None);
     Ok(response)
 }
 

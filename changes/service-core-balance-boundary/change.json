@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "service-core-balance-boundary",
+  "kind": "architecture",
+  "title": "Separate the service and financial core for bank balance inquiries",
+  "base": {
+    "ref": "main",
+    "commit": "d3116b4bd96d1a1f6a8037e27ecd5ae1fb6f8f22"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "bank/src/features/accounts/mod.rs",
+    "bank/src/features/accounts/core.rs"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:83b19c3f71f626707f23ac20fe07f306b892ddd017ad237f7ef2b7073a378e84",
+      "by": "naelonambul",
+      "at": "2026-12-01T07:43:22Z",
+      "write_scope_sha256": "sha256:609422cf84fe1ca3d0dd7c6557f4106e4adac5328cff2e53023b9472428f836a",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
