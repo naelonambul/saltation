@@ -434,10 +434,17 @@ async fn core_and_service_processes_run_end_to_end() {
             Some(before + 1)
         );
         let updated_dt = updated.format("%Y%m%d%H%M%S").to_string();
+        let relogin = success(
+            client
+                .post(format!("{public}/v2.0/ext/auth/login"))
+                .json(&json!({"phone":phone,"password":"pw-payees","device_id":"process-test"})),
+        )
+        .await;
+        let fresh_token = relogin["access_token"].as_str().unwrap();
         let after_bal: i64 = success(
             client
                 .get(format!("{public}/v2.0/account/balance/fin_num"))
-                .bearer_auth(token)
+                .bearer_auth(fresh_token)
                 .query(&[
                     ("bank_tran_id", common::bank_tran_id().as_str()),
                     ("fintech_use_num", fin.as_str()),
