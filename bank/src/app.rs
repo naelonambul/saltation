@@ -37,17 +37,20 @@ pub struct AppState {
 
 async fn readyz(State(state): State<AppState>) -> (StatusCode, axum::Json<serde_json::Value>) {
     match state.db.run(|s| s.query_row::<i64>(&READY_PING, &[])).await {
-        Ok(1)
-            if match &state.core_client {
-                Some(client) => client.healthz().await.is_ok(),
-                None => true,
-            } =>
-        {
-            (
+        Ok(1) => match &state.core_client {
+            Some(client) if client.healthz().await.is_err() => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(json!({"status":"not_ready","oracle":"ok","core":"unavailable"})),
+            ),
+            Some(_) => (
                 StatusCode::OK,
-                axum::Json(json!({ "status": "ok", "oracle": "ok" })),
-            )
-        }
+                axum::Json(json!({"status":"ready","oracle":"ok","core":"ok"})),
+            ),
+            None => (
+                StatusCode::OK,
+                axum::Json(json!({"status":"ok","oracle":"ok"})),
+            ),
+        },
         Ok(_) | Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(json!({ "status": "not_ready", "oracle": "unavailable" })),
@@ -179,7 +182,10 @@ async fn operation_routes(State(state): State<AppState>, req: Request, next: Nex
             | ("GET", "/internal/v1/clock" | "/internal/v1/outbox")
             | (
                 "POST",
-                "/internal/v1/clock/set" | "/internal/v1/clock/advance" | "/internal/v1/mode/live"
+                "/internal/v1/clock/set"
+                    | "/internal/v1/clock/advance"
+                    | "/internal/v1/clock/live"
+                    | "/internal/v1/mode/live"
             )
     );
     if bypass {

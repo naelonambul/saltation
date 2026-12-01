@@ -274,7 +274,7 @@ async fn core_and_service_processes_run_end_to_end() {
     let core = ChildGuard(
         bank_command("core", &core_logs)
             .env("SALTATION_CORE_RPC_ADDR", &rpc)
-            .env("SALTATION_METRICS_ADDR", core_metrics)
+            .env("SALTATION_METRICS_ADDR", &core_metrics)
             .spawn()
             .unwrap(),
     );
@@ -366,10 +366,41 @@ async fn core_and_service_processes_run_end_to_end() {
     ))
     .await;
     assert_eq!(repaid["balance_amt"], "0");
+    let close_runs = || async {
+        let metrics = client
+            .get(format!("http://{core_metrics}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        metrics
+            .lines()
+            .find_map(|line| line.strip_prefix("bank_daily_close_runs_total "))
+            .map(|value| value.parse::<u64>().unwrap())
+            .unwrap_or_default()
+    };
+    let before = close_runs().await;
+    success(
+        client
+            .post(format!("{generator}/internal/v1/clock/advance"))
+            .json(&json!({"seconds":86400})),
+    )
+    .await;
+    let updated = success(client.get(format!("{generator}/internal/v1/clock"))).await;
+    let updated =
+        chrono::DateTime::parse_from_rfc3339(updated["business_time"].as_str().unwrap()).unwrap();
+    assert_eq!(updated, now + chrono::Duration::days(1));
+    assert_eq!(close_runs().await, before + 1);
     drop(core);
+    let response = client.get(ready).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        client.get(ready).send().await.unwrap().status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        response.json::<Value>().await.unwrap(),
+        json!({"status":"not_ready","oracle":"ok","core":"unavailable"})
     );
     drop(service);
 }

@@ -13,10 +13,14 @@ use crate::app::AppState;
 use crate::features::accounts::core::{
     self, AccountBalance, CustomerAccounts, HistoryPage, HistoryRead,
 };
+use crate::features::internal::{ClockAdvance, ClockSet, clock_error};
 use crate::features::{deposits, loans, payees, transfers};
+use crate::shared::api::{self, ApiError};
 use crate::shared::auth::PendingTouch;
+use crate::shared::context::{Listener, RequestContext};
 use crate::shared::db::{DbError, StatementStats};
 use crate::shared::telemetry::RequestStats;
+use axum::response::{IntoResponse, Response};
 
 const CORE_TOKEN_HEADER: &str = "x-core-token";
 const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -45,6 +49,9 @@ const LOANS_EXECUTE_PATH: &str = "/core/v1/loans/execute";
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/core/v1/healthz", get(healthz))
+        .route("/core/v1/clock/set", post(clock_set))
+        .route("/core/v1/clock/advance", post(clock_advance))
+        .route("/core/v1/clock/live", post(clock_go_live))
         .route(COMPLETED_PATH, post(completed))
         .route(LIST_PATH, post(list))
         .route(BALANCE_PATH, post(balance))
@@ -244,6 +251,50 @@ async fn completed(
     Ok(Json(CompletedResponse {
         committed: row.is_some(),
     }))
+}
+
+async fn clock_set(
+    _: CoreToken,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ClockSet>,
+) -> Result<Response, ApiError> {
+    let ctx = RequestContext::from_headers(Listener::Generator, &headers, None);
+    let clock = state
+        .clock
+        .set(body.business_time)
+        .await
+        .map_err(|e| clock_error(&ctx, e))?;
+    Ok(api::ok(&ctx, clock))
+}
+
+async fn clock_advance(
+    _: CoreToken,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ClockAdvance>,
+) -> Result<Response, ApiError> {
+    let ctx = RequestContext::from_headers(Listener::Generator, &headers, None);
+    let clock = state
+        .clock
+        .advance(body.seconds)
+        .await
+        .map_err(|e| clock_error(&ctx, e))?;
+    Ok(api::ok(&ctx, clock))
+}
+
+async fn clock_go_live(
+    _: CoreToken,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    let ctx = RequestContext::from_headers(Listener::Generator, &headers, None);
+    let clock = state
+        .clock
+        .go_live()
+        .await
+        .map_err(|e| clock_error(&ctx, e))?;
+    Ok(api::ok(&ctx, clock))
 }
 
 async fn healthz(_: CoreToken) -> Json<Value> {
@@ -460,6 +511,26 @@ impl CoreClient {
         })
     }
 
+    pub(crate) async fn clock_set(
+        &self,
+        request_id: &str,
+        body: &ClockSet,
+    ) -> Result<Response, DbError> {
+        self.clock_request("/core/v1/clock/set", request_id, body)
+            .await
+    }
+    pub(crate) async fn clock_advance(
+        &self,
+        request_id: &str,
+        body: &ClockAdvance,
+    ) -> Result<Response, DbError> {
+        self.clock_request("/core/v1/clock/advance", request_id, body)
+            .await
+    }
+    pub(crate) async fn clock_go_live(&self, request_id: &str) -> Result<Response, DbError> {
+        self.clock_request("/core/v1/clock/live", request_id, &())
+            .await
+    }
     pub async fn healthz(&self) -> Result<(), DbError> {
         let status = self
             .client
@@ -725,6 +796,31 @@ impl CoreClient {
         }
     }
 
+    async fn clock_request<T: Serialize>(
+        &self,
+        path: &str,
+        request_id: &str,
+        body: &T,
+    ) -> Result<Response, DbError> {
+        let response = self
+            .client
+            .post(format!("{}{path}", self.base_url))
+            .header(CORE_TOKEN_HEADER, &self.token)
+            .header(REQUEST_ID_HEADER, request_id)
+            .json(body)
+            .send()
+            .await
+            .map_err(transport_error)?;
+        let status = response.status();
+        let body: Value = response.json().await.map_err(transport_error)?;
+        let metadata = crate::shared::outcome::ResponseMetadata {
+            rsp_code: body["rsp_code"].as_str().map(str::to_owned),
+            ..Default::default()
+        };
+        let mut response = (status, Json(body)).into_response();
+        response.extensions_mut().insert(metadata);
+        Ok(response)
+    }
     async fn post<T: Serialize, R: DeserializeOwned>(
         &self,
         path: &str,

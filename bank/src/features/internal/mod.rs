@@ -47,6 +47,7 @@ pub fn router() -> Router<AppState> {
         .route("/internal/v1/clock", get(read_clock))
         .route("/internal/v1/clock/set", post(set_clock))
         .route("/internal/v1/clock/advance", post(advance_clock))
+        .route("/internal/v1/clock/live", post(go_live))
         .route("/internal/v1/mode/live", post(go_live))
         .route("/internal/v1/outbox", get(read_outbox))
         .route("/internal/v1/seed/customers", post(seed_customers))
@@ -311,7 +312,7 @@ mod tests {
     }
 }
 
-fn clock_error(ctx: &RequestContext, error: ClockError) -> ApiError {
+pub(crate) fn clock_error(ctx: &RequestContext, error: ClockError) -> ApiError {
     match error {
         ClockError::Busy => ApiError::busy(ctx),
         ClockError::Db(e) => db_error(ctx, &e),
@@ -319,14 +320,14 @@ fn clock_error(ctx: &RequestContext, error: ClockError) -> ApiError {
     }
 }
 
-#[derive(Deserialize)]
-struct ClockSet {
-    business_time: DateTime<FixedOffset>,
+#[derive(Deserialize, serde::Serialize)]
+pub(crate) struct ClockSet {
+    pub(crate) business_time: DateTime<FixedOffset>,
 }
 
-#[derive(Deserialize)]
-struct ClockAdvance {
-    seconds: i64,
+#[derive(Deserialize, serde::Serialize)]
+pub(crate) struct ClockAdvance {
+    pub(crate) seconds: i64,
 }
 
 async fn set_clock(
@@ -335,6 +336,12 @@ async fn set_clock(
     body: Result<Json<ClockSet>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(body) = body.map_err(|_| bad_request(&ctx, "invalid business_time"))?;
+    if let Some(client) = &state.core_client {
+        return client
+            .clock_set(&ctx.request_id, &body)
+            .await
+            .map_err(|e| db_error(&ctx, &e));
+    }
     let clock = state
         .clock
         .set(body.business_time)
@@ -352,6 +359,12 @@ async fn advance_clock(
     if body.seconds < 1 {
         return Err(bad_request(&ctx, "seconds must be at least 1"));
     }
+    if let Some(client) = &state.core_client {
+        return client
+            .clock_advance(&ctx.request_id, &body)
+            .await
+            .map_err(|e| db_error(&ctx, &e));
+    }
     let clock = state
         .clock
         .advance(body.seconds)
@@ -361,6 +374,12 @@ async fn advance_clock(
 }
 
 async fn go_live(State(state): State<AppState>, ctx: RequestContext) -> Result<Response, ApiError> {
+    if let Some(client) = &state.core_client {
+        return client
+            .clock_go_live(&ctx.request_id)
+            .await
+            .map_err(|e| db_error(&ctx, &e));
+    }
     let clock = state
         .clock
         .go_live()

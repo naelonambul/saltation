@@ -15,15 +15,17 @@
     "bank/src/main.rs",
     "bank/src/app.rs",
     "bank/src/core_rpc/mod.rs",
+    "bank/src/shared/clock/mod.rs",
+    "bank/src/features/internal/mod.rs",
     "bank/tests/listeners.rs"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:fb747863e61e3445cad61837ac231a612161792102db7a77df754fcebf327f9f",
+      "sha256": "sha256:23fb720e20125466706c413a4ed8a2681dd0ae3edba8e8642f67ecdb056ec61f",
       "by": "naelonambul",
-      "at": "2026-12-01T19:07:03Z",
-      "write_scope_sha256": "sha256:2f1c92404bc5892ff001e093d0a65224b91809ca04decc0f319e830f7c4f06b0",
+      "at": "2026-12-01T19:33:29Z",
+      "write_scope_sha256": "sha256:7c316d713ba9876389e5af68b04d457dc0982f4735cd924e6fafced752a62db8",
       "note": "\uc2b9\uc778"
     }
   ]

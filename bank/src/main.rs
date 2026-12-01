@@ -162,9 +162,15 @@ async fn main() -> anyhow::Result<()> {
             bank::features::daily_close::DailyCloseJob,
         ));
     }
-    let clock = Clock::init(db.clone(), registry)
-        .await
-        .context("initialise the clock")?;
+    let clock = if role == Role::Service {
+        Clock::init_readonly(db.clone())
+            .await
+            .context("initialise readonly clock")?
+    } else {
+        Clock::init(db.clone(), registry)
+            .await
+            .context("initialise the clock")?
+    };
     if role != Role::Service {
         clock.catch_up().await.context("catch up rollover")?;
         clock.spawn_live_scheduler();
