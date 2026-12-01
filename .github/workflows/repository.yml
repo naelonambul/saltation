@@ -71,7 +71,7 @@ jobs:
              git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py scripts/repo.py | tar -xf - -C "$route_dir" &&
              decision=$(python3 -Es "$route_dir/scripts/oracle_pr_route.py" --event "$GITHUB_EVENT_NAME" \
                --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA" --pr-body /tmp/pr-body.md) &&
-             [ "$decision" = docs-only ]; then
+             [ "$decision" = docs-only-v1 ]; then
             mode=docs-only
           fi
           printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
@@ -217,7 +217,7 @@ jobs:
           git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py scripts/repo.py | tar -xf - -C "$route_dir"
           mode=$(python3 -Es "$route_dir/scripts/oracle_pr_route.py" --event "$GITHUB_EVENT_NAME" \
             --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA" --pr-body /tmp/pr-body.md)
-          test "$mode" = docs-only
+          test "$mode" = docs-only-v1
           echo 'Oracle integration: not applicable (documentation-only)'
       - if: env.ORACLE_MODE == 'full'
         run: python3 scripts/repo.py verify $REPO_ARGS --full --group oracle
