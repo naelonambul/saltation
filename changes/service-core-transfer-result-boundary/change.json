@@ -18,15 +18,19 @@
     "bank/src/features/accounts/mod.rs",
     "bank/src/features/accounts/core.rs",
     "bank/src/features/payees/mod.rs",
-    "bank/src/features/payees/core.rs"
+    "bank/src/features/payees/core.rs",
+    "bank/src/features/deposits/mod.rs",
+    "bank/src/features/deposits/core.rs",
+    "bank/src/features/loans/mod.rs",
+    "bank/src/features/loans/core.rs"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:e1f24b62b9ac0f91f1dba069f5a7fc907f51c8874d21643b9b55276967f05e44",
+      "sha256": "sha256:df1e1cc37a6b83a69d9e328dd278a5f7f0f83b7176dd4e77fae4204c0405e1c2",
       "by": "naelonambul",
-      "at": "2026-12-01T10:52:08Z",
-      "write_scope_sha256": "sha256:5a6443a966755ffcaca689c790d595b2295f799a51ee9f1e52cadff66b7838eb",
+      "at": "2026-12-01T11:17:35Z",
+      "write_scope_sha256": "sha256:bc60f0c72ba1f9f4f05160c1ae855575527c22137d22caa10f6127bddae8e4b3",
       "note": "\uc2b9\uc778"
     }
   ]
