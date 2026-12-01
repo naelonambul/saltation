@@ -138,8 +138,8 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertLess(status.index(archive), status.index("python3 scripts/repo.py status"))
         self.assertLess(status.index('[ "$ROUTE_TRUSTED" = true ]'), status.index(archive))
         self.assertIn("mode=full", status)
-        self.assertIn('[ "$decision" = docs-only ]', status)
-        self.assertIn('test "$mode" = docs-only', oracle)
+        self.assertIn('[ "$decision" = docs-only-v1 ]', status)
+        self.assertIn('test "$mode" = docs-only-v1', oracle)
         self.assertIn("Oracle integration: not applicable (documentation-only)", oracle)
         self.assertRegex(
             oracle,

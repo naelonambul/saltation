@@ -135,7 +135,7 @@ def main() -> None:
         print(f"Routing commits: base={ascii(args.base)} head={ascii(args.head)} "
               f"candidate={ascii(args.candidate)}", file=sys.stderr)
     print(f"Verification routing: {mode}. {reason}", file=sys.stderr)
-    print(mode)
+    print("docs-only-v1" if args.local_change is None and mode == "docs-only" else mode)
 
 
 if __name__ == "__main__":

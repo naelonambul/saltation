@@ -313,6 +313,17 @@ class OraclePrRoute(unittest.TestCase):
         self.assertEqual(output, "mode=full\n")
         self.assertEqual(self.dispatched_groups(output), ["rust", "web", "python", "oracle"])
 
+    def test_workflow_runs_all_product_groups_for_legacy_base_decision(self):
+        self.git("switch", "-q", "main")
+        self.install_classifier()
+        self.write("scripts/oracle_pr_route.py", "print('docs-only')\n")
+        self.commit()
+        self.git("switch", "-qC", "pr", "main")
+        self.write("README.md")
+        output = self.status_workflow_decision(self.candidate())
+        self.assertEqual(output, "mode=full\n")
+        self.assertEqual(self.dispatched_groups(output), ["rust", "web", "python", "oracle"])
+
     def test_status_workflow_accepts_main_csv_commit(self):
         self.git("switch", "-q", "main")
         self.install_classifier()
