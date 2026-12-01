@@ -143,7 +143,7 @@ pub(super) async fn read_history(
     .to_owned();
 
     let result: Option<(String, i64, Vec<HistoryRow>)> = db
-        .run_in(&stats, move |s| {
+        .run_in(stats, move |s| {
             let Some(row): Option<HistoryAccountRow> =
                 s.query_opt(&SELECT_HISTORY_ACCOUNT, &[&from, &to, &fin, &customer_id])?
             else {
