@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use self::core::{Attempt, LoanDetail, LoanStoredOutcome, Operation, Plan};
+use self::core::{Attempt, LoanDetail, LoanRejectionReason, LoanStoredOutcome, Operation, Plan};
 use crate::app::AppState;
 use crate::shared::api::{self, ApiError, codes, fields};
 use crate::shared::auth::{self, AuthCustomer};
@@ -148,16 +148,40 @@ fn render_operation(
             reason,
             occurred_at,
         } => {
-            let code = reason.rsp_code();
-            let (status, message) = if code == codes::NOT_FOUND {
-                (StatusCode::NOT_FOUND, "대상 없음")
-            } else {
-                (StatusCode::UNPROCESSABLE_ENTITY, "상품 거래 거부")
+            let (status, code, bank_code, message) = match reason {
+                LoanRejectionReason::OpeningTargetMissing | LoanRejectionReason::LoanMissing => {
+                    (StatusCode::NOT_FOUND, codes::NOT_FOUND, "404", "대상 없음")
+                }
+                LoanRejectionReason::IneligibleFundingAccount
+                | LoanRejectionReason::RepaymentAccountClosed => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    codes::BANK_REJECTED,
+                    "403",
+                    "상품 거래 거부",
+                ),
+                LoanRejectionReason::InsufficientFunds => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    codes::BANK_REJECTED,
+                    "405",
+                    "상품 거래 거부",
+                ),
+                LoanRejectionReason::OpeningAmountOutOfRange => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    codes::BANK_REJECTED,
+                    "407",
+                    "상품 거래 거부",
+                ),
+                LoanRejectionReason::RepaymentExceedsBalance => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    codes::BANK_REJECTED,
+                    "408",
+                    "상품 거래 거부",
+                ),
             };
             (
                 status,
                 code,
-                reason.bank_code(),
+                bank_code,
                 message,
                 json!({}),
                 account_no,

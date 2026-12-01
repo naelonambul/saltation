@@ -95,14 +95,14 @@ pub(super) enum DepositRejectionReason {
 }
 
 impl DepositRejectionReason {
-    pub(super) fn rsp_code(&self) -> &'static str {
+    fn rsp_code(&self) -> &'static str {
         match self {
             Self::OpeningTargetMissing | Self::DepositMissing => codes::NOT_FOUND,
             _ => codes::BANK_REJECTED,
         }
     }
 
-    pub(super) fn bank_code(&self) -> &'static str {
+    fn bank_code(&self) -> &'static str {
         match self {
             Self::OpeningTargetMissing | Self::DepositMissing => "404",
             Self::InsufficientFunds => "405",

@@ -246,6 +246,7 @@ async fn withdraw(
     let amount = match req.tran_amt.parse::<i64>() {
         Ok(a)
             if (1..=core::MAX_AMOUNT).contains(&a)
+                && req.tran_amt.len() <= 12
                 && req.tran_amt.chars().all(|c| c.is_ascii_digit()) =>
         {
             a

@@ -88,14 +88,14 @@ pub(super) enum LoanRejectionReason {
 }
 
 impl LoanRejectionReason {
-    pub(super) fn rsp_code(&self) -> &'static str {
+    fn rsp_code(&self) -> &'static str {
         match self {
             Self::OpeningTargetMissing | Self::LoanMissing => codes::NOT_FOUND,
             _ => codes::BANK_REJECTED,
         }
     }
 
-    pub(super) fn bank_code(&self) -> &'static str {
+    fn bank_code(&self) -> &'static str {
         match self {
             Self::OpeningTargetMissing | Self::LoanMissing => "404",
             Self::InsufficientFunds => "405",
