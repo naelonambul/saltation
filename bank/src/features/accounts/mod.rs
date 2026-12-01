@@ -24,21 +24,6 @@ use crate::sql_stmt;
 
 const SELECT_USER: SqlStmt = sql_stmt!("accounts.select_user", "sql/select_user.sql");
 const SELECT_ACCOUNTS: SqlStmt = sql_stmt!("accounts.select_accounts", "sql/select_accounts.sql");
-const SELECT_HISTORY_ACCOUNT: SqlStmt = sql_stmt!(
-    "accounts.select_history_account",
-    "sql/select_history_account.sql"
-);
-const SELECT_DESC: SqlStmt = sql_stmt!(
-    "accounts.select_transactions_desc",
-    "sql/select_transactions_desc.sql"
-);
-const SELECT_ASC: SqlStmt = sql_stmt!(
-    "accounts.select_transactions_asc",
-    "sql/select_transactions_asc.sql"
-);
-
-/// KFTC `page_record_cnt` maximum.
-const PAGE_SIZE: i64 = 25;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -246,18 +231,6 @@ struct HistoryQuery {
     befor_inquiry_trace_info: Option<String>,
 }
 
-type HistoryAccountRow = (i64, String, i64, Option<i64>, Option<i64>);
-
-type HistoryRow = (
-    i64,
-    DateTime<FixedOffset>,
-    i64,
-    i64,
-    String,
-    String,
-    Option<String>,
-);
-
 fn parse_bound(date: &str, time: Option<&str>, end: bool) -> Option<DateTime<FixedOffset>> {
     let d = NaiveDate::parse_from_str(date, "%Y%m%d").ok()?;
     let t = match time {
@@ -289,15 +262,27 @@ async fn transaction_list(
             "bank_tran_id 또는 tran_dtime 형식이 올바르지 않습니다",
         ));
     }
-    if !matches!(q.inquiry_type.as_str(), "A" | "I" | "O")
-        || !matches!(q.inquiry_base.as_str(), "D" | "T")
-        || !matches!(q.sort_order.as_str(), "D" | "A")
-    {
+    let direction = match q.inquiry_type.as_str() {
+        "A" => Some(core::HistoryDirection::All),
+        "I" => Some(core::HistoryDirection::Incoming),
+        "O" => Some(core::HistoryDirection::Outgoing),
+        _ => None,
+    };
+    let order = match q.sort_order.as_str() {
+        "A" => Some(core::HistoryOrder::Ascending),
+        "D" => Some(core::HistoryOrder::Descending),
+        _ => None,
+    };
+    let (Some(direction), Some(order), true) = (
+        direction,
+        order,
+        matches!(q.inquiry_base.as_str(), "D" | "T"),
+    ) else {
         return Err(invalid(
             &ctx,
             "inquiry_type, inquiry_base 또는 sort_order 값이 올바르지 않습니다",
         ));
-    }
+    };
     let by_time = q.inquiry_base == "T";
     let from = parse_bound(
         &q.from_date,
@@ -327,81 +312,34 @@ async fn transaction_list(
         None => None,
     };
 
-    let fin = q.fintech_use_num.clone();
-    let customer_id = who.customer_id;
-    let itype = q.inquiry_type.clone();
-    let descending = q.sort_order == "D";
-    let result: Option<(String, i64, Vec<HistoryRow>)> = state
-        .db
-        .run_in(&stats, move |s| {
-            let Some(row): Option<HistoryAccountRow> =
-                s.query_opt(&SELECT_HISTORY_ACCOUNT, &[&from, &to, &fin, &customer_id])?
-            else {
-                return Ok(None);
-            };
-            let (account_id, account_no, balance, first, last) = row;
-            let Some((first, last)) = first.zip(last) else {
-                return Ok(Some((account_no, balance, Vec::new())));
-            };
-            let fetch = PAGE_SIZE + 1;
-            let rows: Vec<HistoryRow> = if descending {
-                let before = cursor.unwrap_or(i64::MAX).min(last.saturating_add(1));
-                s.query_all_prefetched(
-                    &SELECT_DESC,
-                    &[
-                        &account_id,
-                        &from,
-                        &to,
-                        &itype,
-                        &itype,
-                        &itype,
-                        &before,
-                        &first,
-                        &fetch,
-                    ],
-                    (fetch + 1) as u32,
-                )?
-            } else {
-                let after = cursor.unwrap_or(0).max(first.saturating_sub(1));
-                s.query_all_prefetched(
-                    &SELECT_ASC,
-                    &[
-                        &account_id,
-                        &from,
-                        &to,
-                        &itype,
-                        &itype,
-                        &itype,
-                        &after,
-                        &last,
-                        &fetch,
-                    ],
-                    (fetch + 1) as u32,
-                )?
-            };
-            Ok(Some((account_no, balance, rows)))
-        })
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
-    let (account_no, balance, mut rows) = result.ok_or_else(|| not_found(&ctx))?;
-    let more = rows.len() as i64 > PAGE_SIZE;
-    rows.truncate(PAGE_SIZE as usize);
-    let trace = if more {
-        rows.last().map(|r| r.0.to_string()).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let list: Vec<Value> = rows
-        .iter()
-        .map(|(_, at, amount, after, inout, tran_type, print)| {
+    let page = core::read_history(
+        &state.db,
+        &stats,
+        core::HistoryRead {
+            customer_id: who.customer_id,
+            fintech_use_num: q.fintech_use_num.clone(),
+            from,
+            to,
+            direction,
+            order,
+            cursor,
+        },
+    )
+    .await
+    .map_err(|e| db_error(&ctx, &e))?
+    .ok_or_else(|| not_found(&ctx))?;
+    let list: Vec<Value> = page
+        .transactions
+        .into_iter()
+        .map(|transaction| {
             json!({
-                "tran_date": fields::date(*at),
-                "tran_time": fields::time(*at),
-                "inout_type": inout,
-                "tran_type": tran_type,
-                "print_content": print.clone().unwrap_or_default(),
-                "tran_amt": amount.abs().to_string(),
-                "after_balance_amt": after.to_string(),
+                "tran_date": fields::date(transaction.occurred_at),
+                "tran_time": fields::time(transaction.occurred_at),
+                "inout_type": transaction.inout_type,
+                "tran_type": transaction.tran_type,
+                "print_content": transaction.print_content.unwrap_or_default(),
+                "tran_amt": transaction.amount.abs().to_string(),
+                "after_balance_amt": transaction.balance_after.to_string(),
                 "branch_name": BANK_NAME,
             })
         })
@@ -413,15 +351,15 @@ async fn transaction_list(
             json!({
                 "savings_bank_name": "",
                 "fintech_use_num": q.fintech_use_num,
-                "balance_amt": balance.to_string(),
+                "balance_amt": page.balance.to_string(),
                 "page_record_cnt": list.len().to_string(),
-                "next_page_yn": if more { "Y" } else { "N" },
-                "befor_inquiry_trace_info": trace,
+                "next_page_yn": if page.next_cursor.is_some() { "Y" } else { "N" },
+                "befor_inquiry_trace_info": page.next_cursor.map(|cursor| cursor.to_string()).unwrap_or_default(),
                 "res_list": list,
             }),
         ),
     );
-    crate::shared::outcome::annotate(&mut response, Some(account_no), None, None);
+    crate::shared::outcome::annotate(&mut response, Some(page.account_no), None, None);
     Ok(response)
 }
 

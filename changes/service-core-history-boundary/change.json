@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "service-core-history-boundary",
+  "kind": "architecture",
+  "title": "Separate the service and financial core for transaction history",
+  "base": {
+    "ref": "main",
+    "commit": "86357ca62411582600d3bb4a45ad6ce14dcdd07c"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "bank/src/features/accounts/mod.rs",
+    "bank/src/features/accounts/core.rs"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:e8b476ad3bc8721e38cebded3e83419f6465e2cfcd3f8f0f50d208aa7a5c5389",
+      "by": "naelonambul",
+      "at": "2026-12-01T08:45:47Z",
+      "write_scope_sha256": "sha256:609422cf84fe1ca3d0dd7c6557f4106e4adac5328cff2e53023b9472428f836a",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
