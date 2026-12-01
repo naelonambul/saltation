@@ -395,6 +395,21 @@ async fn core_and_service_processes_run_end_to_end() {
         let before = metric("bank_daily_close_runs_total ")
             .await
             .unwrap_or_default();
+        let before_bal: i64 = success(
+            client
+                .get(format!("{public}/v2.0/account/balance/fin_num"))
+                .bearer_auth(token)
+                .query(&[
+                    ("bank_tran_id", common::bank_tran_id().as_str()),
+                    ("fintech_use_num", fin.as_str()),
+                    ("tran_dtime", dt.as_str()),
+                ]),
+        )
+        .await["balance_amt"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
         let concurrent = transfer(&common::bank_tran_id()).header("x-request-id", common::new_id());
         let (transfer, _) = tokio::join!(
             concurrent.send(),
@@ -404,8 +419,9 @@ async fn core_and_service_processes_run_end_to_end() {
                     .json(&json!({"seconds":86400})),
             )
         );
+        let transfer_status = transfer.unwrap().status();
         assert!(matches!(
-            transfer.unwrap().status(),
+            transfer_status,
             StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
         ));
         let updated = success(client.get(format!("{generator}/internal/v1/clock"))).await;
@@ -417,7 +433,28 @@ async fn core_and_service_processes_run_end_to_end() {
             metric("bank_daily_close_runs_total ").await,
             Some(before + 1)
         );
-        assert_eq!(metric("bank_daily_close_mismatches ").await, Some(0));
+        let updated_dt = updated.format("%Y%m%d%H%M%S").to_string();
+        let after_bal: i64 = success(
+            client
+                .get(format!("{public}/v2.0/account/balance/fin_num"))
+                .bearer_auth(token)
+                .query(&[
+                    ("bank_tran_id", common::bank_tran_id().as_str()),
+                    ("fintech_use_num", fin.as_str()),
+                    ("tran_dtime", updated_dt.as_str()),
+                ]),
+        )
+        .await["balance_amt"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let expected_bal = if transfer_status == StatusCode::OK {
+            before_bal - 1000
+        } else {
+            before_bal
+        };
+        assert_eq!(after_bal, expected_bal);
         let stale = client
             .post(format!("http://{rpc}/core/v1/transfers/execute"))
             .header("x-core-token", RPC_TOKEN)
