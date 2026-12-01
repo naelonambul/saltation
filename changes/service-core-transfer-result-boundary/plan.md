@@ -1,22 +1,25 @@
-# Separate the financial core for transfer results and transfer execution
+# Separate the financial core for transfers, account inquiries, and payees
 
 ## Summary
 
-Continue the first-party bootcamp banking split along the Astra-recommended sequence across the entire transfers feature (`POST /v2.0/transfer/result` and `POST /v2.0/transfer/withdraw/fin_num`) in local commits on this branch. The transfers HTTP handler (`bank/src/features/transfers/mod.rs`) owns authentication, scope checks, wire validation, Open Banking response formatting, and replay HTTP mapping. The private transfers core (`bank/src/features/transfers/core.rs`) owns all customer-scoped Oracle reads, idempotency claim/replay/conflict resolution, account and daily-limit locking, ledger posting, outbox recording, and single-transaction commit. This establishes the slim-core money-movement boundary before later product domains (loans, insurance) and eventual service-process separation. Rejected alternative: placing transfer execution in a separate crate or process now would duplicate in-process session/clock coordination before the remaining core boundaries are settled.
+Continue the first-party bootcamp banking split along the Astra-recommended sequence across all Open Banking customer inquiry, payee, and transfer routes in local commits on this branch. After completing `POST /v2.0/transfer/result` (Phase 1) and `POST /v2.0/transfer/withdraw/fin_num` (Phase 2), Phase 3 finishes the remaining direct Oracle reads/writes in `bank/src/features/accounts/mod.rs` (`/v2.0/user/me` and `/v2.0/account/list`) and `bank/src/features/payees/mod.rs` (`/v2.0/inquiry/receive` and `/v2.0/ext/payees`). Once Phase 3 lands, the HTTP handlers for `accounts`, `payees`, and `transfers` contain zero SQL or Oracle session calls and communicate exclusively through their private `core.rs` boundaries, preparing the slim-core boundary for product-domain delegation (loans, insurance) and eventual service-process separation. Rejected alternative: creating a top-level shared core crate or separate process before finishing the remaining feature boundaries would duplicate in-process session/clock coordination prematurely.
 
 ## Files and components that change
 
-- `bank/src/features/transfers/mod.rs` keeps `router()`, `WithdrawRequest`, `WithdrawRequest::hash()`, `ResultRequest`, authentication (`AuthCustomer`), `transfer` scope check, wire validation (`bank_tran_id`, `tran_dtime`, `transfer_purpose == "TR"`, `tran_amt` `1..=MAX_AMOUNT`, `req_list` `1..=25`), Open Banking JSON response assembly (`res_cnt`, `res_list`, `tran_no` injection, `404` fallback), `replay` HTTP/error mapping + `outcome::annotate`, and DB error mapping. Remove all direct SQL statements and Oracle session execution from `mod.rs`; delegate `result` to `core::read_results` and `withdraw` to `core::execute_transfer`. Keep the unit test `withdraw_hash_prevents_pipe_delimiter_collisions`.
-- `bank/src/features/transfers/core.rs` owns all eight transfer SQL statements (`INSERT_REQUEST`, `FINISH_REQUEST`, `SELECT_STORED`, `SELECT_SENDER`, `SELECT_RECEIVER`, `SELECT_EXTERNAL`, `REGISTERED`, `SELECT_RESULT`), `C:<customer_id>` scope formatting, and Oracle row decoding. Expose `pub(super)` types (`StoredTransferResult { status, rsp_code, response_json }`, `TransferResultRecord { org_bank_tran_id, stored }`, `TransferCommand`, `TransferOutcome`, `TransferAttempt`) and operations (`read_results` and `execute_transfer` wrapping `outcome::run_with_deadlock_retry`). Preserve single-transaction atomicity (claim idempotency key, lock accounts in ascending ID order, check account status/daily limit/balance, `ledger::post`, `FINISH_REQUEST`, `outbox::record`, `s.commit()`), deadlock retry, exact rejection codes/messages, and exact stored/response JSON payloads.
-- `bank/tests/transfers.rs` keeps the transfer-result assertions (owner hit `000`, unknown ID `404`, cross-customer isolation `404`) and all existing transfer execution, rejection, limit, idempotency, concurrency, and book-consistency tests.
-- Keep the public and generator listener routes, OpenAPI contract, and all SQL files under `bank/src/features/transfers/sql/` byte-for-byte unchanged.
+- `bank/src/features/transfers/mod.rs`, `bank/src/features/transfers/core.rs`, `bank/tests/transfers.rs` (Phases 1–2, already committed at `fd905a7` and `fd71fa5`): transfer result lookup and transfer execution separated into `transfers/core.rs`, with cross-customer and unknown-ID integration coverage.
+- `bank/src/features/accounts/mod.rs` removes `SELECT_USER`, `SELECT_ACCOUNTS`, `AccountRow`, and `load_accounts` (and unused `SqlStmt`/`sql_stmt` imports). Keep `router()`, scope checks (`login` / `inquiry`), `account_json` formatting, `user_me`, `account_list`, `balance`, and `transaction_list` HTTP handling; call `core::read_customer_accounts`.
+- `bank/src/features/accounts/core.rs` adds `SELECT_USER`, `SELECT_ACCOUNTS`, `CustomerAccounts`, `AccountSummary`, and `read_customer_accounts(db, stats, customer_id)` preserving the single-lease Oracle read (`SELECT_USER` then `SELECT_ACCOUNTS`) and private row decoding.
+- `bank/src/features/payees/mod.rs` keeps `router()`, authentication (`AuthCustomer`), wire validation (`valid_recipient`, `bank_tran_id`, `tran_dtime`, `tran_amt`, `alias` length `<= 40`), Open Banking JSON response formatting (`payee`, `rejection_body`), and error mapping (including `PAYEE_ACTIVE_UK` -> `409 DUPLICATE_REQUEST`). Remove all direct SQL statements, `Session`, and `outbox` calls; delegate to `payees/core.rs`.
+- `bank/src/features/payees/core.rs` (new file) owns all six payee SQL statements (`SELECT_INTERNAL`, `SELECT_EXTERNAL`, `INSERT_PAYEE`, `LIST_PAYEES`, `SELECT_PAYEE`, `DELETE_PAYEE`), recipient resolution (`resolve` for in-bank demand accounts vs external counterparties), payee registration/listing/deletion, outbox recording (`payee.registered`, `payee.deleted`, `request.completed`), and single-transaction commits. Preserve `C`-free customer-ID scoping (`who.customer_id`) and exact error/outbox payloads.
+- Keep all SQL files, OpenAPI contracts, and listener routes byte-for-byte unchanged.
 
 ## Order of work
 
-1. Phase 1 (committed at `fd905a7`): separated `POST /v2.0/transfer/result` into `core::read_results` and added cross-customer / unknown-ID assertions in `bank/tests/transfers.rs`.
-2. Phase 2: delegate transfer-execution separation to `gpt-6.2-sol` (with a closed brief within `write_scope`): move `withdraw` execution (`attempt`, `reject`, `finish`, `bank_part`, `truncate`, SQL constants, and deadlock-retry wrapper) into `bank/src/features/transfers/core.rs`, unify `StoredTransferResult` (`status`, `rsp_code`, `response_json`) and `TransferResultRecord` across `read_results` and `execute_transfer`, and wire `withdraw` in `bank/src/features/transfers/mod.rs` to `core::execute_transfer`. Re-inspect the diff and run `CARGO_BUILD_JOBS=1 scripts/dev/ci-rust.sh clippy`.
-3. Reuse the dedicated Mac mini Compose project `SALTATION_IT_PROJECT=saltation-it-service-core-transfer-result` with the task-local `.evidence/mac-verification/bin` wrapper and run `CARGO_BUILD_JOBS=1 SALTATION_IT_PROJECT=saltation-it-service-core-transfer-result scripts/dev/it-oracle.sh transfers` (and `outcomes`).
-4. Commit locally via `agent-git` (no push/PR per owner instruction), classify with `python3 scripts/oracle_pr_route.py --local-change service-core-transfer-result-boundary`, run `CARGO_BUILD_JOBS=1 SALTATION_IT_PROJECT=saltation-it-service-core-transfer-result python3 scripts/repo.py verify --change service-core-transfer-result-boundary --full`, and run an independent read-only review against `REVIEW.md` and `origin/main`.
+1. Phase 1 (committed at `fd905a7`): separated `POST /v2.0/transfer/result` into `transfers/core.rs` and added cross-customer / unknown-ID assertions in `bank/tests/transfers.rs`.
+2. Phase 2 (committed at `fd71fa5`): separated `POST /v2.0/transfer/withdraw/fin_num` into `transfers/core.rs` and verified 29/29 checks.
+3. Phase 3: delegate `accounts` (`/v2.0/user/me`, `/v2.0/account/list`) and `payees` (`/v2.0/inquiry/receive`, `/v2.0/ext/payees`) core separation to `gpt-6.2-sol` (within `write_scope`). Re-inspect the diff and run `CARGO_BUILD_JOBS=1 scripts/dev/ci-rust.sh clippy`.
+4. Reuse the dedicated Mac mini Compose project `SALTATION_IT_PROJECT=saltation-it-service-core-transfer-result` with `.evidence/mac-verification/bin` and run `scripts/dev/it-oracle.sh accounts` and `scripts/dev/it-oracle.sh payees`.
+5. Commit locally via `agent-git` (no push/PR per owner instruction), run `python3 scripts/repo.py verify --change service-core-transfer-result-boundary --full`, and run an independent read-only review against `REVIEW.md` and `origin/main`.
 
 ## Expected byproducts and cleanup
 
@@ -26,16 +29,16 @@ Continue the first-party bootcamp banking split along the Astra-recommended sequ
 
 ## Tests and proof
 
-The `transfers` integration suite (7 tests) verifies in-bank and external transfers, rejections (missing account, self-transfer, closed/non-demand account, daily limit, insufficient balance), 200-way concurrent idempotency, conflict detection, randomized two-way consistency, index tuning, and `/v2.0/transfer/result` owner/unknown/cross-customer isolation. `outcomes` verifies outcome coverage and replay annotation on `/v2.0/transfer/withdraw/fin_num` and `/v2.0/transfer/result`. Full `repo.py verify --full` rechecks all 29 registered gates.
+The `accounts` (6 tests), `payees`, `transfers` (7 tests), and `outcomes` (3 tests) suites verify `/v2.0/user/me`, `/v2.0/account/list`, balance, history, recipient inquiry, payee CRUD + duplicate conflict + outbox events, and transfers. Full `repo.py verify --full` rechecks all 29 registered gates.
 
 ## Risks and mitigations
 
-Preserve exact validation ordering in `withdraw` (scope → `bank_tran_id`/`tran_dtime` → `transfer_purpose` → `tran_amt` → DB execution), exact canonical request hash input order, ascending account lock order, `C:<customer_id>` scope binding, single-transaction commit of ledger + request outcome + outbox, and replay `outcome::annotate` fields. Compare all SQL files and `contracts/openapi/public.yaml` against `origin/main` to confirm zero unintended changes.
+Preserve exact `PAYEE_ACTIVE_UK` unique-constraint conflict mapping (`409 DUPLICATE_REQUEST`), `resolve` rejection codes (`403` closed/non-demand vs `404` missing), `CHANNEL = "MOBILE"` on payee outbox events, `customer_id` scoping on all account/payee queries, and exact JSON response fields. Compare all SQL files and `contracts/openapi/public.yaml` against `origin/main` to confirm zero unintended changes.
 
 ## Rollback or recovery
 
-Revert the local commit(s) on `change/service-core-transfer-result-boundary` to restore the previous transfer handlers. There are no schema migrations in the change.
+Revert the Phase 3 local commit on `change/service-core-transfer-result-boundary` to restore the previous `accounts` list and `payees` handlers. There are no schema migrations in the change.
 
 ## Open questions
 
-None for the transfer-execution slice.
+None for Phase 3.

@@ -14,15 +14,19 @@
   "write_scope": [
     "bank/src/features/transfers/mod.rs",
     "bank/src/features/transfers/core.rs",
-    "bank/tests/transfers.rs"
+    "bank/tests/transfers.rs",
+    "bank/src/features/accounts/mod.rs",
+    "bank/src/features/accounts/core.rs",
+    "bank/src/features/payees/mod.rs",
+    "bank/src/features/payees/core.rs"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:9bfb256e701f2df53367c5179814ed10e4e8e7bbed0e7fbb889aeaa9319265a8",
+      "sha256": "sha256:e1f24b62b9ac0f91f1dba069f5a7fc907f51c8874d21643b9b55276967f05e44",
       "by": "naelonambul",
-      "at": "2026-12-01T10:28:02Z",
-      "write_scope_sha256": "sha256:03492bd8b35ee7198150619b12092b6262093fa9f34d6135363bb11b4fd2e7f9",
+      "at": "2026-12-01T10:52:08Z",
+      "write_scope_sha256": "sha256:5a6443a966755ffcaca689c790d595b2295f799a51ee9f1e52cadff66b7838eb",
       "note": "\uc2b9\uc778"
     }
   ]
