@@ -47,3 +47,16 @@ Use the revision of the deployed stack. Set `SALTATION_VERIFY_OCI_SHAPE` to reco
 - Exit 2, `INCOMPLETE` means required evidence is missing or the run could not complete.
 
 Each run writes a run-ID summary and scenario reports. The JSON contains scheduled sequence numbers and dispatch offsets, request outcomes, server counters and scrape snapshots, Oracle reconciliation results, and Docker quota and lifecycle evidence as available. Client latency helps diagnose the run. The acceptance decisions use server latency.
+
+## Private OCI Classic qualification
+
+Start a fresh ARM64 Classic Compose project with a name beginning with `saltation-classic-transfer-`. Run Bank, Oracle, MongoDB, Kafka and the observability and web services with their Classic limits. Run the external edge connector under its existing limit. Keep the test project's host ports unpublished and run the generator and Spark separately.
+
+Run the following on the OCI host as the operator with access to the local Docker socket and user systemd manager. Supply the full revision label of the deployed Bank image, the native Linux ARM64 driver binary, a synthetic date and a new ignored evidence directory.
+
+```sh
+scripts/dev/it-classic-transfer.sh "$PROJECT" "$EDGE_CONTAINER" "$BANK_REVISION" \
+  "$DRIVER_BINARY" "$SYNTHETIC_DATE" .evidence/loadtest/oci-classic-transfer
+```
+
+The script checks the isolated fixture and creates a read-only Oracle proof account. The driver runs in a dedicated cgroup with 0.80 vCPU and 1 GiB, binds the private Bank, metrics and Oracle addresses to their Docker networks, and audits Kafka and the named connector in the effective budget. The script advances the synthetic clock after the three fixed dispatch windows and their drains. The driver continues monitoring during daily close and writes its reports and exit status under the supplied evidence directory.

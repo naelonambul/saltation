@@ -1,5 +1,6 @@
 mod audit;
 mod binding;
+mod cgroup;
 mod docker;
 mod engine;
 mod events;
@@ -25,6 +26,7 @@ pub struct HostVerifier {
     pub incomplete: Vec<String>,
     pub violations: Vec<String>,
     project: Option<String>,
+    classic: bool,
     before: Value,
     audit: Option<Audit>,
     periodic: Option<Periodic>,
@@ -40,15 +42,35 @@ struct Periodic {
 }
 
 impl HostVerifier {
-    pub async fn start() -> Self {
+    pub async fn start(edge: Option<&str>) -> Self {
         let project = env::var("SALTATION_VERIFY_PROJECT").ok();
         let socket = env::var_os("SALTATION_VERIFY_DOCKER_SOCKET")
             .map_or_else(|| PathBuf::from("/var/run/docker.sock"), PathBuf::from);
-        Self::start_at(project, &socket, Schedule::default()).await
+        Self::start_with_edge(project, &socket, Schedule::default(), edge).await
     }
 
+    #[cfg(test)]
     async fn start_at(project: Option<String>, socket: &Path, schedule: Schedule) -> Self {
+        Self::start_with_edge(project, socket, schedule, None).await
+    }
+
+    async fn start_with_edge(
+        project: Option<String>,
+        socket: &Path,
+        schedule: Schedule,
+        edge: Option<&str>,
+    ) -> Self {
         let mut verifier = Self::default();
+        if edge.is_some() {
+            verifier.classic = true;
+        }
+        if edge.is_some_and(|name| !docker::NAME.is_match(name)) {
+            gap(
+                &mut verifier.incomplete,
+                "Classic qualification requires the exact Docker edge connector name.",
+            );
+            return verifier;
+        }
         let Some(project) = project.filter(|value| docker::PROJECT.is_match(value)) else {
             gap(
                 &mut verifier.incomplete,
@@ -71,7 +93,7 @@ impl HostVerifier {
             );
             return verifier;
         };
-        let mut audit = Audit::new(client.clone(), project, schedule);
+        let mut audit = Audit::new(client.clone(), project, schedule, edge.map(str::to_owned));
         let Some(since) = audit.establish().await else {
             verifier.incomplete.clone_from(&audit.incomplete);
             verifier.audit = Some(audit);
@@ -118,7 +140,12 @@ impl HostVerifier {
         revision: &str,
     ) -> bool {
         let shape = env::var_os("SALTATION_VERIFY_OCI_SHAPE");
-        self.bind(Targets::parse(
+        let parse = if self.classic {
+            Targets::parse_classic
+        } else {
+            Targets::parse
+        };
+        self.bind(parse(
             bank_url,
             metrics_url,
             oracle_dsn,
@@ -226,6 +253,11 @@ impl HostVerifier {
             "periodic_state_checks": 0, "live_watermark_ns": null,
             "cpu_budget_vcpu": CPU_BUDGET, "memory_budget_bytes": MEMORY_BUDGET,
         });
+        if self.classic {
+            provenance["topology"] = json!("classic");
+            provenance["cpu_budget_vcpu"] = json!(3.90);
+            provenance["memory_budget_bytes"] = json!(cgroup::MEMORY_BUDGET);
+        }
         let mut evidence = Vec::new();
         if let Some(mut audit) = self.audit.take() {
             let ids = audit.compare(&after);
@@ -238,7 +270,7 @@ impl HostVerifier {
                 let mut events = shared.lock().unwrap();
                 self.incomplete.append(&mut events.incomplete);
                 evidence = events.evidence(
-                    &audit.project,
+                    (&audit.project, audit.edge.as_deref()),
                     &self.before,
                     &binding.evidence,
                     &ids,

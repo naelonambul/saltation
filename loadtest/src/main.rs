@@ -56,6 +56,13 @@ struct Args {
     senders: i64,
     #[arg(long, help = "Require complete primary-host acceptance evidence.")]
     qualify: bool,
+    #[arg(
+        long,
+        requires = "qualify",
+        value_name = "CONTAINER",
+        help = "Qualify a private OCI Classic stack with this external edge connector."
+    )]
+    classic_edge: Option<String>,
     #[arg(long, help = "Use ten-second windows.")]
     smoke: bool,
     #[arg(
@@ -535,7 +542,7 @@ async fn run(args: Args) -> Result<u8> {
                 );
             }
         };
-        let verifier = host.insert(HostVerifier::start().await);
+        let verifier = host.insert(HostVerifier::start(args.classic_edge.as_deref()).await);
         let bound = verifier.bind_targets(
             &args.bank_url,
             &args.metrics_url,

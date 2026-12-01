@@ -206,7 +206,7 @@ impl Events {
 
     pub(super) fn evidence(
         &mut self,
-        project: &str,
+        (project, edge): (&str, Option<&str>),
         before: &Value,
         binding: &Value,
         ids: &BTreeMap<String, BTreeSet<String>>,
@@ -234,7 +234,7 @@ impl Events {
             let name = event["name"].as_str();
             let mut matches = ids.get(id).cloned().unwrap_or_default();
             if let Some(member) =
-                docker::membership(name, &event["project"], &event["service"], project)
+                docker::membership(name, &event["project"], &event["service"], project, edge)
             {
                 matches.insert(member);
             }
@@ -243,7 +243,7 @@ impl Events {
                     name.strip_prefix(project)
                         .is_some_and(|rest| rest.starts_with('-'))
                 });
-            if matches.is_empty() && !concerns_project && name.is_some() {
+            if matches.is_empty() && !concerns_project && name.is_some() && edge.is_none() {
                 continue;
             }
             let mut identity =
@@ -261,7 +261,7 @@ impl Events {
             evidence.push(identity);
             if LIFECYCLE.contains(&action) {
                 violations.push(format!("{member} emitted Docker {action} during the run."));
-            } else if action == "update" && member.starts_with("saltation/") {
+            } else if action == "update" && (edge.is_some() || member.starts_with("saltation/")) {
                 gap(
                     incomplete,
                     format!("{member} had a Docker update; continuous quotas could not be proven."),

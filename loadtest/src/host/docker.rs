@@ -20,7 +20,6 @@ pub(super) const CORE: [&str; 8] = [
     "web",
 ];
 const OPTIONAL: [&str; 3] = ["generator", "loadtest", "cloudflared"];
-const CO_TENANTS: [&str; 0] = [];
 pub(super) const PROJECT_LABEL: &str = "com.docker.compose.project";
 pub(super) const SERVICE_LABEL: &str = "com.docker.compose.service";
 pub(super) const CONFIG_HASH_LABEL: &str = "com.docker.compose.config-hash";
@@ -88,18 +87,27 @@ pub(super) fn membership(
     label_project: &Value,
     service: &Value,
     project: &str,
+    edge: Option<&str>,
 ) -> Option<String> {
-    if let Some(name) = name.filter(|name| CO_TENANTS.contains(name)) {
+    if let Some(name) = name.filter(|name| Some(*name) == edge) {
         return (label_project != project).then(|| format!("co-tenant/{name}"));
     }
     let service = service.as_str()?;
-    (label_project == project && (CORE.contains(&service) || OPTIONAL.contains(&service)))
-        .then(|| format!("saltation/{service}"))
+    (label_project == project
+        && (CORE.contains(&service)
+            || if edge.is_some() {
+                service == "kafka"
+            } else {
+                OPTIONAL.contains(&service)
+            }))
+    .then(|| format!("saltation/{service}"))
 }
 
-pub(super) fn required_members() -> impl Iterator<Item = String> {
+pub(super) fn required_members(edge: Option<&str>) -> impl Iterator<Item = String> {
     let mut members = CORE.map(|service| format!("saltation/{service}")).to_vec();
-    members.extend(CO_TENANTS.map(|name| format!("co-tenant/{name}")));
+    if let Some(edge) = edge {
+        members.extend(["saltation/kafka".into(), format!("co-tenant/{edge}")]);
+    }
     members.sort();
     members.into_iter()
 }
@@ -111,6 +119,7 @@ pub(super) fn inventory_row(
     candidates: &mut Candidates,
     project: &str,
     phase: &str,
+    edge: Option<&str>,
 ) -> Result<Option<String>> {
     object(
         row.get("Labels")
@@ -128,18 +137,23 @@ pub(super) fn inventory_row(
                 .context("invalid Docker inventory name")
         })
         .collect::<Result<_>>()?;
-    if labels[PROJECT_LABEL] != project && !names.iter().any(|name| CO_TENANTS.contains(name)) {
-        return Ok(names
-            .iter()
-            .any(|name| {
-                name.strip_prefix(project)
-                    .is_some_and(|rest| rest.starts_with('-'))
-            })
-            .then(|| {
-                format!(
-                    "{phase}: Docker container uses the project name without its Compose label."
-                )
-            }));
+    if labels[PROJECT_LABEL] != project && !names.iter().any(|name| Some(*name) == edge) {
+        return Ok((edge.is_some()
+            && !matches!(row["State"].as_str(), Some("created" | "exited" | "dead")))
+        .then(|| format!("{phase}: unknown active Docker container in Classic inventory."))
+        .or_else(|| {
+            names
+                .iter()
+                .any(|name| {
+                    name.strip_prefix(project)
+                        .is_some_and(|rest| rest.starts_with('-'))
+                })
+                .then(|| {
+                    format!(
+                        "{phase}: Docker container uses the project name without its Compose label."
+                    )
+                })
+        }));
     }
     let [name] = names.as_slice() else {
         return Ok(Some(format!(
@@ -156,6 +170,7 @@ pub(super) fn inventory_row(
         &labels[PROJECT_LABEL],
         &labels[SERVICE_LABEL],
         project,
+        edge,
     );
     let (Some(member), Some(id)) = (member, matching(&row["Id"], &ID)) else {
         return Ok(Some(format!(
@@ -340,6 +355,7 @@ pub(super) fn inspect_record(
     name: &str,
     member: &str,
     project: &str,
+    edge: Option<&str>,
 ) -> Result<Value> {
     ensure!(raw["Id"] == id && raw["Name"] == format!("/{name}"));
     let (state, config, host) = (&raw["State"], &raw["Config"], &raw["HostConfig"]);
@@ -352,7 +368,8 @@ pub(super) fn inspect_record(
             Some(name),
             &labels[PROJECT_LABEL],
             &labels[SERVICE_LABEL],
-            project
+            project,
+            edge,
         )
         .as_deref()
             == Some(member)
@@ -403,6 +420,35 @@ pub(super) fn inspect_record(
         "memory_limit_bytes": memory,
         "oracle_alias_network_ids": oracle_aliases,
     });
+    if edge.is_some() {
+        let pid = state["Pid"].as_u64().filter(|pid| *pid > 0);
+        record["effective_cgroup"] = json!(pid.and_then(|pid| super::cgroup::read(pid, Some(id))));
+        if member.starts_with("saltation/") {
+            record["ports_private"] = json!(
+                host["NetworkMode"].as_str().is_some_and(|mode| {
+                    mode != "host" && mode != "none" && !mode.starts_with("container:")
+                }) && host["PublishAllPorts"] == false
+                    && object(&host["PortBindings"])?.is_none_or(Map::is_empty)
+                    && object(&raw["NetworkSettings"]["Ports"])?
+                        .into_iter()
+                        .flatten()
+                        .all(|(_, rows)| rows.is_null())
+            );
+            let mut ips = BTreeMap::new();
+            for endpoint in object(&raw["NetworkSettings"]["Networks"])?
+                .into_iter()
+                .flat_map(Map::values)
+            {
+                let network =
+                    matching(&endpoint["NetworkID"], &ID).context("missing network ID")?;
+                let ip = endpoint["IPAddress"]
+                    .as_str()
+                    .context("missing IPv4 endpoint")?;
+                ensure!(ips.insert(network, ip).is_none());
+            }
+            record["network_ipv4"] = json!(ips);
+        }
+    }
     if matches!(member, BANK | ORACLE) {
         record["network_ids"] = json!(networks.keys().collect::<Vec<_>>());
         record["loopback_tcp_ports"] = json!(loopback_ports(raw)?);
@@ -430,6 +476,8 @@ pub(super) async fn oracle_route(
     client: &Client,
     project: &str,
     containers: &Containers,
+    classic: bool,
+    endpoints: &mut Value,
 ) -> Option<String> {
     let bank = containers.get(BANK)?;
     let oracle = containers.get(ORACLE)?;
@@ -458,6 +506,8 @@ pub(super) async fn oracle_route(
         .filter(|(member, _)| member.starts_with("saltation/"))
         .filter_map(|(_, record)| record["id"].as_str())
         .collect();
+    let mut private = json!({});
+    let mut classic_networks = BTreeSet::new();
     for attached in bank_networks {
         let attached = attached.as_str()?;
         let network = engine::get(client, &format!("/networks/{attached}"))
@@ -475,6 +525,46 @@ pub(super) async fn oracle_route(
         {
             return None;
         }
+        if classic {
+            let label = labels[NETWORK_LABEL].as_str()?;
+            if network["Driver"] != "bridge"
+                || network["Scope"] != "local"
+                || !classic_networks.insert(label.to_owned())
+            {
+                return None;
+            }
+            let address = |record: &Value| {
+                let expected = record["network_ipv4"][attached].as_str()?;
+                let (actual, _) = members.get(record["id"].as_str()?)?["IPv4Address"]
+                    .as_str()?
+                    .split_once('/')?;
+                let ip = actual.parse::<std::net::Ipv4Addr>().ok()?;
+                (expected == actual && ip.is_private()).then_some(ip.to_string())
+            };
+            match label {
+                "data" if attached == route => private["oracle_data_ip"] = json!(address(oracle)?),
+                "internal" | "obs" => {
+                    private[format!("bank_{label}_ip")] = json!(address(bank)?);
+                    private[format!("bank_{label}_network_id")] = json!(attached);
+                }
+                "classic_data" => {
+                    let kafka = containers.get("saltation/kafka")?;
+                    address(bank)?;
+                    address(kafka)?;
+                    if kafka["network_ipv4"].as_object()?.len() != 1 || members.len() != 2 {
+                        return None;
+                    }
+                }
+                "edge" => {}
+                _ => return None,
+            }
+        }
+    }
+    if classic {
+        if classic_networks.len() != 5 {
+            return None;
+        }
+        *endpoints = private;
     }
     Some(route.to_owned())
 }

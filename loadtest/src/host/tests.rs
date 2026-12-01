@@ -923,3 +923,56 @@ fn live_linux_resource_samples_include_process_cgroup_and_pressure() {
         "{before} {after}"
     );
 }
+
+#[test]
+fn classic_inventory_requires_kafka_and_a_named_external_edge() {
+    use super::docker::{Candidates, inventory_row, required_members};
+
+    let mut candidates = Candidates::new();
+    let mut row = json!({
+        "Id": DATA,
+        "Names": ["/target-kafka-1"],
+        "Labels": { (PROJECT_LABEL): PROJECT, (SERVICE_LABEL): "kafka" },
+        "State": "running",
+    });
+    let edge = Some("private-edge");
+    assert!(
+        inventory_row(&row, &mut candidates, PROJECT, "before", edge)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        inventory_row(&row, &mut Candidates::new(), PROJECT, "before", None)
+            .unwrap()
+            .is_some()
+    );
+    row["Names"] = json!(["/private-edge"]);
+    assert!(
+        inventory_row(&row, &mut candidates, PROJECT, "before", edge)
+            .unwrap()
+            .is_some()
+    );
+    row["Labels"] = json!({});
+    assert!(
+        inventory_row(&row, &mut candidates, PROJECT, "before", edge)
+            .unwrap()
+            .is_none()
+    );
+    assert!(candidates.contains_key("saltation/kafka"));
+    assert!(candidates.contains_key("co-tenant/private-edge"));
+    assert_eq!(required_members(edge).count(), CORE.len() + 2);
+    assert!(required_members(edge).any(|member| member == "saltation/kafka"));
+    assert!(required_members(edge).any(|member| member == "co-tenant/private-edge"));
+    row["Names"] = json!(["/unknown"]);
+    assert!(
+        inventory_row(&row, &mut candidates, PROJECT, "before", edge)
+            .unwrap()
+            .is_some()
+    );
+    row["State"] = json!("exited");
+    assert!(
+        inventory_row(&row, &mut candidates, PROJECT, "before", edge)
+            .unwrap()
+            .is_none()
+    );
+}
