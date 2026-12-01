@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "service-core-compose-split",
+  "kind": "architecture",
+  "title": "Split Docker Compose bank into bank-core and bank service containers",
+  "base": {
+    "ref": "main",
+    "commit": "672377d9efb1c30f2afd759a5fa2c2ab40df1b27"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "bank/src/core_rpc/mod.rs",
+    "infra/compose/compose.yml",
+    "infra/compose/.env.example",
+    "infra/compose/classic-bank.yml",
+    "infra/compose/classic-limits.yml",
+    "infra/compose/classic-test.yml",
+    "infra/compose/platform.yml",
+    "infra/observability/prometheus/prometheus.yml",
+    "scripts/dev/it-oracle.sh",
+    "scripts/dev/check-classic-compose.sh",
+    "scripts/ops/check_compose_budget.py",
+    "scripts/ops/test_compose_budget.py"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:8fbcbb2ed95b932ba772f10f9c6182fc56066157645f7ed3b35ab2bb06a21233",
+      "by": "naelonambul",
+      "at": "2026-12-01T21:50:15Z",
+      "write_scope_sha256": "sha256:4f678755e806d3393eeac9a9e385536406594b6e5f8a47d0658bd623cd6c17b0",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

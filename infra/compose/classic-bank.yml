@@ -1,6 +1,8 @@
 services:
   bank:
     image: ${SALTATION_CLASSIC_BANK_IMAGE:-saltation/bank:local}
+  bank-core:
+    image: ${SALTATION_CLASSIC_BANK_IMAGE:-saltation/bank:local}
     networks: [classic_data]
     environment:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}

@@ -367,10 +367,15 @@ async fn execute_transfer(
 ) -> Result<Json<RpcResponse<transfers::core::TransferAttempt>>, StatusCode> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
     let (command, stats) = admitted_command(request, ticket.rolled_through)?;
-    transfers::core::execute_transfer(&state.db, &stats, command)
-        .await
-        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        transfers::core::execute_transfer(&state.db, &stats, command)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(money_db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 async fn read_transfer_results(
@@ -412,10 +417,15 @@ async fn register_payee(
 ) -> Result<Json<RpcResponse<payees::core::RegisterPayeeOutcome>>, StatusCode> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
     let (command, stats) = admitted_command(request, ticket.rolled_through)?;
-    payees::core::register_payee(&state.db, &stats, command)
-        .await
-        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(db_status)
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        payees::core::register_payee(&state.db, &stats, command)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 async fn list_payees(
@@ -438,10 +448,15 @@ async fn delete_payee(
 ) -> Result<Json<RpcResponse<bool>>, StatusCode> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
     let (command, stats) = admitted_command(request, ticket.rolled_through)?;
-    payees::core::delete_payee(&state.db, &stats, command)
-        .await
-        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(db_status)
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        payees::core::delete_payee(&state.db, &stats, command)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 async fn read_deposit_products(
@@ -489,10 +504,15 @@ async fn execute_deposit(
 ) -> Result<Json<RpcResponse<deposits::core::Attempt>>, StatusCode> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
     let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
-    deposits::core::execute(&state.db, &stats, plan)
-        .await
-        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        deposits::core::execute(&state.db, &stats, plan)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(money_db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 async fn read_loan_detail(
@@ -515,10 +535,15 @@ async fn execute_loan(
 ) -> Result<Json<RpcResponse<loans::core::Attempt>>, StatusCode> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
     let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
-    loans::core::execute(&state.db, &stats, plan)
-        .await
-        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        loans::core::execute(&state.db, &stats, plan)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(money_db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 #[derive(Clone)]

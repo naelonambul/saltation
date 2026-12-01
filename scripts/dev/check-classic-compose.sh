@@ -9,13 +9,15 @@ docker compose --env-file .env.example -f compose.yml -f classic.yml -f classic-
   --profile '*' config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]
-for name in ("bank", "oracle", "web", "grafana", "mongo", "kafka"):
+for name in ("bank", "bank-core", "oracle", "web", "grafana", "mongo", "kafka"):
     if services[name].get("ports"):
         raise SystemExit(f"{name} unexpectedly publishes test ports")
-if set(services["bank"]["networks"]) != {"edge", "internal", "obs", "data", "classic_data"}:
+if set(services["bank"]["networks"]) != {"edge", "internal", "obs", "data", "core_rpc"}:
     raise SystemExit("the classic overlay disconnected Bank from a required network")
-if services["bank"]["environment"]["KAFKA_BOOTSTRAP_SERVERS"] != "kafka:9092":
-    raise SystemExit("Bank cannot discover Kafka")
+if set(services["bank-core"]["networks"]) != {"obs", "data", "core_rpc", "classic_data"}:
+    raise SystemExit("the classic overlay disconnected bank-core from a required network")
+if services["bank-core"]["environment"]["KAFKA_BOOTSTRAP_SERVERS"] != "kafka:9092":
+    raise SystemExit("bank-core cannot discover Kafka")
 '
 python3 - "$root/pipelines/saltation_pipelines/bronze_yarn.py" <<'PY'
 import ast
