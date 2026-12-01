@@ -23,7 +23,10 @@
     "bank/src/features/payees/core.rs",
     "bank/src/features/payees/mod.rs",
     "bank/src/shared/context/mod.rs",
+    "bank/src/shared/db/mod.rs",
+    "bank/src/shared/telemetry/mod.rs",
     "bank/src/core_rpc/mod.rs",
+    "bank/src/core_rpc/sql/select_completed.sql",
     "bank/src/lib.rs",
     "bank/src/app.rs",
     "bank/src/main.rs",
@@ -37,10 +40,10 @@
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:80290a568b8baf215e65d031196ed819031f06f18fd40bc860e0c8a59c634f45",
+      "sha256": "sha256:f375e7259db587c5c34bfa3898e88b42560ed5a69d138b27bcbf84344f93d41c",
       "by": "naelonambul",
-      "at": "2026-12-01T13:11:34Z",
-      "write_scope_sha256": "sha256:75f393379e3e9b058becb2c84027dc0e320dd4d4612294a7f939bd7b02a99887",
+      "at": "2026-12-01T13:52:47Z",
+      "write_scope_sha256": "sha256:2946a30afba1e9eb02599b82b24ef11439d4bda18c4dfa33437738a16de979ed",
       "note": "\uc2b9\uc778"
     }
   ]

@@ -33,6 +33,7 @@ Once Phase 3 lands, all five customer-facing banking features (`accounts`, `paye
 3. Re-inspect diffs and run `CARGO_BUILD_JOBS=1 scripts/dev/ci-rust.sh fmt` and `clippy`.
 4. Run `scripts/dev/it-oracle.sh accounts`, `transfers`, `payees`, `deposits`, `loans`, and `outcomes` in `SALTATION_IT_PROJECT=saltation-it-service-core-transfer-result`.
 5. Commit locally via `agent-git`, run `python3 scripts/repo.py verify --change service-core-typed-contracts --full`, and run an independent read-only review.
+6. Phase 4 (review hardening before checkpoint PR): delegate to `gpt-6.2-astra` (`low` effort) within `write_scope` to (a) return and merge `statement_count` and `slowest_statement` (`Cow<'static, str>`) on ALL read and mutation Core RPC responses (`bank/src/shared/db/mod.rs`, `bank/src/shared/telemetry/mod.rs`, `bank/src/core_rpc/mod.rs`, and read callers in `accounts`/`payees`/`transfers`/`deposits`/`loans`), and (b) add `POST /core/v1/requests/completed` (O(1) `transaction_request` PK lookup via `bank/src/core_rpc/sql/select_completed.sql`) so `CoreClient::mutate` reconciles ambiguous transport/timeout failures before returning, preventing duplicate `request.completed` events when Core already committed. Add regression assertions in `bank/tests/transfers.rs`, run `fmt` + `clippy` + `repo.py verify --full`, push via `agent-gh`, and open the checkpoint PR.
 
 ## Expected byproducts and cleanup
 

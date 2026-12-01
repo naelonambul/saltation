@@ -71,7 +71,7 @@ async fn read(
     let id = id.parse::<i64>().unwrap_or(-1);
     let detail = if let Some(client) = &state.core_client {
         client
-            .read_loan_detail(&ctx.request_id, id, who.customer_id)
+            .read_loan_detail(&ctx.request_id, &stats, id, who.customer_id)
             .await
     } else {
         core::read_detail(&state.db, &stats, id, who.customer_id).await

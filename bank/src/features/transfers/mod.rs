@@ -315,7 +315,7 @@ async fn result(
         .unzip();
     let records = if let Some(client) = &state.core_client {
         client
-            .read_transfer_results(&ctx.request_id, who.customer_id, org_bank_tran_ids)
+            .read_transfer_results(&ctx.request_id, &stats, who.customer_id, org_bank_tran_ids)
             .await
     } else {
         core::read_results(&state.db, &stats, who.customer_id, org_bank_tran_ids).await

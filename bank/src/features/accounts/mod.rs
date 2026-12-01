@@ -94,7 +94,7 @@ async fn user_me(
         accounts,
     } = if let Some(client) = &state.core_client {
         client
-            .read_customer_accounts(&ctx.request_id, who.customer_id)
+            .read_customer_accounts(&ctx.request_id, &stats, who.customer_id)
             .await
     } else {
         core::read_customer_accounts(&state.db, &stats, who.customer_id).await
@@ -127,7 +127,7 @@ async fn account_list(
         accounts,
     } = if let Some(client) = &state.core_client {
         client
-            .read_customer_accounts(&ctx.request_id, who.customer_id)
+            .read_customer_accounts(&ctx.request_id, &stats, who.customer_id)
             .await
     } else {
         core::read_customer_accounts(&state.db, &stats, who.customer_id).await
@@ -195,7 +195,7 @@ async fn balance(
 
     let balance = if let Some(client) = &state.core_client {
         client
-            .read_balance(&ctx.request_id, who.customer_id, &q.fintech_use_num)
+            .read_balance(&ctx.request_id, &stats, who.customer_id, &q.fintech_use_num)
             .await
     } else {
         core::read_balance(&state.db, &stats, who.customer_id, &q.fintech_use_num).await
@@ -328,7 +328,7 @@ async fn transaction_list(
         cursor,
     };
     let page = if let Some(client) = &state.core_client {
-        client.read_history(&ctx.request_id, read).await
+        client.read_history(&ctx.request_id, &stats, read).await
     } else {
         core::read_history(&state.db, &stats, read).await
     }

@@ -21,6 +21,10 @@ use crate::shared::telemetry::RequestStats;
 const CORE_TOKEN_HEADER: &str = "x-core-token";
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
+const COMPLETED_PATH: &str = "/core/v1/requests/completed";
+const SELECT_COMPLETED: crate::shared::db::SqlStmt =
+    crate::sql_stmt!("core.select_completed", "sql/select_completed.sql");
+
 const LIST_PATH: &str = "/core/v1/accounts/list";
 const BALANCE_PATH: &str = "/core/v1/accounts/balance";
 const HISTORY_PATH: &str = "/core/v1/accounts/history";
@@ -41,6 +45,7 @@ const LOANS_EXECUTE_PATH: &str = "/core/v1/loans/execute";
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/core/v1/healthz", get(healthz))
+        .route(COMPLETED_PATH, post(completed))
         .route(LIST_PATH, post(list))
         .route(BALANCE_PATH, post(balance))
         .route(HISTORY_PATH, post(history))
@@ -157,18 +162,25 @@ impl<T> MutationRequest<T> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct MutationResponse<T> {
+struct RpcResponse<T> {
     outcome: T,
     statement_count: u32,
+    slowest_statement: Option<String>,
+    slowest_nanos: Option<u64>,
     completion_committed: bool,
 }
 
-impl<T> MutationResponse<T> {
+impl<T> RpcResponse<T> {
     fn new(outcome: T, stats: &RequestStats) -> Self {
         let stats = stats.lock().unwrap_or_else(|e| e.into_inner());
         Self {
             outcome,
             statement_count: stats.count,
+            slowest_statement: stats.slowest.as_ref().map(|(name, _)| name.to_string()),
+            slowest_nanos: stats
+                .slowest
+                .as_ref()
+                .map(|(_, d)| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
             completion_committed: stats.completion_committed,
         }
     }
@@ -179,6 +191,12 @@ impl<T> MutationResponse<T> {
             .unwrap_or_else(|e| e.into_inner())
             .merge(&StatementStats {
                 count: self.statement_count,
+                slowest: self
+                    .slowest_statement
+                    .zip(self.slowest_nanos)
+                    .map(|(name, nanos)| {
+                        (std::borrow::Cow::Owned(name), Duration::from_nanos(nanos))
+                    }),
                 completion_committed: self.completion_committed,
                 ..StatementStats::default()
             });
@@ -201,6 +219,33 @@ fn money_db_status(error: DbError) -> StatusCode {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct CompletedRequest {
+    request_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompletedResponse {
+    committed: bool,
+}
+
+async fn completed(
+    _: CoreToken,
+    State(state): State<AppState>,
+    Json(request): Json<CompletedRequest>,
+) -> Result<Json<CompletedResponse>, StatusCode> {
+    let row = state
+        .db
+        .run_in(&RequestStats::default(), move |s| {
+            s.query_opt::<i64>(&SELECT_COMPLETED, &[&request.request_id])
+        })
+        .await
+        .map_err(db_status)?;
+    Ok(Json(CompletedResponse {
+        committed: row.is_some(),
+    }))
+}
+
 async fn healthz(_: CoreToken) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
@@ -209,10 +254,11 @@ async fn list(
     _: CoreToken,
     State(state): State<AppState>,
     Json(req): Json<ListRequest>,
-) -> Result<Json<CustomerAccounts>, StatusCode> {
-    core::read_customer_accounts(&state.db, &RequestStats::default(), req.customer_id)
+) -> Result<Json<RpcResponse<CustomerAccounts>>, StatusCode> {
+    let stats = RequestStats::default();
+    core::read_customer_accounts(&state.db, &stats, req.customer_id)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(db_status)
 }
 
@@ -220,26 +266,23 @@ async fn balance(
     _: CoreToken,
     State(state): State<AppState>,
     Json(req): Json<BalanceRequest>,
-) -> Result<Json<Option<AccountBalance>>, StatusCode> {
-    core::read_balance(
-        &state.db,
-        &RequestStats::default(),
-        req.customer_id,
-        &req.fintech_use_num,
-    )
-    .await
-    .map(Json)
-    .map_err(db_status)
+) -> Result<Json<RpcResponse<Option<AccountBalance>>>, StatusCode> {
+    let stats = RequestStats::default();
+    core::read_balance(&state.db, &stats, req.customer_id, &req.fintech_use_num)
+        .await
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+        .map_err(db_status)
 }
 
 async fn history(
     _: CoreToken,
     State(state): State<AppState>,
     Json(read): Json<HistoryRead>,
-) -> Result<Json<Option<HistoryPage>>, StatusCode> {
-    core::read_history(&state.db, &RequestStats::default(), read)
+) -> Result<Json<RpcResponse<Option<HistoryPage>>>, StatusCode> {
+    let stats = RequestStats::default();
+    core::read_history(&state.db, &stats, read)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(db_status)
 }
 
@@ -247,11 +290,11 @@ async fn execute_transfer(
     _: CoreToken,
     State(state): State<AppState>,
     Json(request): Json<MutationRequest<transfers::core::TransferCommand>>,
-) -> Result<Json<MutationResponse<transfers::core::TransferAttempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<transfers::core::TransferAttempt>>, StatusCode> {
     let (command, stats) = request.into_parts();
     transfers::core::execute_transfer(&state.db, &stats, command)
         .await
-        .map(|outcome| Json(MutationResponse::new(outcome, &stats)))
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(money_db_status)
 }
 
@@ -262,16 +305,12 @@ async fn read_transfer_results(
         customer_id,
         org_bank_tran_ids,
     }): Json<TransferResultsRequest>,
-) -> Result<Json<Vec<transfers::core::TransferResultRecord>>, StatusCode> {
-    transfers::core::read_results(
-        &state.db,
-        &RequestStats::default(),
-        customer_id,
-        org_bank_tran_ids,
-    )
-    .await
-    .map(Json)
-    .map_err(money_db_status)
+) -> Result<Json<RpcResponse<Vec<transfers::core::TransferResultRecord>>>, StatusCode> {
+    let stats = RequestStats::default();
+    transfers::core::read_results(&state.db, &stats, customer_id, org_bank_tran_ids)
+        .await
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+        .map_err(money_db_status)
 }
 
 async fn inquire_recipient(
@@ -281,10 +320,11 @@ async fn inquire_recipient(
         bank_code,
         account_num,
     }): Json<RecipientRequest>,
-) -> Result<Json<Result<String, payees::core::RecipientRejection>>, StatusCode> {
-    payees::core::inquire_recipient(&state.db, &RequestStats::default(), bank_code, account_num)
+) -> Result<Json<RpcResponse<Result<String, payees::core::RecipientRejection>>>, StatusCode> {
+    let stats = RequestStats::default();
+    payees::core::inquire_recipient(&state.db, &stats, bank_code, account_num)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(db_status)
 }
 
@@ -292,11 +332,11 @@ async fn register_payee(
     _: CoreToken,
     State(state): State<AppState>,
     Json(request): Json<MutationRequest<payees::core::RegisterPayeeCommand>>,
-) -> Result<Json<MutationResponse<payees::core::RegisterPayeeOutcome>>, StatusCode> {
+) -> Result<Json<RpcResponse<payees::core::RegisterPayeeOutcome>>, StatusCode> {
     let (command, stats) = request.into_parts();
     payees::core::register_payee(&state.db, &stats, command)
         .await
-        .map(|outcome| Json(MutationResponse::new(outcome, &stats)))
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(db_status)
 }
 
@@ -304,10 +344,11 @@ async fn list_payees(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ListRequest { customer_id }): Json<ListRequest>,
-) -> Result<Json<Vec<payees::core::PayeeRecord>>, StatusCode> {
-    payees::core::list_payees(&state.db, &RequestStats::default(), customer_id)
+) -> Result<Json<RpcResponse<Vec<payees::core::PayeeRecord>>>, StatusCode> {
+    let stats = RequestStats::default();
+    payees::core::list_payees(&state.db, &stats, customer_id)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(db_status)
 }
 
@@ -315,21 +356,22 @@ async fn delete_payee(
     _: CoreToken,
     State(state): State<AppState>,
     Json(request): Json<MutationRequest<payees::core::DeletePayeeCommand>>,
-) -> Result<Json<MutationResponse<bool>>, StatusCode> {
+) -> Result<Json<RpcResponse<bool>>, StatusCode> {
     let (command, stats) = request.into_parts();
     payees::core::delete_payee(&state.db, &stats, command)
         .await
-        .map(|outcome| Json(MutationResponse::new(outcome, &stats)))
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(db_status)
 }
 
 async fn read_deposit_products(
     _: CoreToken,
     State(state): State<AppState>,
-) -> Result<Json<Vec<deposits::core::ProductCatalogItem>>, StatusCode> {
-    deposits::core::read_products(&state.db, &RequestStats::default())
+) -> Result<Json<RpcResponse<Vec<deposits::core::ProductCatalogItem>>>, StatusCode> {
+    let stats = RequestStats::default();
+    deposits::core::read_products(&state.db, &stats)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(money_db_status)
 }
 
@@ -337,10 +379,11 @@ async fn read_deposit_detail(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
-) -> Result<Json<Option<deposits::core::DepositDetail>>, StatusCode> {
-    deposits::core::read_detail(&state.db, &RequestStats::default(), id, customer_id)
+) -> Result<Json<RpcResponse<Option<deposits::core::DepositDetail>>>, StatusCode> {
+    let stats = RequestStats::default();
+    deposits::core::read_detail(&state.db, &stats, id, customer_id)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(money_db_status)
 }
 
@@ -348,10 +391,11 @@ async fn read_deposit_identity(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
-) -> Result<Json<Option<deposits::core::Identity>>, StatusCode> {
-    deposits::core::read_identity(&state.db, &RequestStats::default(), id, customer_id)
+) -> Result<Json<RpcResponse<Option<deposits::core::Identity>>>, StatusCode> {
+    let stats = RequestStats::default();
+    deposits::core::read_identity(&state.db, &stats, id, customer_id)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(money_db_status)
 }
 
@@ -359,11 +403,11 @@ async fn execute_deposit(
     _: CoreToken,
     State(state): State<AppState>,
     Json(request): Json<MutationRequest<deposits::core::Plan>>,
-) -> Result<Json<MutationResponse<deposits::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<deposits::core::Attempt>>, StatusCode> {
     let (plan, stats) = request.into_parts();
     deposits::core::execute(&state.db, &stats, plan)
         .await
-        .map(|outcome| Json(MutationResponse::new(outcome, &stats)))
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(money_db_status)
 }
 
@@ -371,10 +415,11 @@ async fn read_loan_detail(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
-) -> Result<Json<Option<loans::core::LoanDetail>>, StatusCode> {
-    loans::core::read_detail(&state.db, &RequestStats::default(), id, customer_id)
+) -> Result<Json<RpcResponse<Option<loans::core::LoanDetail>>>, StatusCode> {
+    let stats = RequestStats::default();
+    loans::core::read_detail(&state.db, &stats, id, customer_id)
         .await
-        .map(Json)
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(money_db_status)
 }
 
@@ -382,11 +427,11 @@ async fn execute_loan(
     _: CoreToken,
     State(state): State<AppState>,
     Json(request): Json<MutationRequest<loans::core::Plan>>,
-) -> Result<Json<MutationResponse<loans::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<loans::core::Attempt>>, StatusCode> {
     let (plan, stats) = request.into_parts();
     loans::core::execute(&state.db, &stats, plan)
         .await
-        .map(|outcome| Json(MutationResponse::new(outcome, &stats)))
+        .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
         .map_err(money_db_status)
 }
 
@@ -418,15 +463,17 @@ impl CoreClient {
     pub(crate) async fn read_customer_accounts(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         customer_id: i64,
     ) -> Result<CustomerAccounts, DbError> {
-        self.post(LIST_PATH, request_id, &ListRequest { customer_id })
+        self.read(LIST_PATH, request_id, stats, &ListRequest { customer_id })
             .await
     }
 
     pub(crate) async fn read_balance(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         customer_id: i64,
         fintech_use_num: &str,
     ) -> Result<Option<AccountBalance>, DbError> {
@@ -434,15 +481,16 @@ impl CoreClient {
             customer_id,
             fintech_use_num: fintech_use_num.to_owned(),
         };
-        self.post(BALANCE_PATH, request_id, &request).await
+        self.read(BALANCE_PATH, request_id, stats, &request).await
     }
 
     pub(crate) async fn read_history(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         read: HistoryRead,
     ) -> Result<Option<HistoryPage>, DbError> {
-        self.post(HISTORY_PATH, request_id, &read).await
+        self.read(HISTORY_PATH, request_id, stats, &read).await
     }
 
     pub(crate) async fn execute_transfer(
@@ -458,12 +506,14 @@ impl CoreClient {
     pub(crate) async fn read_transfer_results(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         customer_id: i64,
         org_bank_tran_ids: Vec<String>,
     ) -> Result<Vec<transfers::core::TransferResultRecord>, DbError> {
-        self.post(
+        self.read(
             TRANSFERS_RESULTS_PATH,
             request_id,
+            stats,
             &TransferResultsRequest {
                 customer_id,
                 org_bank_tran_ids,
@@ -475,12 +525,14 @@ impl CoreClient {
     pub(crate) async fn inquire_recipient(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         bank_code: String,
         account_num: String,
     ) -> Result<Result<String, payees::core::RecipientRejection>, DbError> {
-        self.post(
+        self.read(
             PAYEES_INQUIRE_PATH,
             request_id,
+            stats,
             &RecipientRequest {
                 bank_code,
                 account_num,
@@ -502,10 +554,16 @@ impl CoreClient {
     pub(crate) async fn list_payees(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         customer_id: i64,
     ) -> Result<Vec<payees::core::PayeeRecord>, DbError> {
-        self.post(PAYEES_LIST_PATH, request_id, &ListRequest { customer_id })
-            .await
+        self.read(
+            PAYEES_LIST_PATH,
+            request_id,
+            stats,
+            &ListRequest { customer_id },
+        )
+        .await
     }
 
     pub(crate) async fn delete_payee(
@@ -521,19 +579,23 @@ impl CoreClient {
     pub(crate) async fn read_deposit_products(
         &self,
         request_id: &str,
+        stats: &RequestStats,
     ) -> Result<Vec<deposits::core::ProductCatalogItem>, DbError> {
-        self.post(DEPOSITS_PRODUCTS_PATH, request_id, &()).await
+        self.read(DEPOSITS_PRODUCTS_PATH, request_id, stats, &())
+            .await
     }
 
     pub(crate) async fn read_deposit_detail(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         id: i64,
         customer_id: i64,
     ) -> Result<Option<deposits::core::DepositDetail>, DbError> {
-        self.post(
+        self.read(
             DEPOSITS_DETAIL_PATH,
             request_id,
+            stats,
             &ProductAccountRequest { id, customer_id },
         )
         .await
@@ -542,12 +604,14 @@ impl CoreClient {
     pub(crate) async fn read_deposit_identity(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         id: i64,
         customer_id: i64,
     ) -> Result<Option<deposits::core::Identity>, DbError> {
-        self.post(
+        self.read(
             DEPOSITS_IDENTITY_PATH,
             request_id,
+            stats,
             &ProductAccountRequest { id, customer_id },
         )
         .await
@@ -566,12 +630,14 @@ impl CoreClient {
     pub(crate) async fn read_loan_detail(
         &self,
         request_id: &str,
+        stats: &RequestStats,
         id: i64,
         customer_id: i64,
     ) -> Result<Option<loans::core::LoanDetail>, DbError> {
-        self.post(
+        self.read(
             LOANS_DETAIL_PATH,
             request_id,
+            stats,
             &ProductAccountRequest { id, customer_id },
         )
         .await
@@ -587,6 +653,30 @@ impl CoreClient {
             .await
     }
 
+    async fn read<T: Serialize, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        request_id: &str,
+        stats: &RequestStats,
+        request: &T,
+    ) -> Result<R, DbError> {
+        let response: RpcResponse<R> = self.post(path, request_id, request).await?;
+        Ok(response.into_outcome(stats))
+    }
+
+    async fn check_completion_committed(&self, request_id: &str) -> Result<bool, DbError> {
+        let response: CompletedResponse = self
+            .post(
+                COMPLETED_PATH,
+                request_id,
+                &CompletedRequest {
+                    request_id: request_id.to_owned(),
+                },
+            )
+            .await?;
+        Ok(response.committed)
+    }
+
     async fn mutate<T: Serialize, R: DeserializeOwned>(
         &self,
         path: &str,
@@ -595,8 +685,24 @@ impl CoreClient {
         command: T,
     ) -> Result<R, DbError> {
         let request = MutationRequest::new(command, stats);
-        let response: MutationResponse<R> = self.post(path, request_id, &request).await?;
-        Ok(response.into_outcome(stats))
+        match self
+            .post::<_, RpcResponse<R>>(path, request_id, &request)
+            .await
+        {
+            Ok(response) => Ok(response.into_outcome(stats)),
+            Err(err) => {
+                if matches!(self.check_completion_committed(request_id).await, Ok(true)) {
+                    stats
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .merge(&StatementStats {
+                            completion_committed: true,
+                            ..StatementStats::default()
+                        });
+                }
+                Err(err)
+            }
+        }
     }
 
     async fn post<T: Serialize, R: DeserializeOwned>(
@@ -627,5 +733,63 @@ fn transport_error(error: reqwest::Error) -> DbError {
         DbError::Busy
     } else {
         DbError::Config(format!("Core RPC: {}", error.without_url()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_and_mutation_merge_remote_statement_stats() {
+        let rpc = Router::new()
+            .route(
+                PAYEES_LIST_PATH,
+                post(|| async {
+                    Json(json!({
+                        "outcome": [], "statement_count": 2, "slowest_statement": "read",
+                        "slowest_nanos": 10, "completion_committed": false
+                    }))
+                }),
+            )
+            .route(
+                PAYEES_DELETE_PATH,
+                post(|| async {
+                    Json(json!({
+                        "outcome": true, "statement_count": 3, "slowest_statement": "mutation",
+                        "slowest_nanos": 20, "completion_committed": true
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = CoreClient::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "secret",
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+        let stats = RequestStats::default();
+        client.list_payees("request", &stats, 1).await.unwrap();
+        {
+            let stats = stats.lock().unwrap();
+            assert_eq!(stats.count, 2);
+            assert_eq!(
+                stats.slowest,
+                Some(("read".into(), Duration::from_nanos(10)))
+            );
+        }
+        assert!(
+            client
+                .mutate::<_, bool>(PAYEES_DELETE_PATH, "request", &stats, ())
+                .await
+                .unwrap()
+        );
+        let stats = stats.lock().unwrap();
+        assert_eq!(stats.count, 5);
+        assert_eq!(
+            stats.slowest,
+            Some(("mutation".into(), Duration::from_nanos(20)))
+        );
+        server.abort();
     }
 }

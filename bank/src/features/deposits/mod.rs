@@ -54,7 +54,7 @@ async fn identity(
         .unwrap_or(-1);
     let identity = if let Some(client) = &state.core_client {
         client
-            .read_deposit_identity(&ctx.request_id, deposit_id, who.customer_id)
+            .read_deposit_identity(&ctx.request_id, &stats, deposit_id, who.customer_id)
             .await
     } else {
         core::read_identity(&state.db, &stats, deposit_id, who.customer_id).await
@@ -121,7 +121,7 @@ async fn products(
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "inquiry")?;
     let rows = if let Some(client) = &state.core_client {
-        client.read_deposit_products(&ctx.request_id).await
+        client.read_deposit_products(&ctx.request_id, &stats).await
     } else {
         core::read_products(&state.db, &stats).await
     }
@@ -166,7 +166,7 @@ async fn read(
     let id = id.parse::<i64>().unwrap_or(-1);
     let detail = if let Some(client) = &state.core_client {
         client
-            .read_deposit_detail(&ctx.request_id, id, who.customer_id)
+            .read_deposit_detail(&ctx.request_id, &stats, id, who.customer_id)
             .await
     } else {
         core::read_detail(&state.db, &stats, id, who.customer_id).await

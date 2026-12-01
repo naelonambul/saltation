@@ -108,8 +108,8 @@ pub async fn request_log(listener: Listener, mut req: Request, next: Next) -> Re
         status,
         duration_ms = elapsed.as_secs_f64() * 1000.0,
         statements = s.count,
-        slowest_statement = s.slowest.map(|(n, _)| n).unwrap_or(""),
-        slowest_ms = s.slowest.map(|(_, d)| d.as_secs_f64() * 1000.0).unwrap_or(0.0),
+        slowest_statement = s.slowest.as_ref().map(|(n, _)| n.as_ref()).unwrap_or(""),
+        slowest_ms = s.slowest.as_ref().map(|(_, d)| d.as_secs_f64() * 1000.0).unwrap_or(0.0),
     );
     res
 }

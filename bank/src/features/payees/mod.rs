@@ -84,6 +84,7 @@ async fn inquiry(
         client
             .inquire_recipient(
                 &ctx.request_id,
+                &stats,
                 req.bank_code_std.clone(),
                 req.account_num.clone(),
             )
@@ -195,7 +196,9 @@ async fn list(
     who: AuthCustomer,
 ) -> Result<Response, ApiError> {
     let records = if let Some(client) = &state.core_client {
-        client.list_payees(&ctx.request_id, who.customer_id).await
+        client
+            .list_payees(&ctx.request_id, &stats, who.customer_id)
+            .await
     } else {
         core::list_payees(&state.db, &stats, who.customer_id).await
     }

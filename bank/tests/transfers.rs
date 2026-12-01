@@ -311,7 +311,10 @@ async fn customer_mutations_work_over_core_rpc() {
             1
         );
     }
-    assert_eq!(common::deposits::core(replay), common::deposits::core(sent));
+    assert_eq!(
+        common::deposits::core(replay),
+        common::deposits::core(sent.clone())
+    );
     payload["tran_amt"] = json!("1001");
     let rejected = request(
         Method::POST,
@@ -479,6 +482,26 @@ async fn customer_mutations_work_over_core_rpc() {
         );
     }
     assert!(received_paths.try_recv().is_err());
+
+    for (request_id, expected) in [
+        (sent["request_id"].as_str().unwrap().to_owned(), true),
+        (new_id(), false),
+    ] {
+        let response: Value = http
+            .post(format!("http://{core_addr}/core/v1/requests/completed"))
+            .header("x-core-token", "test-core-secret")
+            .header("x-request-id", new_id())
+            .json(&json!({ "request_id": request_id }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(response["committed"], expected);
+    }
 
     service_server.abort();
     core_server.abort();
