@@ -27,15 +27,18 @@
     "scripts/ops/test_compose_budget.py",
     "bank/Dockerfile",
     "generator/tests/oci-default-qualification.sh",
-    "generator/tests/default_qualification/evidence.py"
+    "generator/tests/default_qualification/evidence.py",
+    "loadtest/src/main.rs",
+    "loadtest/src/host/**",
+    "loadtest/README.md"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:67c1cfb70f894d901761f3056dc9729058481c5b5f3a55e2ea720480a4686fc8",
+      "sha256": "sha256:f3c06b61408c1a373b3cd91e1f066adf964e2848635a6df5f0a584214f0e9ecd",
       "by": "ckh",
-      "at": "2026-11-30T22:09:42Z",
-      "write_scope_sha256": "sha256:d6738ce3a899214620ad71434e0d442c4b62c5fe48f6fd04b2966b1e9fe7e136",
+      "at": "2026-12-01T00:23:40Z",
+      "write_scope_sha256": "sha256:86e907d0a035096c09553bf340b22bad88d638f4a0d962a4a5c4bf5cbd8e4f9a",
       "note": "\uc2b9\uc778"
     }
   ]
