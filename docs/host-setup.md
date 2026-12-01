@@ -38,7 +38,7 @@ Where the plan allows it (public repositories, or private repositories on GitHub
 
 The `summary` job of the `repository` workflow fails unless every other job succeeded.
 
-For a documentation-only pull request, the `oracle` job runs on a GitHub-hosted runner and logs `Oracle integration: not applicable (documentation-only)` with the base, head, and candidate commits. The eligible changes are the root READMEs and ordinary Markdown under `docs/`, optionally accompanied by the active change packet's plan and metadata. Other pull requests and pushes to `main` run the full Oracle group on OCI. The weekly fresh run also uses OCI.
+For a documentation-only pull request targeting `main` or single-commit update to protected `main`, the Rust, web, Python and Oracle jobs report that product checks do not apply. Oracle uses a GitHub-hosted runner. The control-plane, status, identity and summary jobs still run. Eligible files are the root READMEs, regular non-executable Markdown and CSV under `docs/`, and PNG and JPEG under `docs/assets/`, optionally with the active packet's change metadata, plan and review. The previous trusted tip supplies the classifier. Code, tooling and ambiguous comparisons run the full checks. The weekly fresh run uses OCI.
 
 Import-ready ruleset (`main-protection.json`):
 
@@ -69,7 +69,7 @@ Import-ready ruleset (`main-protection.json`):
 
 To apply it, either go to **Settings → Rules → Rulesets → New ruleset → Import a ruleset**, or run `gh api -X POST repos/OWNER/REPO/rulesets --input main-protection.json`. `15368` is the GitHub Actions app.
 
-Without a ruleset (for example a private repository on GitHub Free, where the rulesets API returns 403), nothing on the host enforces either stage: a red `summary` does not block the merge button, and anyone with write access can merge. Keep squash-only in the repository settings by hand, read the checks before merging, and treat the post-merge `push` run on `main`, which runs the full suite and `status` on the merged tree, as the authoritative gate on the merged tree.
+Without a ruleset (for example a private repository on GitHub Free, where the rulesets API returns 403), nothing on the host enforces either stage: a red `summary` does not block the merge button, and anyone with write access can merge. Keep squash-only in the repository settings by hand and read the checks before merging. Treat the post-merge `push` run on `main` as the authoritative verification of the merged tree.
 
 ## The agent's identity
 

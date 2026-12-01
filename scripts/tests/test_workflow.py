@@ -115,30 +115,53 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertEqual({n.strip() for n in needs.split(",")}, set(self.jobs) - {"summary"})
         self.assertIn('v["result"] == "success"', self.text)
 
-    def test_oracle_routes_only_proven_documentation_prs_to_hosted(self):
+    def test_trusted_documentation_dispatch_keeps_oracle_off_self_hosted_runner(self):
         status = job_block(self.text, "status")
         oracle = job_block(self.text, "oracle")
-        self.assertIn("id: oracle-route", status)
-        self.assertIn("steps.oracle-route.outputs.mode", status)
+        self.assertIn("id: verification-route", status)
+        self.assertIn("steps.verification-route.outputs.mode", status)
         self.assertIn("name: Verify status with base repo.py", status)
         self.assertIn('python3 -Es "$base_dir/scripts/repo.py" status $REPO_ARGS', status)
         self.assertIn("needs: [status, identity, control-plane-tests]", oracle)
-        docs_pr = "github.event_name == 'pull_request' && needs.status.outputs.oracle_mode == 'docs-only'"
-        self.assertIn(docs_pr + """ && '["ubuntu-latest"]' || '["self-hosted","linux","ARM64","saltation-oracle"]'""", oracle)
-        self.assertIn(docs_pr + " && 'docs-only' || 'full'", oracle)
-        archive = 'git archive "$PR_BASE_SHA" scripts/oracle_pr_route.py scripts/repo.py'
+        docs_only = "needs.status.outputs.verification_mode == 'docs-only'"
+        self.assertIn(docs_only + """ && '["ubuntu-latest"]' || '["self-hosted","linux","ARM64","saltation-oracle"]'""", oracle)
+        self.assertIn(docs_only + " && 'docs-only' || 'full'", oracle)
+        self.assertIn("github.event.pull_request.base.sha || github.event.before", self.text)
+        self.assertIn("github.event.pull_request.head.sha || github.sha", self.text)
+        self.assertIn("github.event_name == 'pull_request' && github.base_ref == 'main'", self.text)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected", self.text)
+        archive = 'git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py scripts/repo.py'
         for block in (status, oracle):
             self.assertIn(archive, block)
             self.assertIn('python3 -Es "$route_dir/scripts/oracle_pr_route.py"', block)
-            self.assertIn('--head "$PR_HEAD_SHA" --candidate "$GITHUB_SHA"', block)
+            self.assertIn('--head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA"', block)
         self.assertLess(status.index(archive), status.index("python3 scripts/repo.py status"))
+        self.assertLess(status.index('[ "$ROUTE_TRUSTED" = true ]'), status.index(archive))
         self.assertIn("mode=full", status)
+        self.assertIn('[ "$decision" = docs-only ]', status)
         self.assertIn('test "$mode" = docs-only', oracle)
         self.assertIn("Oracle integration: not applicable (documentation-only)", oracle)
         self.assertRegex(
             oracle,
             r"if: env\.ORACLE_MODE == 'full'\s+run: python3 scripts/repo\.py verify \$REPO_ARGS --full --group oracle",
         )
+
+    def test_docs_only_product_jobs_record_result_without_running_product_commands(self):
+        for group, label in (("rust", "Rust"), ("web", "Web"), ("python", "Python")):
+            with self.subTest(group=group):
+                block = job_block(self.text, group)
+                self.assertIn("needs: status", block)
+                self.assertRegex(
+                    block,
+                    rf"if: needs\.status\.outputs\.verification_mode == 'docs-only'\s+"
+                    rf"run: echo '{label} checks are not applicable \(documentation-only\)'",
+                )
+                self.assertRegex(
+                    block,
+                    rf"if: needs\.status\.outputs\.verification_mode != 'docs-only'\s+"
+                    rf"run: python3 scripts/repo\.py verify \$REPO_ARGS --full --group {group}\s*$",
+                )
+                self.assertEqual(block.count("repo.py verify"), 1)
 
     def test_identity_job_compares_the_author_with_the_variable(self):
         self.assertIn("identity", self.jobs)

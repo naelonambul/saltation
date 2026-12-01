@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "docs-only-verification",
+  "kind": "repository",
+  "title": "Route documentation-only changes to proportional verification",
+  "base": {
+    "ref": "main",
+    "commit": "7794b06abba76fa957e3e188b5582e4032101282"
+  },
+  "baseline": {},
+  "write_scope": [
+    "AGENTS.md",
+    "changes/README.md",
+    ".agents/skills/sdlc-artifacts/SKILL.md",
+    ".agents/skills/repository-quality/SKILL.md",
+    "docs/host-setup.md",
+    "docs/agent-surfaces.md",
+    "scripts/oracle_pr_route.py",
+    "scripts/tests/test_oracle_pr_route.py",
+    "scripts/tests/test_workflow.py",
+    ".github/workflows/repository.yml"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:346808c280b75ad4125652820fedbeaeee452ff95b3e527f024adff8240886e3",
+      "by": "ckh",
+      "at": "2026-12-01T05:06:29Z",
+      "write_scope_sha256": "sha256:6f5904539abf9a92ae0c4c9f414452b2e58768c9b39fcf8f534cc979a6f87852",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}
