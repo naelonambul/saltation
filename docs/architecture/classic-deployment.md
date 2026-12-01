@@ -47,6 +47,8 @@ Bank and Kafka serve the online workload. HDFS and YARN come up for batch proces
 ```mermaid
 flowchart TB
     subgraph windows["Single Windows VMware host · shared physical SATA SSD"]
+        bank["saltation-bank VM<br/>Rust Bank"]
+
         subgraph kafka["Three Kafka VMs · three replicas"]
             direction LR
             k1["kafka-1<br/>Broker and KRaft controller<br/>Guest-local virtual disk"]
@@ -61,8 +63,11 @@ flowchart TB
             d3["data-3<br/>DataNode · NodeManager<br/>Guest-local virtual disk"]
         end
 
+        bank -->|"Outbox relay publishes bank_events"| kafka
         kafka -->|"Bronze Spark containers consume bank_events"| data
     end
 ```
 
-Each data VM pairs a DataNode with a YARN NodeManager so a Spark executor can read a replica from the same guest. The lab verified recovery from a broker or non-primary data VM outage. It also observed local HDFS reads during a Bronze snapshot scan. `data-1` hosts both single-instance masters, and all six guests share the Windows host and physical SSD. The native rollout was exercised in the lab and is pending merge. [Approved VMware rollout plan](https://github.com/naelonambul/saltation/blob/771930d/changes/x86-classic-rollout/plan.md)
+The Bank VM and the six Classic VMs share the Windows host and physical SSD. The Classic tier comprises three Kafka VMs and three HDFS/YARN VMs. [Bank VM inventory](../../infra/lab/vms.tfvars.example.json)
+
+Each data VM pairs a DataNode with a YARN NodeManager so a Spark executor can read a replica from the same guest. `data-1` hosts both single-instance masters. The lab verified recovery from a broker or non-primary data VM outage and observed local HDFS reads during a Bronze snapshot scan. The native rollout was exercised in the lab and is pending merge. [Approved VMware rollout plan](https://github.com/naelonambul/saltation/blob/771930d/changes/x86-classic-rollout/plan.md)
