@@ -9,18 +9,26 @@ mod common;
 mod tuning;
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
+use bank::app;
+use bank::core_rpc::{self, CoreClient};
 use bank::shared::db::SqlStmt;
 use bank::sql_stmt;
 use common::{Api, api, assert_contract, bank_tran_id, call, new_id, unique_digits};
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 
 const SUM_BALANCES: SqlStmt = sql_stmt!("test.sum_balances", "sql/sum_balances.sql");
 const BAD_TRANSFERS: SqlStmt = sql_stmt!("test.bad_transfers", "sql/bad_transfers.sql");
 const BAD_BALANCES: SqlStmt = sql_stmt!("test.bad_balances", "sql/bad_balances.sql");
 const BAD_RUNNING: SqlStmt = sql_stmt!("test.bad_running_balances", "sql/bad_running_balances.sql");
 const COUNT_BTID: SqlStmt = sql_stmt!("test.count_transfers_btid", "sql/count_transfers_btid.sql");
+const REQUEST_EVENTS: SqlStmt = sql_stmt!(
+    "test.count_events_for_request",
+    "sql/count_events_for_request.sql"
+);
 const REQUEST_STATUS: SqlStmt = sql_stmt!("test.request_status", "sql/request_status.sql");
 
 struct Customer {
@@ -111,6 +119,371 @@ async fn transfer(api: &Api, token: &str, mut body: Value) -> (StatusCode, Value
     )
     .await;
     (status, json, r)
+}
+
+#[tokio::test]
+async fn customer_mutations_work_over_core_rpc() {
+    let api = api().await;
+    let sender = common::customer(&api, 2_000_000).await;
+    let recipient = common::customer(&api, 0).await;
+    let now = api.state.clock.state().await.unwrap().business_time;
+    let tran_dtime = now.format("%Y%m%d%H%M%S").to_string();
+
+    let mut core_state = api.state.clone();
+    core_state.core_rpc_token = Some("test-core-secret".into());
+    let (rpc_paths, mut received_paths) = tokio::sync::mpsc::unbounded_channel();
+    let core = core_rpc::router()
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let rpc_paths = rpc_paths.clone();
+                async move {
+                    assert_eq!(request.method(), Method::POST);
+                    assert_eq!(request.headers()["x-core-token"], "test-core-secret");
+                    assert!(
+                        ulid::Ulid::from_string(
+                            request.headers()["x-request-id"].to_str().unwrap()
+                        )
+                        .is_ok()
+                    );
+                    rpc_paths.send(request.uri().path().to_owned()).unwrap();
+                    next.run(request).await
+                }
+            },
+        ))
+        .with_state(core_state);
+    let core_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core_addr = core_listener.local_addr().unwrap();
+    let core_server = tokio::spawn(async move { axum::serve(core_listener, core).await.unwrap() });
+
+    let mut service_state = api.state.clone();
+    service_state.core_client =
+        Some(CoreClient::new(format!("http://{core_addr}"), "test-core-secret").unwrap());
+    let service = app::generator_router(service_state);
+    let service_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service_addr = service_listener.local_addr().unwrap();
+    let service_server =
+        tokio::spawn(async move { axum::serve(service_listener, service).await.unwrap() });
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let request = |method,
+                   path: &str,
+                   token: &str,
+                   body: Option<Value>,
+                   status,
+                   schema: Option<&'static str>| {
+        let mut request = http
+            .request(method, format!("http://{service_addr}{path}"))
+            .bearer_auth(token)
+            .header("x-request-id", new_id());
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            let actual = response.status();
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(actual, status, "{body}");
+            if let Some(schema) = schema {
+                assert_contract(schema, &body);
+            }
+            body
+        }
+    };
+    let ok = StatusCode::OK;
+    let conflict = StatusCode::CONFLICT;
+    let token = sender.token.as_str();
+
+    let inquiry = request(
+        Method::POST,
+        "/v2.0/inquiry/receive",
+        token,
+        Some(json!({
+            "bank_tran_id": bank_tran_id(), "bank_code_std": "998",
+            "account_num": recipient.account, "tran_amt": "1000", "tran_dtime": tran_dtime
+        })),
+        ok,
+        Some("InquiryReceiveResponse"),
+    )
+    .await;
+    assert_eq!(inquiry["bank_rsp_code"], "000");
+    assert_eq!(inquiry["account_holder_name"], "김수취");
+
+    let missing = request(
+        Method::POST,
+        "/v2.0/inquiry/receive",
+        token,
+        Some(json!({
+            "bank_tran_id": bank_tran_id(), "bank_code_std": "998",
+            "account_num": "1", "tran_amt": "1000", "tran_dtime": tran_dtime,
+        })),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Some("BankRejected"),
+    )
+    .await;
+    assert_eq!(missing["bank_rsp_code"], "404");
+
+    let payees = "/v2.0/ext/payees";
+    let payee_body = json!({"bank_code_std": "998", "account_num": recipient.account});
+    let payee = request(
+        Method::POST,
+        payees,
+        token,
+        Some(payee_body.clone()),
+        ok,
+        Some("PayeeResponse"),
+    )
+    .await;
+    let duplicate = request(
+        Method::POST,
+        payees,
+        token,
+        Some(payee_body),
+        conflict,
+        Some("Error"),
+    )
+    .await;
+    assert_eq!(duplicate["rsp_code"], "A0007");
+    let listed = request(
+        Method::GET,
+        payees,
+        token,
+        None,
+        ok,
+        Some("PayeeListResponse"),
+    )
+    .await;
+    assert_eq!(listed["res_cnt"], "1");
+    assert_eq!(listed["res_list"][0]["payee_id"], payee["payee_id"]);
+    let payee_path = format!("{payees}?payee_id={}", payee["payee_id"].as_str().unwrap());
+    request(
+        Method::DELETE,
+        &payee_path,
+        token,
+        None,
+        ok,
+        Some("Envelope"),
+    )
+    .await;
+    let listed = request(
+        Method::GET,
+        payees,
+        token,
+        None,
+        ok,
+        Some("PayeeListResponse"),
+    )
+    .await;
+    assert_eq!(listed["res_cnt"], "0");
+
+    let btid = bank_tran_id();
+    let mut payload = transfer_body(&btid, &sender.fin, &recipient.account, 1000);
+    payload["tran_dtime"] = json!(tran_dtime);
+    let withdraw = "/v2.0/transfer/withdraw/fin_num";
+    let sent = request(
+        Method::POST,
+        withdraw,
+        token,
+        Some(payload.clone()),
+        ok,
+        Some("TransferResponse"),
+    )
+    .await;
+    let replay = request(
+        Method::POST,
+        withdraw,
+        token,
+        Some(payload.clone()),
+        ok,
+        Some("TransferResponse"),
+    )
+    .await;
+    for response in [&sent, &replay] {
+        let request_id = response["request_id"].as_str().unwrap().to_owned();
+        let events = text(&api, &REQUEST_EVENTS, request_id).await;
+        assert_eq!(
+            events
+                .split(',')
+                .filter(|event| *event == "request.completed")
+                .count(),
+            1
+        );
+    }
+    assert_eq!(common::deposits::core(replay), common::deposits::core(sent));
+    payload["tran_amt"] = json!("1001");
+    let rejected = request(
+        Method::POST,
+        withdraw,
+        token,
+        Some(payload),
+        conflict,
+        Some("Error"),
+    )
+    .await;
+    assert_eq!(rejected["rsp_code"], "A0007");
+    assert_eq!(scalar(&api, &COUNT_BTID, Some(btid.clone())).await, 1);
+
+    for (token, code) in [(token, "000"), (recipient.token.as_str(), "404")] {
+        let result = request(
+            Method::POST,
+            "/v2.0/transfer/result",
+            token,
+            Some(json!({"req_list": [{"tran_no": "1", "org_bank_tran_id": btid}]})),
+            ok,
+            Some("TransferResultResponse"),
+        )
+        .await;
+        assert_eq!(result["res_list"][0]["bank_rsp_code"], code);
+    }
+
+    let products = request(
+        Method::GET,
+        "/v2.0/ext/products",
+        token,
+        None,
+        ok,
+        Some("ProductListResponse"),
+    )
+    .await;
+    assert!(
+        products["res_list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["product_type"] == "TERM")
+    );
+    let deposits = "/v2.0/ext/deposits";
+    let deposit = request(
+        Method::POST,
+        deposits,
+        token,
+        Some(common::deposits::open_payload(&api, &sender.fin, 100_000).await),
+        ok,
+        Some("DepositTranResponse"),
+    )
+    .await;
+    let deposit_id = deposit["deposit_id"].as_str().unwrap();
+    let deposit_path = format!("{deposits}/{deposit_id}");
+    let detail = request(
+        Method::GET,
+        &deposit_path,
+        token,
+        None,
+        ok,
+        Some("DepositResponse"),
+    )
+    .await;
+    assert_eq!(detail["deposit_id"], deposit_id);
+    assert_eq!(detail["balance_amt"], "100000");
+    let identity = request(
+        Method::GET,
+        &format!("/internal/v1/deposits/{deposit_id}/identity"),
+        token,
+        None,
+        ok,
+        None,
+    )
+    .await;
+    assert_eq!(identity["deposit_id"], deposit_id);
+    assert_eq!(identity["linked_account_no"], sender.account);
+    let invalid_payee = request(
+        Method::POST,
+        payees,
+        token,
+        Some(json!({"bank_code_std": "998", "account_num": identity["term_account_no"]})),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Some("PayeeRejected"),
+    )
+    .await;
+    assert_eq!(invalid_payee["bank_rsp_code"], "403");
+    let closed = request(
+        Method::POST,
+        &format!("{deposit_path}/close"),
+        token,
+        Some(common::deposits::close_payload(&api).await),
+        ok,
+        Some("DepositTranResponse"),
+    )
+    .await;
+    assert_eq!(closed["close_type"], "EARLY");
+    assert_eq!(closed["balance_amt"], "0");
+
+    let loans = "/v2.0/ext/loans";
+    let loan = request(
+        Method::POST,
+        loans,
+        token,
+        Some(json!({
+            "bank_tran_id": bank_tran_id(), "fintech_use_num": sender.fin,
+            "terms_id": "5", "tran_amt": "1000000", "tran_dtime": tran_dtime
+        })),
+        ok,
+        Some("LoanTranResponse"),
+    )
+    .await;
+    let loan_id = loan["loan_id"].as_str().unwrap();
+    let loan_path = format!("{loans}/{loan_id}");
+    let detail = request(
+        Method::GET,
+        &loan_path,
+        token,
+        None,
+        ok,
+        Some("LoanResponse"),
+    )
+    .await;
+    assert_eq!(detail["loan_id"], loan_id);
+    assert_eq!(detail["balance_amt"], "1000000");
+    let repaid = request(
+        Method::POST,
+        &format!("{loan_path}/repay"),
+        token,
+        Some(json!({
+            "bank_tran_id": bank_tran_id(), "tran_amt": "1000000", "tran_dtime": tran_dtime
+        })),
+        ok,
+        Some("LoanTranResponse"),
+    )
+    .await;
+    assert_eq!(repaid["account_state"], "09");
+    assert_eq!(repaid["balance_amt"], "0");
+
+    for path in [
+        "payees/inquire",
+        "payees/inquire",
+        "payees/register",
+        "payees/register",
+        "payees/list",
+        "payees/delete",
+        "payees/list",
+        "transfers/execute",
+        "transfers/execute",
+        "transfers/execute",
+        "transfers/results",
+        "transfers/results",
+        "deposits/products",
+        "deposits/execute",
+        "deposits/detail",
+        "deposits/identity",
+        "payees/register",
+        "deposits/execute",
+        "loans/execute",
+        "loans/detail",
+        "loans/execute",
+    ] {
+        assert_eq!(
+            received_paths.try_recv().unwrap(),
+            format!("/core/v1/{path}")
+        );
+    }
+    assert!(received_paths.try_recv().is_err());
+
+    service_server.abort();
+    core_server.abort();
+    assert!(service_server.await.unwrap_err().is_cancelled());
+    assert!(core_server.await.unwrap_err().is_cancelled());
 }
 
 async fn scalar(api: &Api, stmt: &'static SqlStmt, param: Option<String>) -> i64 {

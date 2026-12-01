@@ -1,6 +1,6 @@
 //! Customer loans with atomic disbursement and repayment.
 
-mod core;
+pub(crate) mod core;
 
 use axum::extract::{State, rejection::JsonRejection};
 use axum::http::StatusCode;
@@ -69,9 +69,14 @@ async fn read(
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "inquiry")?;
     let id = id.parse::<i64>().unwrap_or(-1);
-    let detail = core::read_detail(&state.db, &stats, id, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let detail = if let Some(client) = &state.core_client {
+        client
+            .read_loan_detail(&ctx.request_id, id, who.customer_id)
+            .await
+    } else {
+        core::read_detail(&state.db, &stats, id, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     detail
         .map(|detail| {
             let mut response = api::ok(&ctx, detail_body(&detail));
@@ -219,9 +224,12 @@ async fn respond_to_operation(
     let ctx = plan.ctx.clone();
     let request_type = plan.request_type();
     let key = plan.key.clone();
-    let attempt = core::execute(&state.db, &stats, plan)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let attempt = if let Some(client) = &state.core_client {
+        client.execute_loan(&ctx.request_id, &stats, plan).await
+    } else {
+        core::execute(&state.db, &stats, plan).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     render_operation(&ctx, &key, request_type, attempt)
 }
 

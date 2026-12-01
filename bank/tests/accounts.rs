@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration as StdDuration;
 use tokio::net::TcpListener;
+use tower::ServiceExt;
 
 const INSERT_REQUEST: SqlStmt =
     sql_stmt!("test.insert_test_request", "sql/insert_test_request.sql");
@@ -153,6 +154,23 @@ async fn accounts_work_over_core_rpc() {
     let now = api.state.clock.state().await.unwrap().business_time;
     let expected_balance = insert_rows(&api, &a.account, 2, now).await.to_string();
     let mut core_state = api.state.clone();
+    core_state.core_rpc_token = Some(String::new());
+    let response = core_rpc::router()
+        .with_state(core_state.clone())
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/core/v1/healthz")
+                .header("x-core-token", "")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(matches!(
+        CoreClient::new("http://127.0.0.1", ""),
+        Err(bank::shared::db::DbError::Config(message)) if message == "core rpc token must not be empty"
+    ));
     core_state.core_rpc_token = Some("test-core-secret".into());
 
     let rpc_requests = Arc::new(AtomicUsize::new(0));

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::shared::api::codes;
-use crate::shared::api::fields::BANK_CODE;
+use crate::shared::api::fields::{BANK_CODE, BANK_NAME};
 use crate::shared::clock::business_date;
 use crate::shared::context::RequestContext;
 use crate::shared::db::{Db, DbError, Session, SqlStmt};
@@ -29,7 +29,7 @@ pub(super) const MAX_AMOUNT: i64 = 999_999_999_999;
 const ENDPOINT: &str = "/v2.0/transfer/withdraw/fin_num";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) enum TransferRejectionReason {
+pub(crate) enum TransferRejectionReason {
     SenderNotFound,
     ReceiverNotFound,
     SameAccount,
@@ -39,7 +39,7 @@ pub(super) enum TransferRejectionReason {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct TransferCompleted {
+pub(crate) struct TransferCompleted {
     pub(super) bank_tran_id: String,
     pub(super) occurred_at: DateTime<FixedOffset>,
     pub(super) fintech_use_num: String,
@@ -56,7 +56,7 @@ pub(super) struct TransferCompleted {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct TransferRejected {
+pub(crate) struct TransferRejected {
     pub(super) bank_tran_id: String,
     pub(super) occurred_at: DateTime<FixedOffset>,
     pub(super) fintech_use_num: String,
@@ -67,21 +67,22 @@ pub(super) struct TransferRejected {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) enum TransferStoredOutcome {
+pub(crate) enum TransferStoredOutcome {
     Completed(TransferCompleted),
     Rejected(TransferRejected),
 }
 
-pub(super) struct TransferResultRecord {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TransferResultRecord {
     pub(super) org_bank_tran_id: String,
     pub(super) outcome: Option<TransferStoredOutcome>,
 }
 
-pub(super) struct TransferCommand {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TransferCommand {
     pub(super) bank_tran_id: String,
     pub(super) fintech_use_num: String,
     pub(super) tran_amt_width: usize,
-    pub(super) local_bank_name: &'static str,
     pub(super) wd_print_content: String,
     pub(super) dps_print_content: String,
     pub(super) recv_client_bank_code: String,
@@ -96,7 +97,8 @@ pub(super) struct TransferCommand {
     pub(super) now: DateTime<FixedOffset>,
 }
 
-pub(super) enum TransferAttempt {
+#[derive(Serialize, Deserialize)]
+pub(crate) enum TransferAttempt {
     Done(TransferStoredOutcome),
     Replayed(TransferStoredOutcome),
     Conflict,
@@ -107,7 +109,7 @@ fn decode_outcome(response_json: &str) -> Result<TransferStoredOutcome, DbError>
         .map_err(|e| DbError::Config(format!("transfer outcome JSON: {e}")))
 }
 
-pub(super) async fn read_results(
+pub(crate) async fn read_results(
     db: &Db,
     stats: &RequestStats,
     customer_id: i64,
@@ -134,7 +136,7 @@ pub(super) async fn read_results(
     .await
 }
 
-pub(super) async fn execute_transfer(
+pub(crate) async fn execute_transfer(
     db: &Db,
     stats: &RequestStats,
     command: TransferCommand,
@@ -321,7 +323,7 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
     } else {
         let row: Option<(i64, String, String)> =
             s.query_opt(&SELECT_RECEIVER, &[&plan.recv_client_account_num])?;
-        row.map(|(id, customer, name)| (id, customer, name, plan.local_bank_name.to_owned()))
+        row.map(|(id, customer, name)| (id, customer, name, BANK_NAME.to_owned()))
     };
     let Some((receiver_id, receiver_customer, receiver_name, receiver_bank_name)) = receiver else {
         return reject(

@@ -30,7 +30,8 @@ const TERMS: SqlStmt = sql_stmt!("loans.terms", "sql/terms.sql");
 
 pub(super) const ENDPOINT: &str = "/v2.0/ext/loans";
 
-pub(super) struct Plan {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Plan {
     pub(super) ctx: RequestContext,
     pub(super) now: DateTime<FixedOffset>,
     pub(super) customer: i64,
@@ -41,7 +42,8 @@ pub(super) struct Plan {
     pub(super) operation: Operation,
 }
 
-pub(super) enum Operation {
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Operation {
     Open {
         fin: String,
         terms: i64,
@@ -63,7 +65,7 @@ impl Plan {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct LoanDetail {
+pub(crate) struct LoanDetail {
     pub(super) id: i64,
     pub(super) fintech_use_num: String,
     pub(super) account_no: String,
@@ -77,7 +79,7 @@ pub(super) struct LoanDetail {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) enum LoanRejectionReason {
+pub(crate) enum LoanRejectionReason {
     OpeningTargetMissing,
     LoanMissing,
     IneligibleFundingAccount,
@@ -107,7 +109,7 @@ impl LoanRejectionReason {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) enum LoanStoredOutcome {
+pub(crate) enum LoanStoredOutcome {
     Completed {
         detail: LoanDetail,
         occurred_at: DateTime<FixedOffset>,
@@ -119,13 +121,14 @@ pub(super) enum LoanStoredOutcome {
     },
 }
 
-pub(super) enum Attempt {
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Attempt {
     Done(LoanStoredOutcome),
     Replayed(LoanStoredOutcome),
     Conflict,
 }
 
-pub(super) async fn read_detail(
+pub(crate) async fn read_detail(
     db: &Db,
     stats: &RequestStats,
     id: i64,
@@ -134,7 +137,7 @@ pub(super) async fn read_detail(
     db.run_in(stats, move |s| detail(s, id, customer)).await
 }
 
-pub(super) async fn execute(db: &Db, stats: &RequestStats, plan: Plan) -> Result<Attempt, DbError> {
+pub(crate) async fn execute(db: &Db, stats: &RequestStats, plan: Plan) -> Result<Attempt, DbError> {
     let plan = Arc::new(plan);
     outcome::run_with_deadlock_retry(db, stats, move |s| attempt(s, &plan)).await
 }

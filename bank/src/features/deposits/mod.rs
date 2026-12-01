@@ -1,6 +1,6 @@
 //! Term deposit products, atomic opening/closure and daily maturity settlement.
 
-mod core;
+pub(crate) mod core;
 
 pub use self::core::MaturityJob;
 
@@ -52,9 +52,14 @@ async fn identity(
         .ok()
         .filter(|_| numeric(&id))
         .unwrap_or(-1);
-    let identity = core::read_identity(&state.db, &stats, deposit_id, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let identity = if let Some(client) = &state.core_client {
+        client
+            .read_deposit_identity(&ctx.request_id, deposit_id, who.customer_id)
+            .await
+    } else {
+        core::read_identity(&state.db, &stats, deposit_id, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     let Some(identity) = identity else {
         return Err(ApiError::new(
             &ctx,
@@ -115,9 +120,12 @@ async fn products(
     who: AuthCustomer,
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "inquiry")?;
-    let rows = core::read_products(&state.db, &stats)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let rows = if let Some(client) = &state.core_client {
+        client.read_deposit_products(&ctx.request_id).await
+    } else {
+        core::read_products(&state.db, &stats).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     let mut list: Vec<Value> = Vec::new();
     for product in rows {
         if list.last().is_none_or(|v| {
@@ -156,9 +164,14 @@ async fn read(
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "inquiry")?;
     let id = id.parse::<i64>().unwrap_or(-1);
-    let detail = core::read_detail(&state.db, &stats, id, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let detail = if let Some(client) = &state.core_client {
+        client
+            .read_deposit_detail(&ctx.request_id, id, who.customer_id)
+            .await
+    } else {
+        core::read_detail(&state.db, &stats, id, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     detail
         .map(|detail| {
             let mut response = api::ok(&ctx, detail_body(&detail));
@@ -304,9 +317,12 @@ async fn respond_to_operation(
     let ctx = plan.ctx.clone();
     let request_type = plan.request_type();
     let key = plan.key.clone();
-    let attempt = core::execute(&state.db, &stats, plan)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let attempt = if let Some(client) = &state.core_client {
+        client.execute_deposit(&ctx.request_id, &stats, plan).await
+    } else {
+        core::execute(&state.db, &stats, plan).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     render_operation(&ctx, &key, request_type, attempt)
 }
 

@@ -35,7 +35,8 @@ const TERMS: SqlStmt = sql_stmt!("deposits.terms", "sql/terms.sql");
 
 pub(super) const ENDPOINT: &str = "/v2.0/ext/deposits";
 
-pub(super) struct Plan {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Plan {
     pub(super) ctx: RequestContext,
     pub(super) now: DateTime<FixedOffset>,
     pub(super) customer: i64,
@@ -46,7 +47,8 @@ pub(super) struct Plan {
     pub(super) operation: Operation,
 }
 
-pub(super) enum Operation {
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Operation {
     Open {
         fin: String,
         terms: i64,
@@ -67,7 +69,7 @@ impl Plan {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct DepositDetail {
+pub(crate) struct DepositDetail {
     pub(super) id: i64,
     pub(super) fintech_use_num: String,
     pub(super) account_no: String,
@@ -83,7 +85,7 @@ pub(super) struct DepositDetail {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) enum DepositRejectionReason {
+pub(crate) enum DepositRejectionReason {
     OpeningTargetMissing,
     DepositMissing,
     IneligibleFundingAccount,
@@ -115,7 +117,7 @@ impl DepositRejectionReason {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) enum DepositStoredOutcome {
+pub(crate) enum DepositStoredOutcome {
     Completed {
         detail: Box<DepositDetail>,
         occurred_at: DateTime<FixedOffset>,
@@ -127,19 +129,21 @@ pub(super) enum DepositStoredOutcome {
     },
 }
 
-pub(super) enum Attempt {
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Attempt {
     Done(DepositStoredOutcome),
     Replayed(DepositStoredOutcome),
     Conflict,
 }
 
-pub(super) struct Identity {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Identity {
     pub(super) term_account_no: String,
     pub(super) linked_account_no: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct ProductCatalogItem {
+pub(crate) struct ProductCatalogItem {
     pub(super) product_id: i64,
     pub(super) product_type: String,
     pub(super) product_name: String,
@@ -150,7 +154,7 @@ pub(super) struct ProductCatalogItem {
     pub(super) early_close: String,
 }
 
-pub(super) async fn read_identity(
+pub(crate) async fn read_identity(
     db: &Db,
     stats: &RequestStats,
     deposit_id: i64,
@@ -168,7 +172,7 @@ pub(super) async fn read_identity(
 
 type ProductRow = (i64, String, String, i64, Option<i64>, i64, i64, String);
 
-pub(super) async fn read_products(
+pub(crate) async fn read_products(
     db: &Db,
     stats: &RequestStats,
 ) -> Result<Vec<ProductCatalogItem>, DbError> {
@@ -202,7 +206,7 @@ pub(super) async fn read_products(
     .await
 }
 
-pub(super) async fn read_detail(
+pub(crate) async fn read_detail(
     db: &Db,
     stats: &RequestStats,
     id: i64,
@@ -211,7 +215,7 @@ pub(super) async fn read_detail(
     db.run_in(stats, move |s| detail(s, id, customer)).await
 }
 
-pub(super) async fn execute(db: &Db, stats: &RequestStats, plan: Plan) -> Result<Attempt, DbError> {
+pub(crate) async fn execute(db: &Db, stats: &RequestStats, plan: Plan) -> Result<Attempt, DbError> {
     let plan = Arc::new(plan);
     outcome::run_with_deadlock_retry(db, stats, move |s| attempt(s, &plan)).await
 }

@@ -5,7 +5,7 @@
 //! affected accounts in ascending ID order, check status, balance and the daily limit,
 //! post through the ledger, record the outcome and its outbox event, commit.
 
-mod core;
+pub(crate) mod core;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -264,7 +264,6 @@ async fn withdraw(
         bank_tran_id: req.bank_tran_id,
         fintech_use_num: req.fintech_use_num,
         tran_amt_width: req.tran_amt.len(),
-        local_bank_name: BANK_NAME,
         wd_print_content: req.wd_print_content,
         dps_print_content: req.dps_print_content,
         recv_client_bank_code: req.recv_client_bank_code,
@@ -277,10 +276,15 @@ async fn withdraw(
         ctx: ctx.clone(),
         now,
     };
-    match core::execute_transfer(&state.db, &stats, command).await {
-        Ok(attempt) => respond(&ctx, attempt),
-        Err(e) => Err(map_db_error(&ctx, &e)),
+    let attempt = if let Some(client) = &state.core_client {
+        client
+            .execute_transfer(&ctx.request_id, &stats, command)
+            .await
+    } else {
+        core::execute_transfer(&state.db, &stats, command).await
     }
+    .map_err(|e| map_db_error(&ctx, &e))?;
+    respond(&ctx, attempt)
 }
 
 #[derive(Debug, Deserialize)]
@@ -309,9 +313,14 @@ async fn result(
         .into_iter()
         .map(|item| (item.tran_no, item.org_bank_tran_id))
         .unzip();
-    let records = core::read_results(&state.db, &stats, who.customer_id, org_bank_tran_ids)
-        .await
-        .map_err(|e| map_db_error(&ctx, &e))?;
+    let records = if let Some(client) = &state.core_client {
+        client
+            .read_transfer_results(&ctx.request_id, who.customer_id, org_bank_tran_ids)
+            .await
+    } else {
+        core::read_results(&state.db, &stats, who.customer_id, org_bank_tran_ids).await
+    }
+    .map_err(|e| map_db_error(&ctx, &e))?;
     let list: Vec<Value> = tran_nos
         .into_iter()
         .zip(records)

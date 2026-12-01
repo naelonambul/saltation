@@ -20,11 +20,15 @@
     "bank/src/features/loans/mod.rs",
     "bank/src/features/accounts/core.rs",
     "bank/src/features/accounts/mod.rs",
+    "bank/src/features/payees/core.rs",
+    "bank/src/features/payees/mod.rs",
+    "bank/src/shared/context/mod.rs",
     "bank/src/core_rpc/mod.rs",
     "bank/src/lib.rs",
     "bank/src/app.rs",
     "bank/src/main.rs",
     "bank/tests/accounts.rs",
+    "bank/tests/transfers.rs",
     "bank/tests/common/mod.rs",
     "bank/tests/listeners.rs",
     "bank/tests/driver_bench.rs",
@@ -33,10 +37,10 @@
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:4e69b2fd6a606197bbcfa12395864937947cef86fddb0456995e463d405387e6",
+      "sha256": "sha256:80290a568b8baf215e65d031196ed819031f06f18fd40bc860e0c8a59c634f45",
       "by": "naelonambul",
-      "at": "2026-12-01T12:48:22Z",
-      "write_scope_sha256": "sha256:c5a11f6c3840412fca30148166862a542fa98a2f80cb4c54e1acdeea816e9c3e",
+      "at": "2026-12-01T13:11:34Z",
+      "write_scope_sha256": "sha256:75f393379e3e9b058becb2c84027dc0e320dd4d4612294a7f939bd7b02a99887",
       "note": "\uc2b9\uc778"
     }
   ]
