@@ -1,5 +1,6 @@
 use super::{
     binding::Binding,
+    cgroup,
     docker::{self, BANK, Containers, CpuRatio},
     engine,
     events::{self, Events, Shared},
@@ -36,6 +37,7 @@ impl Default for Schedule {
 pub(super) struct Audit {
     pub(super) client: Client,
     pub(super) project: String,
+    pub(super) edge: Option<String>,
     pub(super) before: Value,
     pub(super) incomplete: Vec<String>,
     pub(super) violations: Vec<String>,
@@ -47,10 +49,16 @@ pub(super) struct Audit {
 }
 
 impl Audit {
-    pub(super) fn new(client: Client, project: String, schedule: Schedule) -> Self {
+    pub(super) fn new(
+        client: Client,
+        project: String,
+        schedule: Schedule,
+        edge: Option<String>,
+    ) -> Self {
         Self {
             client,
             project,
+            edge,
             before: Value::Null,
             incomplete: Vec::new(),
             violations: Vec::new(),
@@ -148,8 +156,13 @@ impl Audit {
         let list = engine::get(&self.client, "/containers/json?all=1").await?;
         let mut candidates = BTreeMap::new();
         for row in list.as_array().context("invalid Docker inventory")? {
-            if let Some(issue) = docker::inventory_row(row, &mut candidates, &self.project, phase)?
-            {
+            if let Some(issue) = docker::inventory_row(
+                row,
+                &mut candidates,
+                &self.project,
+                phase,
+                self.edge.as_deref(),
+            )? {
                 gap(&mut self.incomplete, issue);
             }
         }
@@ -180,7 +193,16 @@ impl Audit {
             };
             let record = engine::get(&self.client, &format!("/containers/{id}/json"))
                 .await
-                .and_then(|raw| docker::inspect_record(&raw, id, name, member, &self.project));
+                .and_then(|raw| {
+                    docker::inspect_record(
+                        &raw,
+                        id,
+                        name,
+                        member,
+                        &self.project,
+                        self.edge.as_deref(),
+                    )
+                });
             match record {
                 Ok(record) => {
                     containers.insert(member.clone(), record);
@@ -191,7 +213,7 @@ impl Audit {
                 ),
             }
         }
-        for member in docker::required_members() {
+        for member in docker::required_members(self.edge.as_deref()) {
             if !candidates.contains_key(&member) {
                 gap(
                     &mut self.incomplete,
@@ -204,7 +226,29 @@ impl Audit {
             let revision = docker::bank_image_revision(&self.client, image).await;
             bank["image_revision"] = json!(revision);
         }
-        let route = docker::oracle_route(&self.client, &self.project, &containers).await;
+        let classic = self.edge.is_some();
+        let mut endpoints = Value::Null;
+        let route = docker::oracle_route(
+            &self.client,
+            &self.project,
+            &containers,
+            classic,
+            &mut endpoints,
+        )
+        .await;
+        if classic {
+            snapshot["classic_endpoints"] = endpoints;
+            snapshot["driver_cgroup"] =
+                cgroup::read(std::process::id().into(), None).unwrap_or_default();
+            if self.architecture.as_deref() != Some("aarch64")
+                || !cfg!(all(target_os = "linux", target_arch = "aarch64"))
+            {
+                gap(
+                    &mut self.incomplete,
+                    "Classic qualification requires an ARM64 Linux Docker host and native operator.",
+                );
+            }
+        }
         snapshot["oracle_data_network_id"] = json!(route);
         snapshot["observed_end_unix_ns"] = json!(unix_time());
         self.check_snapshot(
@@ -235,6 +279,22 @@ impl Audit {
         let mut cpu = Some(CpuRatio::new(0, 1));
         let mut memory = 0i128;
         let (mut cpu_complete, mut memory_complete) = (complete, complete);
+        let classic = self.edge.is_some();
+        if classic {
+            if let Some((driver_cpu, driver_memory)) = effective_limits(&snapshot["driver_cgroup"])
+            {
+                cpu = Some(driver_cpu);
+                memory = i128::from(driver_memory);
+            } else {
+                gap(
+                    &mut self.incomplete,
+                    format!(
+                        "{phase}: Classic native driver cgroup evidence is unavailable or has incorrect limits."
+                    ),
+                );
+                (cpu_complete, memory_complete) = (false, false);
+            }
+        }
         for (member, container) in containers {
             if container["running"] != true {
                 self.violations
@@ -250,6 +310,36 @@ impl Audit {
             {
                 self.violations
                     .push(format!("{phase}: {member} health is {health}."));
+            }
+            if classic {
+                if member.starts_with("saltation/") && container["ports_private"] != true {
+                    self.violations.push(format!(
+                        "{phase}: {member} does not have private network ports."
+                    ));
+                }
+                match effective_limits(&container["effective_cgroup"]) {
+                    Some((limit, bytes))
+                        if container["cpu_limit_vcpu"]
+                            .as_f64()
+                            .is_some_and(|configured| {
+                                (configured - limit.vcpu()).abs() < 0.000_001
+                            })
+                            && container["memory_limit_bytes"].as_u64() == Some(bytes) =>
+                    {
+                        cpu = cpu.and_then(|sum| sum.add(limit));
+                        memory += i128::from(bytes);
+                    }
+                    _ => {
+                        gap(
+                            &mut self.incomplete,
+                            format!(
+                                "{phase}: {member} lacks matching configured and effective cgroup limits."
+                            ),
+                        );
+                        (cpu_complete, memory_complete) = (false, false);
+                    }
+                }
+                continue;
             }
             if !member.starts_with("saltation/") {
                 continue;
@@ -278,7 +368,11 @@ impl Audit {
             if cpu_complete {
                 snapshot["cpu_limit_vcpu"] = json!(cpu.vcpu());
             }
-            if cpu.exceeds(CPU_BUDGET) {
+            if classic && cpu.numerator * 100 > cgroup::CPU_BUDGET_HUNDREDTHS * cpu.denominator {
+                self.violations.push(format!(
+                    "{phase}: Classic CPU limits including the driver and edge exceed 3.90 vCPU."
+                ));
+            } else if !classic && cpu.exceeds(CPU_BUDGET) {
                 self.violations.push(format!(
                     "{phase}: Saltation CPU limits total {} vCPU (> {CPU_BUDGET}).",
                     cpu.vcpu()
@@ -300,7 +394,9 @@ impl Audit {
                 );
             }
         }
-        if memory > MEMORY_BUDGET {
+        if classic && memory > cgroup::MEMORY_BUDGET {
+            self.violations.push(format!("{phase}: Classic memory limits including the driver and edge exceed the approved budget."));
+        } else if !classic && memory > MEMORY_BUDGET {
             self.violations.push(format!(
                 "{phase}: Saltation memory limits total {memory} bytes (> 14 GiB)."
             ));
@@ -308,6 +404,12 @@ impl Audit {
     }
 
     pub(super) fn compare(&mut self, after: &Value) -> BTreeMap<String, BTreeSet<String>> {
+        if self.edge.is_some() && self.before["driver_cgroup"] != after["driver_cgroup"] {
+            gap(
+                &mut self.incomplete,
+                "Classic driver cgroup identity or quotas changed during the run.",
+            );
+        }
         let mut ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let before = &self.before["containers"];
         let after = &after["containers"];
@@ -340,7 +442,17 @@ impl Audit {
                         .push(format!("{member} changed {field} during the run."));
                 }
             }
-            if member.starts_with("saltation/") {
+            if self.edge.is_some() {
+                for field in ["effective_cgroup", "network_ipv4", "ports_private"] {
+                    if first[field] != last[field] {
+                        gap(
+                            &mut self.incomplete,
+                            format!("{member} changed {field} during the run."),
+                        );
+                    }
+                }
+            }
+            if self.edge.is_some() || member.starts_with("saltation/") {
                 for field in [
                     "cpu_limit_ratio",
                     "memory_limit_bytes",
@@ -358,6 +470,17 @@ impl Audit {
         }
         ids
     }
+}
+
+fn effective_limits(group: &Value) -> Option<(CpuRatio, u64)> {
+    let ratio = group["cpu_limit_ratio"].as_array()?;
+    let [quota, period] = ratio.as_slice() else {
+        return None;
+    };
+    Some((
+        CpuRatio::new(quota.as_u64()?.into(), period.as_u64()?.into()),
+        group["memory_limit_bytes"].as_u64()?,
+    ))
 }
 
 fn unix_time() -> Option<u64> {

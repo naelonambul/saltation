@@ -1,0 +1,49 @@
+x-full-quorum: &full-quorum
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093,2@kafka2:9093,3@kafka3:9093
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+
+services:
+  kafka:
+    environment: *full-quorum
+  kafka2:
+    extends: {file: classic.yml, service: kafka}
+    environment:
+      <<: *full-quorum
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka2:9092
+    volumes: [kafka2_data:/var/lib/kafka/data]
+  kafka3:
+    extends: {file: classic.yml, service: kafka}
+    environment:
+      <<: *full-quorum
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka3:9092
+    volumes: [kafka3_data:/var/lib/kafka/data]
+  namenode:
+    volumes:
+      - ../hadoop/hdfs-three-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+  datanode2:
+    extends: {file: classic.yml, service: datanode}
+    volumes: [datanode2_data:/data/data]
+  datanode3:
+    extends: {file: classic.yml, service: datanode}
+    volumes: [datanode3_data:/data/data]
+  nodemanager2:
+    extends: {file: classic.yml, service: nodemanager}
+    hostname: nodemanager2
+  nodemanager3:
+    extends: {file: classic.yml, service: nodemanager}
+    hostname: nodemanager3
+  bronze:
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092,kafka2:9092,kafka3:9092
+    volumes:
+      - ../hadoop/hdfs-three-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+
+volumes:
+  kafka2_data: {}
+  kafka3_data: {}
+  datanode2_data: {}
+  datanode3_data: {}

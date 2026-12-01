@@ -504,12 +504,34 @@
       ]
     },
     {
+      "id": "compose-classic-config",
+      "group": "oracle",
+      "argv": [
+        "scripts/dev/check-classic-compose.sh"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 120,
+      "paths": [
+        "infra/compose/**",
+        "infra/hadoop/**",
+        "infra/kafka/**",
+        "pipelines/saltation_pipelines/bronze_yarn.py",
+        "scripts/dev/check-classic-compose.sh"
+      ],
+      "requires": [
+        "bash",
+        "docker",
+        "python3"
+      ]
+    },
+    {
       "id": "compose-budget",
       "group": "oracle",
       "argv": [
         "python3",
         "scripts/ops/check_compose_budget.py",
-        "static"
+        "static",
+        "--classic"
       ],
       "cwd": ".",
       "timeout_seconds": 120,

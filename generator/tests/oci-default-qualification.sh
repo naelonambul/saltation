@@ -6,13 +6,20 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 helpers="$root/generator/tests/default_qualification"
 mode=${1:-}
 shift || true
+topology=base
+if [[ "${1:-}" == --classic ]]; then
+  topology=classic
+  shift
+fi
 
-if [[ "$mode" == verify && $# == 1 ]]; then
+if [[ "$mode" == verify && "$topology" == base && $# == 1 ]]; then
   exec python3 -B "$helpers/evidence.py" verify "$1"
 fi
 
-if [[ $# != 5 || ! "$mode" =~ ^(preflight|qualify|smoke|fault-outbox)$ ]]; then
-  printf 'Usage: %s {preflight|qualify|smoke|fault-outbox} PROJECT IMAGE@sha256:DIGEST FIRST_DATE EVIDENCE_DIR CONNECTOR\n' "$0" >&2
+if [[ $# != 5 || ! "$mode" =~ ^(preflight|qualify|smoke|fault-outbox)$ ||
+      ( "$topology" == classic && "$mode" == fault-outbox ) ]]; then
+  printf 'Usage: %s {preflight|qualify|smoke} [--classic] PROJECT IMAGE@sha256:DIGEST FIRST_DATE EVIDENCE_DIR CONNECTOR\n' "$0" >&2
+  printf '       %s fault-outbox PROJECT IMAGE@sha256:DIGEST FIRST_DATE EVIDENCE_DIR CONNECTOR\n' "$0" >&2
   printf '       %s verify EVIDENCE_DIR\n' "$0" >&2
   exit 2
 fi
@@ -33,6 +40,10 @@ if [[ "$mode" =~ ^(qualify|fault-outbox)$ && ( "$(uname -s)" != Linux || "$(unam
   printf 'OCI qualification requires an ARM64 Linux host.\n' >&2
   exit 2
 fi
+if [[ "$topology" == classic && "$mode" == smoke && "$(uname -s)" != Linux ]]; then
+  printf 'Classic smoke requires Linux access to the private Compose network.\n' >&2
+  exit 2
+fi
 
 mkdir -m 700 "$evidence"
 evidence=$(cd "$evidence" && pwd)
@@ -41,6 +52,10 @@ runtime=$(mktemp -d)
 env_file="$runtime/env"
 export SALTATION_OCI_GENERATOR_IMAGE="$image"
 base=(docker compose -p "$project" --env-file "$env_file" -f "$root/infra/compose/compose.yml" --profile local --profile tools)
+if [[ "$topology" == classic ]]; then
+  base+=(-f "$root/infra/compose/classic.yml" -f "$root/infra/compose/classic-bank.yml"
+    -f "$root/infra/compose/classic-limits.yml" -f "$root/infra/compose/classic-test.yml")
+fi
 if [[ "$mode" == smoke && -n "${SALTATION_QUALIFICATION_SMOKE_OVERLAY:-}" ]]; then
   base+=(-f "$SALTATION_QUALIFICATION_SMOKE_OVERLAY")
 fi
@@ -96,7 +111,7 @@ export SALTATION_ARGON2_P_COST=1 SALTATION_ARGON2_CONCURRENCY=3 SALTATION_MAINTE
 export IGGY_HTTP_URL=
 
 preflight_candidate=("${base[@]}" -f "$root/infra/compose/oci-generator.yml")
-python3 -B "$helpers/evidence.py" preflight "$image" "$evidence" "${base[@]}" -- "${preflight_candidate[@]}"
+python3 -B "$helpers/evidence.py" preflight "$image" "$evidence" "$topology" "${base[@]}" -- "${preflight_candidate[@]}"
 if [[ "$mode" == preflight ]]; then exit 0; fi
 
 exec 9>"${TMPDIR:-/tmp}/saltation-qualification.lock"
@@ -106,20 +121,38 @@ python3 -B "$helpers/evidence.py" inventory "$project" "$connector" "$mode"
 docker events --filter "label=com.docker.compose.project=$project" --format '{{json .}}' >"$runtime/events" 9>&- &
 event_pid=$!
 printf '%s\n' "$project" >"$evidence/project.txt"
+if [[ "$topology" == classic ]]; then
+  "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 300 kafka
+  "${compose[@]}" exec -T kafka bash /opt/saltation/ensure-bank-topic.sh kafka:9092 bank_events 1
+  "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
+    --bootstrap-server kafka:9092 --topic bank_events --time -1 >"$evidence/kafka-before.txt"
+  grep -Fxq 'bank_events:0:0' "$evidence/kafka-before.txt"
+fi
 "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 3600 "${servers[@]}"
 "${compose[@]}" ps -a --format json >"$evidence/services.jsonl"
 docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}' >"$evidence/volumes.txt"
 docker network ls --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Name}}' >"$evidence/networks.txt"
 
 budget=(python3 -B "$root/scripts/ops/check_compose_budget.py" runtime --project "$project" --effective --external-connector "$connector")
+if [[ "$topology" == classic ]]; then budget+=(--classic); fi
 if [[ "$mode" == qualify ]]; then
   python3 -B "$helpers/evidence.py" normalize-cpu "$evidence" "$project" "${compose[@]}"
   "${budget[@]}" --plan-driver generator >"$evidence/budget-before.txt"
 fi
-endpoint=$("${compose[@]}" port bank 8081)
-if [[ ! "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
-  printf 'Bank listener must be loopback-only.\n' >&2
-  exit 1
+if [[ "$topology" == classic ]]; then
+  bank_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${project}_internal\").IPAddress}}" \
+    "$("${compose[@]}" ps -q bank)")
+  endpoint="$bank_ip:8081"
+  for probe in clock outbox; do
+    curl --noproxy '*' --fail --silent --show-error --max-time 10 \
+      "http://$endpoint/internal/v1/$probe" >/dev/null
+  done
+else
+  endpoint=$("${compose[@]}" port bank 8081)
+  if [[ ! "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+    printf 'Bank listener must be loopback-only.\n' >&2
+    exit 1
+  fi
 fi
 run_id=$project
 customers=20000
@@ -163,5 +196,23 @@ if [[ "$mode" == fault-outbox ]]; then log_host=relay-mongo; fi
 "${compose[@]}" exec -T -e "QUALIFICATION_RUN=$run_id" -e "QUALIFICATION_LOG_HOST=$log_host" \
   mongo mongosh --quiet --nodb --eval "$(cat "$helpers/truth.js")" >"$evidence/truth.txt"
 python3 -B "$helpers/evidence.py" oracle "$evidence" "${compose[@]}"
+if [[ "$topology" == classic ]]; then
+  "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
+    --bootstrap-server kafka:9092 --topic bank_events --time -1 >"$evidence/kafka-after.txt"
+  "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
+    --bootstrap-server kafka:9092 --topic bank_events --time -2 >"$evidence/kafka-earliest.txt"
+  grep -Fxq 'bank_events:0:0' "$evidence/kafka-earliest.txt"
+  kafka_end=$(cat "$evidence/kafka-after.txt")
+  [[ "$kafka_end" =~ ^bank_events:0:([1-9][0-9]*)$ ]]
+  "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server kafka:9092 --topic bank_events --partition 0 --offset earliest \
+    --max-messages "${BASH_REMATCH[1]}" --timeout-ms 30000 \
+    --formatter-property print.key=true --formatter-property print.value=false >"$evidence/kafka-ids.txt"
+  "${compose[@]}" exec -T mongo mongosh --quiet --nodb --eval '
+    const password = encodeURIComponent(process.env.MONGO_BANK_PASSWORD);
+    const bank = new Mongo("mongodb://bank:" + password + "@127.0.0.1:27017/bank_logs");
+    for (const row of bank.getDB("bank_logs").events.find({}, {_id: 1})) print(row._id);
+  ' >"$evidence/mongo-event-ids.txt"
+fi
 [[ "$monitor_status" == 0 ]]
 python3 -B "$helpers/evidence.py" verify "$evidence"

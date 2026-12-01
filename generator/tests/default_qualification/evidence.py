@@ -23,7 +23,7 @@ def write(path, filename, value):
     (path / filename).write_text(json.dumps(value, indent=2) + "\n")
 
 
-def preflight(image, directory, *commands):
+def preflight(image, directory, topology, *commands):
     path = Path(directory)
     pivot = commands.index("--")
     reference, candidate = commands[:pivot], commands[pivot + 1 :]
@@ -45,9 +45,12 @@ def preflight(image, directory, *commands):
     rendered = json.loads(output(*candidate, "config", "--format", "json"))
     for config in (expected, rendered):
         for name, service in config["services"].items():
+            ports = service.get("ports", [])
             require(
-                all(port.get("host_ip") == "127.0.0.1" for port in service.get("ports", [])),
-                f"non-loopback port found on {name}",
+                not ports and service.get("network_mode") != "host"
+                if topology == "classic"
+                else all(port.get("host_ip") == "127.0.0.1" for port in ports),
+                f"unexpected published port on {name}",
             )
         for name, volume in config["volumes"].items():
             require(
@@ -57,6 +60,18 @@ def preflight(image, directory, *commands):
     base = expected["services"].pop("generator")
     rust = rendered["services"].pop("generator")
     require(expected == rendered, "generator overlay changed the server stack")
+    if topology == "classic":
+        services = rendered["services"]
+        bank = services["bank"]
+        require(
+            "kafka" in services
+            and "classic_data" in bank["networks"]
+            and "internal" in bank["networks"]
+            and "classic_data" in services["kafka"]["networks"]
+            and bank["environment"].get("KAFKA_BOOTSTRAP_SERVERS") == "kafka:9092"
+            and bank["environment"].get("KAFKA_TOPIC") == "bank_events",
+            "Bank does not resolve to the dedicated Classic topic",
+        )
     require(
         rust["image"] == image and rust["platform"] == platform and "build" not in rust,
         "overlay does not select the immutable Rust runtime",
@@ -71,7 +86,14 @@ def preflight(image, directory, *commands):
     write(
         path,
         "image.json",
-        {"ref": image, "platform": platform, "id": image_id, "user": user, "limits": limits},
+        {
+            "ref": image,
+            "platform": platform,
+            "id": image_id,
+            "user": user,
+            "limits": limits,
+            "topology": topology,
+        },
     )
     print("qualification preflight passed")
 
@@ -375,6 +397,25 @@ EXIT SUCCESS
 def verify(directory):
     path = Path(directory)
     workload = read(path, "workload.json")
+    image = read(path, "image.json")
+    if image.get("topology") == "classic":
+        before = (path / "kafka-before.txt").read_text().strip()
+        earliest = (path / "kafka-earliest.txt").read_text().strip()
+        after = (path / "kafka-after.txt").read_text().strip()
+        offset = fullmatch(r"bank_events:0:([1-9][0-9]*)", after)
+        require(
+            before == earliest == "bank_events:0:0" and offset,
+            "Classic Kafka topic did not advance from an empty log",
+        )
+        kafka_ids = (path / "kafka-ids.txt").read_text().splitlines()
+        mongo_ids = (path / "mongo-event-ids.txt").read_text().splitlines()
+        require(
+            len(kafka_ids) == int(offset[1])
+            and len(mongo_ids) == len(set(mongo_ids))
+            and all(fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", item) for item in mongo_ids)
+            and set(kafka_ids) == set(mongo_ids),
+            "Classic Kafka and MongoDB event IDs differ",
+        )
     require((path / "driver-exit.txt").read_text().strip() == "0", "generator container failed")
     files = ("events.jsonl", "samples.jsonl")
     events_data, samples = [
@@ -561,6 +602,21 @@ def verify(directory):
         require(len(personas - {"unclassified"}) == 4, "all four personas must complete activity")
         for name in ("budget-before.txt", "budget-active.txt"):
             require((path / name).stat().st_size > 0, "effective quota evidence missing")
+        if image.get("topology") == "classic":
+            services = {"oracle", "mongo", "bank", "web", "alloy", "loki", "prometheus", "grafana", "kafka"}
+            for name, members in (
+                ("budget-before.txt", services),
+                ("budget-active.txt", services | {"generator"}),
+            ):
+                *rows, summary_line = (path / name).read_text().splitlines()
+                audited = {row.split(": effective ", 1)[0] for row in rows}
+                require(
+                    fullmatch(r"classic-generator: [0-9]+(?:[./][0-9]+)? vCPU, [0-9]+ bytes", summary_line)
+                    and len(rows) == len(audited) == len(members) + 1
+                    and members < audited
+                    and all(": effective " in row for row in rows),
+                    "Classic generator effective quota audit did not pass",
+                )
         require(all("host_mem_available" in item for item in samples), "OCI host headroom evidence missing")
     first_backfill = next((item["at"] for item in samples if item["seeded"]), None)
     require(first_backfill is not None, "durable seed completion boundary was not observed")
@@ -574,7 +630,7 @@ def verify(directory):
         {
             "status": "passed",
             "mode": workload["mode"],
-            "image": read(path, "image.json")["ref"],
+            "image": image["ref"],
             "closes": closes,
             "ledger": oracle_totals,
             "credited": summary["credit"],

@@ -4,6 +4,7 @@
 //! `_id = event_id` makes a repeated insert a no-op (duplicate keys ignored).
 
 pub mod iggy;
+pub mod kafka;
 
 use std::time::Duration;
 
@@ -36,6 +37,8 @@ pub enum RelayError {
     Mongo(#[from] mongodb::error::Error),
     #[error("iggy: {0}")]
     Iggy(#[from] iggy::IggyError),
+    #[error("kafka: {0}")]
+    Kafka(#[from] rdkafka::error::KafkaError),
     #[error("event JSON: {0}")]
     Json(String),
 }
@@ -100,6 +103,30 @@ pub async fn relay_once_with_sink(
     iggy: Option<&iggy::IggySink>,
     delete: bool,
 ) -> Result<usize, RelayError> {
+    relay_batch(db, events, iggy.map(SecondarySink::Iggy), delete).await
+}
+
+pub async fn relay_once_with_kafka(
+    db: &Db,
+    events: &Collection<Document>,
+    kafka: &kafka::KafkaSink,
+    delete: bool,
+) -> Result<usize, RelayError> {
+    relay_batch(db, events, Some(SecondarySink::Kafka(kafka)), delete).await
+}
+
+#[derive(Clone, Copy)]
+enum SecondarySink<'a> {
+    Iggy(&'a iggy::IggySink),
+    Kafka(&'a kafka::KafkaSink),
+}
+
+async fn relay_batch(
+    db: &Db,
+    events: &Collection<Document>,
+    sink: Option<SecondarySink<'_>>,
+    delete: bool,
+) -> Result<usize, RelayError> {
     let rows: Vec<(String, String)> = db
         .run(|s| s.query_all(&SELECT_BATCH, &[&BATCH_SIZE]))
         .await?;
@@ -119,12 +146,22 @@ pub async fn relay_once_with_sink(
         Err(e) if only_duplicates(&e) => {}
         Err(e) => return Err(e.into()),
     }
-    if let Some(sink) = iggy {
-        if let Err(e) = sink.publish_batch(&rows).await {
-            metrics::counter!("bank_outbox_iggy_errors_total").increment(1);
-            return Err(e.into());
+    match sink {
+        Some(SecondarySink::Iggy(sink)) => {
+            if let Err(e) = sink.publish_batch(&rows).await {
+                metrics::counter!("bank_outbox_iggy_errors_total").increment(1);
+                return Err(e.into());
+            }
+            metrics::counter!("bank_outbox_iggy_delivered_total").increment(rows.len() as u64);
         }
-        metrics::counter!("bank_outbox_iggy_delivered_total").increment(rows.len() as u64);
+        Some(SecondarySink::Kafka(sink)) => {
+            if let Err(e) = sink.publish_batch(&rows).await {
+                metrics::counter!("bank_outbox_kafka_errors_total").increment(1);
+                return Err(e.into());
+            }
+            metrics::counter!("bank_outbox_kafka_delivered_total").increment(rows.len() as u64);
+        }
+        None => {}
     }
     if !delete {
         return Ok(0);
@@ -148,10 +185,15 @@ pub async fn run(db: Db, mongo_uri: String) {
 }
 
 pub async fn run_with_iggy(db: Db, mongo_uri: String, iggy_sink: Option<iggy::IggySink>) {
-    tokio::join!(
-        sample_backlog(&db),
-        deliver(&db, &mongo_uri, iggy_sink.as_ref())
-    );
+    run_with_secondary(&db, &mongo_uri, iggy_sink.as_ref().map(SecondarySink::Iggy)).await;
+}
+
+pub async fn run_with_kafka(db: Db, mongo_uri: String, kafka_sink: kafka::KafkaSink) {
+    run_with_secondary(&db, &mongo_uri, Some(SecondarySink::Kafka(&kafka_sink))).await;
+}
+
+async fn run_with_secondary(db: &Db, mongo_uri: &str, sink: Option<SecondarySink<'_>>) {
+    tokio::join!(sample_backlog(db), deliver(db, mongo_uri, sink));
 }
 
 async fn sample_backlog(db: &Db) {
@@ -166,7 +208,7 @@ async fn sample_backlog(db: &Db) {
     }
 }
 
-async fn deliver(db: &Db, mongo_uri: &str, iggy: Option<&iggy::IggySink>) {
+async fn deliver(db: &Db, mongo_uri: &str, sink: Option<SecondarySink<'_>>) {
     let mut backoff = Duration::from_millis(500);
     let mut events: Option<Collection<Document>> = None;
     loop {
@@ -187,7 +229,7 @@ async fn deliver(db: &Db, mongo_uri: &str, iggy: Option<&iggy::IggySink>) {
         let Some(collection) = events.as_ref() else {
             continue;
         };
-        match relay_once_with_sink(db, collection, iggy, true).await {
+        match relay_batch(db, collection, sink, true).await {
             Ok(0) => {
                 backoff = Duration::from_millis(500);
                 tokio::time::sleep(IDLE_POLL).await;

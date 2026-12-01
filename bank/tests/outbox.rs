@@ -406,3 +406,49 @@ async fn dual_sink_outage_and_recovery() {
         .count();
     assert_eq!(matched, 60, "every event reached Iggy after recovery");
 }
+
+#[tokio::test]
+async fn kafka_failure_keeps_outbox_rows_until_acknowledged_retry() {
+    use bank::features::outbox_relay::kafka::{KafkaConfig, KafkaSink};
+    use rdkafka::error::RDKafkaErrorCode;
+    use rdkafka::mocking::MockCluster;
+    use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
+
+    let cluster = MockCluster::new(1).expect("mock Kafka cluster");
+    let topic = "bank_events";
+    cluster.create_topic(topic, 1, 1).expect("topic");
+    let sink = KafkaSink::new(KafkaConfig {
+        bootstrap_servers: cluster.bootstrap_servers(),
+        topic: topic.to_owned(),
+    })
+    .expect("producer");
+    let api = api().await;
+    let events = collection().await;
+    drain(&api, &events).await;
+    let req_ids = login_attempts(&api, 30).await;
+
+    cluster.request_errors(
+        RDKafkaApiKey::Produce,
+        &[
+            RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR,
+            RDKafkaRespErr::RD_KAFKA_RESP_ERR_INVALID_RECORD,
+        ],
+    );
+    let error = outbox_relay::relay_once_with_kafka(&api.state.db, &events, &sink, true)
+        .await
+        .expect_err("Kafka rejection must fail the batch");
+    assert!(matches!(
+        error,
+        outbox_relay::RelayError::Kafka(error)
+            if error.rdkafka_error_code() == Some(RDKafkaErrorCode::InvalidRecord)
+    ));
+    assert_eq!(outbox_count(&api).await, 60);
+    assert_eq!(mongo_count(&events, &req_ids).await, 60);
+
+    let delivered = outbox_relay::relay_once_with_kafka(&api.state.db, &events, &sink, true)
+        .await
+        .expect("recovered relay");
+    assert_eq!(delivered, 60);
+    assert_eq!(outbox_count(&api).await, 0);
+    assert_eq!(mongo_count(&events, &req_ids).await, 60);
+}

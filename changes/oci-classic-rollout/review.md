@@ -1,0 +1,17 @@
+# OCI Classic rollout review
+
+Reviewed implementation commit `467e7f032e9077690f8fb73fc381fbe661dc9328` against `REVIEW.md`, the product baseline and approved plan SHA-256 `f3c06b61408c1a373b3cd91e1f066adf964e2848635a6df5f0a584214f0e9ecd`.
+
+## Verification
+
+- On the Mac mini, `python3 scripts/repo.py status --change oci-classic-rollout` passed with `readiness=ready`. The complete `python3 scripts/repo.py verify --change oci-classic-rollout --full` run passed all 29 checks on the clean implementation commit. Evidence is in `.evidence/20261201T004304712446Z/evidence.json`. The Rust loadtest lint and unit and CLI contract checks included the private endpoint and inventory cases. All Cargo execution was serial with one build job.
+- The private ARM64 OCI Rust generator run passed over nine business days with 20,000 customers. Kafka and MongoDB event IDs reconciled, all nine daily closes had zero mismatches, and the project stayed inside the effective host budget. Evidence is in `.evidence/benchmarks/oci-classic-rollout/oci-private-classic.0WsKTT/classic-1130221357/`.
+- The capped OCI Kafka and Bronze recovery test previously passed. Spark resumed the HDFS checkpoint from 23 to 25. A full replay retained snapshot `5067347274836587856`, and MongoDB, Kafka and Bronze reconciled all 25 events. The three-node proof verified Kafka quorum, HDFS replication and YARN placement and recovery after loss of one worker in each service. Evidence is in `.evidence/benchmarks/oci-classic-rollout/e2e.ubKoWD/` and its adjacent `topology/` directory.
+- The private ARM64 OCI transfer run `20261201T003653Z-b0336bf9c3dd` completed all dispatch windows and exercised synthetic daily close. N-1 and N-2 passed including N-5. The monitored project and external connector had zero lifecycle events, violations or evidence gaps. The pre-run and post-run resource settings matched the Classic profile. The run used the reviewed Rust binary. The final wrapper’s additional fixture, locking, Kafka leader and shared cgroup checks were replayed read-only against the same fixture. Evidence is in `.evidence/benchmarks/oci-classic-rollout/transfer-1201002416/`.
+
+## Findings
+
+1. **Important — N-3 qualification is incomplete.** At the 100 TPS offered-load step two scheduled dispatches were missed. The 200 TPS step dispatched every slot and returned seven HTTP 503 responses. A targeted read-only lookup found no stored request outcome or postings for those requests. Pool saturation was observed in that window, and the request-specific cause could not be established. Keep the N-5 requirement and incomplete verdict until a repeat can produce complete proof.
+2. **Acted on — fixture safety and evidence.** Independent review identified invalid Docker empty-list handling, potential shared Oracle or MongoDB routing, an unverified Kafka leader and limits handoff, shared ancestor bounds and unchecked duplicate launch. The runner checks owned fixture resources and routing, verifies the Kafka leader and in-sync replica, locks the project, and attests monitored before and after quotas against the resolved Classic profile. The native driver checks private endpoint identity, lifecycle and applied cgroup limits throughout the run. The canonical capped qualification result is the wrapper’s exit and evidence together.
+
+The change is verified for the private qualification path. The OCI operating profile has an open N-3 acceptance finding. Raw Oracle performance evidence stays under the ignored evidence directory.
