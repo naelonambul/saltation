@@ -26,6 +26,8 @@ async fn state() -> AppState {
         db,
         clock,
         limits: Default::default(),
+        core_client: None,
+        core_rpc_token: None,
         maintenance_minutes: 0,
     }
 }

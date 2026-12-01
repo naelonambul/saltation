@@ -17,15 +17,26 @@
     "bank/src/features/deposits/core.rs",
     "bank/src/features/deposits/mod.rs",
     "bank/src/features/loans/core.rs",
-    "bank/src/features/loans/mod.rs"
+    "bank/src/features/loans/mod.rs",
+    "bank/src/features/accounts/core.rs",
+    "bank/src/features/accounts/mod.rs",
+    "bank/src/core_rpc/mod.rs",
+    "bank/src/lib.rs",
+    "bank/src/app.rs",
+    "bank/src/main.rs",
+    "bank/tests/accounts.rs",
+    "bank/tests/common/mod.rs",
+    "bank/tests/listeners.rs",
+    "bank/tests/driver_bench.rs",
+    "bank/tests/backfill.rs"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:d779a7c155065a14ddc9cdf45495113dabda6dc3f98bbd8d92167644df17906d",
+      "sha256": "sha256:4e69b2fd6a606197bbcfa12395864937947cef86fddb0456995e463d405387e6",
       "by": "naelonambul",
-      "at": "2026-12-01T12:09:21Z",
-      "write_scope_sha256": "sha256:9dc58b9fae8047253811712fcd5ef30018793b340c1aa7d795f3c151b5a67cc5",
+      "at": "2026-12-01T12:48:22Z",
+      "write_scope_sha256": "sha256:c5a11f6c3840412fca30148166862a542fa98a2f80cb4c54e1acdeea816e9c3e",
       "note": "\uc2b9\uc778"
     }
   ]

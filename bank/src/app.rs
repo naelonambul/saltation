@@ -29,6 +29,8 @@ pub struct AppState {
     pub db: Db,
     pub clock: Clock,
     pub limits: crate::shared::limits::Limits,
+    pub core_client: Option<crate::core_rpc::CoreClient>,
+    pub core_rpc_token: Option<String>,
     /// Daily KST midnight settlement maintenance window length in minutes (spec F-27a; 0 disables).
     pub maintenance_minutes: u32,
 }

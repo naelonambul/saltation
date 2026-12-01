@@ -696,6 +696,8 @@ async fn driver_bench() {
         db: db.clone(),
         clock,
         limits: Default::default(),
+        core_client: None,
+        core_rpc_token: None,
         maintenance_minutes: 0,
     };
     let public = app::public_router(state.clone());

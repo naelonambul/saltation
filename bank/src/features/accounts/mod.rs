@@ -1,7 +1,7 @@
 //! Open Banking inquiries (spec: Public interface): user info, account list,
 //! balance and transaction history. Numbers are JSON strings, as in KFTC v3.3.6.
 
-mod core;
+pub(crate) mod core;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -92,9 +92,14 @@ async fn user_me(
     let core::CustomerAccounts {
         user_name,
         accounts,
-    } = core::read_customer_accounts(&state.db, &stats, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    } = if let Some(client) = &state.core_client {
+        client
+            .read_customer_accounts(&ctx.request_id, who.customer_id)
+            .await
+    } else {
+        core::read_customer_accounts(&state.db, &stats, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     let list: Vec<Value> = accounts
         .iter()
         .map(|account| account_json(&user_name, account))
@@ -120,9 +125,14 @@ async fn account_list(
     let core::CustomerAccounts {
         user_name,
         accounts,
-    } = core::read_customer_accounts(&state.db, &stats, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    } = if let Some(client) = &state.core_client {
+        client
+            .read_customer_accounts(&ctx.request_id, who.customer_id)
+            .await
+    } else {
+        core::read_customer_accounts(&state.db, &stats, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     let list: Vec<Value> = accounts
         .iter()
         .map(|account| account_json(&user_name, account))
@@ -183,10 +193,15 @@ async fn balance(
         ));
     }
 
-    let balance = core::read_balance(&state.db, &stats, who.customer_id, &q.fintech_use_num)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?
-        .ok_or_else(|| not_found(&ctx))?;
+    let balance = if let Some(client) = &state.core_client {
+        client
+            .read_balance(&ctx.request_id, who.customer_id, &q.fintech_use_num)
+            .await
+    } else {
+        core::read_balance(&state.db, &stats, who.customer_id, &q.fintech_use_num).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?
+    .ok_or_else(|| not_found(&ctx))?;
     let mut response = api::ok(
         &ctx,
         merge(
@@ -303,20 +318,20 @@ async fn transaction_list(
         None => None,
     };
 
-    let page = core::read_history(
-        &state.db,
-        &stats,
-        core::HistoryRead {
-            customer_id: who.customer_id,
-            fintech_use_num: q.fintech_use_num.clone(),
-            from,
-            to,
-            direction,
-            order,
-            cursor,
-        },
-    )
-    .await
+    let read = core::HistoryRead {
+        customer_id: who.customer_id,
+        fintech_use_num: q.fintech_use_num.clone(),
+        from,
+        to,
+        direction,
+        order,
+        cursor,
+    };
+    let page = if let Some(client) = &state.core_client {
+        client.read_history(&ctx.request_id, read).await
+    } else {
+        core::read_history(&state.db, &stats, read).await
+    }
     .map_err(|e| db_error(&ctx, &e))?
     .ok_or_else(|| not_found(&ctx))?;
     let list: Vec<Value> = page

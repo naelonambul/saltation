@@ -1295,6 +1295,8 @@ async fn backfill_sequence() {
         db,
         clock,
         limits: Default::default(),
+        core_client: None,
+        core_rpc_token: None,
         maintenance_minutes: 0,
     };
     let api = Api {
