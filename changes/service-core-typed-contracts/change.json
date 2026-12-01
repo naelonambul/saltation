@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "id": "service-core-typed-contracts",
+  "kind": "architecture",
+  "title": "Replace Open Banking wire JSON in financial cores with typed domain records",
+  "base": {
+    "ref": "main",
+    "commit": "0e8c9c15e5caae4d813c9fcf53ee6b2d91aaebf7"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "bank/src/features/transfers/core.rs",
+    "bank/src/features/transfers/mod.rs",
+    "bank/src/features/deposits/core.rs",
+    "bank/src/features/deposits/mod.rs",
+    "bank/src/features/loans/core.rs",
+    "bank/src/features/loans/mod.rs",
+    "bank/src/features/accounts/core.rs",
+    "bank/src/features/accounts/mod.rs",
+    "bank/src/features/payees/core.rs",
+    "bank/src/features/payees/mod.rs",
+    "bank/src/shared/context/mod.rs",
+    "bank/src/shared/db/mod.rs",
+    "bank/src/shared/telemetry/mod.rs",
+    "bank/src/core_rpc/mod.rs",
+    "bank/src/core_rpc/sql/select_completed.sql",
+    "bank/src/lib.rs",
+    "bank/src/app.rs",
+    "bank/src/main.rs",
+    "bank/tests/accounts.rs",
+    "bank/tests/transfers.rs",
+    "bank/tests/common/mod.rs",
+    "bank/tests/listeners.rs",
+    "bank/tests/driver_bench.rs",
+    "bank/tests/backfill.rs"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:f375e7259db587c5c34bfa3898e88b42560ed5a69d138b27bcbf84344f93d41c",
+      "by": "naelonambul",
+      "at": "2026-12-01T13:52:47Z",
+      "write_scope_sha256": "sha256:2946a30afba1e9eb02599b82b24ef11439d4bda18c4dfa33437738a16de979ed",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

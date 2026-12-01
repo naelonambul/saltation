@@ -1,6 +1,6 @@
 //! Term deposit products, atomic opening/closure and daily maturity settlement.
 
-mod core;
+pub(crate) mod core;
 
 pub use self::core::MaturityJob;
 
@@ -14,7 +14,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use self::core::{Attempt, Operation, Plan};
+use self::core::{
+    Attempt, DepositDetail, DepositRejectionReason, DepositStoredOutcome, Operation, Plan,
+};
 use crate::app::AppState;
 use crate::shared::api::{self, ApiError, codes, fields};
 use crate::shared::auth::{self, AuthCustomer};
@@ -50,9 +52,14 @@ async fn identity(
         .ok()
         .filter(|_| numeric(&id))
         .unwrap_or(-1);
-    let identity = core::identity(&state.db, &stats, deposit_id, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let identity = if let Some(client) = &state.core_client {
+        client
+            .read_deposit_identity(&ctx.request_id, &stats, deposit_id, who.customer_id)
+            .await
+    } else {
+        core::read_identity(&state.db, &stats, deposit_id, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     let Some(identity) = identity else {
         return Err(ApiError::new(
             &ctx,
@@ -113,9 +120,12 @@ async fn products(
     who: AuthCustomer,
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "inquiry")?;
-    let rows = core::products(&state.db, &stats)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let rows = if let Some(client) = &state.core_client {
+        client.read_deposit_products(&ctx.request_id, &stats).await
+    } else {
+        core::read_products(&state.db, &stats).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     let mut list: Vec<Value> = Vec::new();
     for product in rows {
         if list.last().is_none_or(|v| {
@@ -154,16 +164,38 @@ async fn read(
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "inquiry")?;
     let id = id.parse::<i64>().unwrap_or(-1);
-    let detail = core::read(&state.db, &stats, id, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let detail = if let Some(client) = &state.core_client {
+        client
+            .read_deposit_detail(&ctx.request_id, &stats, id, who.customer_id)
+            .await
+    } else {
+        core::read_detail(&state.db, &stats, id, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     detail
         .map(|detail| {
-            let mut response = api::ok(&ctx, detail.body);
+            let mut response = api::ok(&ctx, detail_body(&detail));
             outcome::annotate(&mut response, Some(detail.account_no), None, None);
             response
         })
         .ok_or_else(|| ApiError::new(&ctx, StatusCode::NOT_FOUND, codes::NOT_FOUND, "대상 없음"))
+}
+
+fn detail_body(detail: &DepositDetail) -> Value {
+    json!({
+        "deposit_id": detail.id.to_string(),
+        "fintech_use_num": detail.fintech_use_num,
+        "account_num_masked": fields::mask_account(&detail.account_no),
+        "product_name": detail.product_name,
+        "principal_amt": detail.principal.to_string(),
+        "balance_amt": detail.balance.to_string(),
+        "account_issue_date": detail.opened_date,
+        "maturity_date": detail.maturity_date,
+        "account_state": if detail.status == "CLOSED" { "09" } else { "01" },
+        "linked_fintech_use_num": detail.linked_fintech_use_num,
+        "close_type": detail.close_type.as_deref().unwrap_or_default(),
+        "close_date": detail.closed_date.as_deref().unwrap_or_default(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -180,49 +212,101 @@ struct CloseRequest {
     tran_dtime: String,
 }
 
-fn replay(
+fn render_operation(
     ctx: &RequestContext,
+    key: &str,
     request_type: &str,
     attempt: Attempt,
 ) -> Result<Response, ApiError> {
-    match attempt {
-        Attempt::Done(o) => Ok(api::respond(ctx, o.status, o.code, o.message, o.body)),
-        Attempt::Conflict => Err(ApiError::new(
-            ctx,
-            StatusCode::CONFLICT,
-            codes::DUPLICATE_REQUEST,
-            "중복 요청",
-        )),
-        Attempt::Replayed(result) => {
-            let stored: Value = result
-                .response_json
-                .as_deref()
-                .and_then(|r| serde_json::from_str(r).ok())
-                .unwrap_or(Value::Null);
-            let code = codes::known(&result.code).unwrap_or(codes::SYSTEM_ERROR);
-            let http = if result.status == "DONE" {
-                StatusCode::OK
-            } else if code == codes::NOT_FOUND {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::UNPROCESSABLE_ENTITY
-            };
-            let mut response = api::respond(
+    let (stored_outcome, replayed) = match attempt {
+        Attempt::Done(outcome) => (outcome, false),
+        Attempt::Replayed(outcome) => (outcome, true),
+        Attempt::Conflict => {
+            return Err(ApiError::new(
                 ctx,
-                http,
-                code,
-                stored["rsp_message"].as_str().unwrap_or(""),
-                stored["body"].clone(),
-            );
-            outcome::annotate(
-                &mut response,
-                stored["account_no"].as_str().map(str::to_owned),
-                Some(request_type.into()),
-                Some(true),
-            );
-            Ok(response)
+                StatusCode::CONFLICT,
+                codes::DUPLICATE_REQUEST,
+                "중복 요청",
+            ));
         }
+    };
+    let (status, code, bank_code, message, mut body, account_no, occurred_at) = match stored_outcome
+    {
+        DepositStoredOutcome::Completed {
+            detail,
+            occurred_at,
+        } => (
+            StatusCode::OK,
+            codes::SUCCESS,
+            "000",
+            "",
+            detail_body(&detail),
+            Some(detail.account_no),
+            occurred_at,
+        ),
+        DepositStoredOutcome::Rejected {
+            account_no,
+            reason,
+            occurred_at,
+        } => {
+            let (status, code, bank_code, message) = match reason {
+                DepositRejectionReason::OpeningTargetMissing
+                | DepositRejectionReason::DepositMissing => {
+                    (StatusCode::NOT_FOUND, codes::NOT_FOUND, "404", "대상 없음")
+                }
+                DepositRejectionReason::IneligibleFundingAccount
+                | DepositRejectionReason::DepositClosed
+                | DepositRejectionReason::LinkedAccountClosed => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    codes::BANK_REJECTED,
+                    "403",
+                    "상품 거래 거부",
+                ),
+                DepositRejectionReason::InsufficientFunds => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    codes::BANK_REJECTED,
+                    "405",
+                    "상품 거래 거부",
+                ),
+                DepositRejectionReason::OpeningAmountOutOfRange
+                | DepositRejectionReason::EarlyCloseUnavailable => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    codes::BANK_REJECTED,
+                    "407",
+                    "상품 거래 거부",
+                ),
+            };
+            (
+                status,
+                code,
+                bank_code,
+                message,
+                json!({}),
+                account_no,
+                occurred_at,
+            )
+        }
+    };
+    body.as_object_mut()
+        .expect("operation response object")
+        .extend([
+            ("bank_tran_id".into(), json!(key)),
+            ("bank_tran_date".into(), json!(fields::date(occurred_at))),
+            ("bank_code_tran".into(), json!(fields::BANK_CODE)),
+            ("bank_rsp_code".into(), json!(bank_code)),
+            ("bank_rsp_message".into(), json!(message)),
+            ("bank_name".into(), json!(fields::BANK_NAME)),
+        ]);
+    let mut response = api::respond(ctx, status, code, message, body);
+    if replayed {
+        outcome::annotate(
+            &mut response,
+            account_no,
+            Some(request_type.into()),
+            Some(true),
+        );
     }
+    Ok(response)
 }
 
 async fn respond_to_operation(
@@ -232,10 +316,14 @@ async fn respond_to_operation(
 ) -> Result<Response, ApiError> {
     let ctx = plan.ctx.clone();
     let request_type = plan.request_type();
-    let attempt = core::execute(&state.db, &stats, plan)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
-    replay(&ctx, request_type, attempt)
+    let key = plan.key.clone();
+    let attempt = if let Some(client) = &state.core_client {
+        client.execute_deposit(&ctx.request_id, &stats, plan).await
+    } else {
+        core::execute(&state.db, &stats, plan).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
+    render_operation(&ctx, &key, request_type, attempt)
 }
 
 fn plan(

@@ -143,6 +143,8 @@ async fn main() -> anyhow::Result<()> {
         db: db.clone(),
         clock,
         limits,
+        core_client: None,
+        core_rpc_token: None,
         maintenance_minutes,
     };
     let iggy_sink = match iggy_config {

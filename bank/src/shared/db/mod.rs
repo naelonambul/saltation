@@ -274,7 +274,7 @@ pub struct StatementStats {
     pub outcome_endpoint: Option<String>,
     pub outcome_method: Option<String>,
     pub outcome_arrival: Option<Instant>,
-    pub slowest: Option<(&'static str, Duration)>,
+    pub slowest: Option<(std::borrow::Cow<'static, str>, Duration)>,
 }
 
 impl StatementStats {
@@ -284,10 +284,10 @@ impl StatementStats {
         if other.completion_committed {
             self.pending_touch = None;
         }
-        if let Some((name, d)) = other.slowest
-            && self.slowest.is_none_or(|(_, mine)| d > mine)
+        if let Some((name, d)) = &other.slowest
+            && self.slowest.as_ref().is_none_or(|(_, mine)| d > mine)
         {
-            self.slowest = Some((name, d));
+            self.slowest = Some((name.clone(), *d));
         }
     }
 }
@@ -360,8 +360,13 @@ impl Session {
         metrics::histogram!("bank_db_statement_duration_seconds", "statement" => stmt.name)
             .record(elapsed.as_secs_f64());
         self.stats.count += 1;
-        if self.stats.slowest.is_none_or(|(_, d)| elapsed > d) {
-            self.stats.slowest = Some((stmt.name, elapsed));
+        if self
+            .stats
+            .slowest
+            .as_ref()
+            .is_none_or(|(_, d)| elapsed > *d)
+        {
+            self.stats.slowest = Some((std::borrow::Cow::Borrowed(stmt.name), elapsed));
         }
         tracing::debug!(
             statement = stmt.name,

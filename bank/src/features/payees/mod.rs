@@ -1,6 +1,6 @@
 //! Recipient inquiry and the authenticated customer's active payees.
 
-mod core;
+pub(crate) mod core;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -10,6 +10,7 @@ use axum::{Extension, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use self::core::{RecipientRejection, RegisterPayeeOutcome};
 use crate::app::AppState;
 use crate::shared::api::fields::{BANK_CODE, BANK_NAME};
 use crate::shared::api::{self, ApiError, codes, fields};
@@ -47,8 +48,12 @@ fn valid_recipient(bank: &str, account: &str) -> bool {
         && account.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn rejection_body(code: &str) -> Value {
-    json!({"bank_rsp_code": code, "bank_rsp_message": if code == "403" { "계좌 상태 오류" } else { "계좌 없음" }})
+fn rejection_body(rejection: RecipientRejection) -> Value {
+    let (code, message) = match rejection {
+        RecipientRejection::InvalidState => ("403", "계좌 상태 오류"),
+        RecipientRejection::NotFound => ("404", "계좌 없음"),
+    };
+    json!({"bank_rsp_code": code, "bank_rsp_message": message})
 }
 #[derive(Deserialize)]
 struct Inquiry {
@@ -75,13 +80,24 @@ async fn inquiry(
     {
         return Err(invalid(&ctx));
     }
-    let found = core::inquire_recipient(
-        &state.db,
-        &stats,
-        req.bank_code_std.clone(),
-        req.account_num.clone(),
-    )
-    .await
+    let found = if let Some(client) = &state.core_client {
+        client
+            .inquire_recipient(
+                &ctx.request_id,
+                &stats,
+                req.bank_code_std.clone(),
+                req.account_num.clone(),
+            )
+            .await
+    } else {
+        core::inquire_recipient(
+            &state.db,
+            &stats,
+            req.bank_code_std.clone(),
+            req.account_num.clone(),
+        )
+        .await
+    }
     .map_err(|e| db_error(&ctx, &e))?;
     let mut body = json!({"bank_tran_id": req.bank_tran_id, "bank_tran_date": fields::date(now),
         "bank_code_tran": BANK_CODE, "bank_name": BANK_NAME, "bank_rsp_code": "000", "bank_rsp_message": ""});
@@ -138,41 +154,38 @@ async fn register(
     {
         return Err(invalid(&ctx));
     }
-    let result = core::register_payee(
-        &state.db,
-        &stats,
-        core::RegisterPayeeCommand {
-            customer_id: who.customer_id,
-            customer_no: who.customer_no,
-            session_id: who.session_id,
-            bank_code: req.bank_code_std,
-            account_num: req.account_num,
-            alias: req.alias,
-            ctx: ctx.clone(),
-            now,
-        },
-    )
-    .await
-    .map_err(|e| {
-        if e.ora_code() == Some(1) && e.to_string().to_uppercase().contains("PAYEE_ACTIVE_UK") {
-            ApiError::new(
-                &ctx,
-                StatusCode::CONFLICT,
-                codes::DUPLICATE_REQUEST,
-                "이미 등록된 수취인입니다",
-            )
-        } else {
-            db_error(&ctx, &e)
-        }
-    })?;
+    let command = core::RegisterPayeeCommand {
+        customer_id: who.customer_id,
+        customer_no: who.customer_no,
+        session_id: who.session_id,
+        bank_code: req.bank_code_std,
+        account_num: req.account_num,
+        alias: req.alias,
+        ctx: ctx.clone(),
+        now,
+    };
+    let result = if let Some(client) = &state.core_client {
+        client
+            .register_payee(&ctx.request_id, &stats, command)
+            .await
+    } else {
+        core::register_payee(&state.db, &stats, command).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     match result {
-        Ok(record) => Ok(api::ok(&ctx, payee(record))),
-        Err(code) => Ok(api::respond(
+        RegisterPayeeOutcome::Registered(record) => Ok(api::ok(&ctx, payee(record))),
+        RegisterPayeeOutcome::Rejected(rejection) => Ok(api::respond(
             &ctx,
             StatusCode::UNPROCESSABLE_ENTITY,
             codes::BANK_REJECTED,
             "참가기관 거부",
-            rejection_body(code),
+            rejection_body(rejection),
+        )),
+        RegisterPayeeOutcome::Duplicate => Err(ApiError::new(
+            &ctx,
+            StatusCode::CONFLICT,
+            codes::DUPLICATE_REQUEST,
+            "이미 등록된 수취인입니다",
         )),
     }
 }
@@ -182,9 +195,14 @@ async fn list(
     Extension(stats): Extension<RequestStats>,
     who: AuthCustomer,
 ) -> Result<Response, ApiError> {
-    let records = core::list_payees(&state.db, &stats, who.customer_id)
-        .await
-        .map_err(|e| db_error(&ctx, &e))?;
+    let records = if let Some(client) = &state.core_client {
+        client
+            .list_payees(&ctx.request_id, &stats, who.customer_id)
+            .await
+    } else {
+        core::list_payees(&state.db, &stats, who.customer_id).await
+    }
+    .map_err(|e| db_error(&ctx, &e))?;
     let list: Vec<Value> = records.into_iter().map(payee).collect();
     Ok(api::ok(
         &ctx,
@@ -203,19 +221,19 @@ async fn delete(
     who: AuthCustomer,
     crate::shared::api::Query(req): crate::shared::api::Query<Delete>,
 ) -> Result<Response, ApiError> {
-    let deleted = core::delete_payee(
-        &state.db,
-        &stats,
-        core::DeletePayeeCommand {
-            customer_id: who.customer_id,
-            customer_no: who.customer_no,
-            session_id: who.session_id,
-            payee_id: req.payee_id,
-            ctx: ctx.clone(),
-            now,
-        },
-    )
-    .await
+    let command = core::DeletePayeeCommand {
+        customer_id: who.customer_id,
+        customer_no: who.customer_no,
+        session_id: who.session_id,
+        payee_id: req.payee_id,
+        ctx: ctx.clone(),
+        now,
+    };
+    let deleted = if let Some(client) = &state.core_client {
+        client.delete_payee(&ctx.request_id, &stats, command).await
+    } else {
+        core::delete_payee(&state.db, &stats, command).await
+    }
     .map_err(|e| db_error(&ctx, &e))?;
     if deleted {
         Ok(api::ok(&ctx, json!({})))

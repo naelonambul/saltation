@@ -1,4 +1,5 @@
 use chrono::{DateTime, FixedOffset};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::shared::api::{codes, fields::BANK_CODE};
@@ -18,7 +19,8 @@ const CHANNEL: &str = "MOBILE";
 
 type PayeeRow = (i64, String, String, String, String, Option<String>, String);
 
-pub(super) struct PayeeRecord {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PayeeRecord {
     pub(super) id: i64,
     pub(super) bank_code: String,
     pub(super) bank_name: String,
@@ -43,7 +45,8 @@ impl PayeeRecord {
     }
 }
 
-pub(super) struct RegisterPayeeCommand {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RegisterPayeeCommand {
     pub(super) customer_id: i64,
     pub(super) customer_no: String,
     pub(super) session_id: String,
@@ -54,7 +57,8 @@ pub(super) struct RegisterPayeeCommand {
     pub(super) now: DateTime<FixedOffset>,
 }
 
-pub(super) struct DeletePayeeCommand {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DeletePayeeCommand {
     pub(super) customer_id: i64,
     pub(super) customer_no: String,
     pub(super) session_id: String,
@@ -63,39 +67,54 @@ pub(super) struct DeletePayeeCommand {
     pub(super) now: DateTime<FixedOffset>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) enum RecipientRejection {
+    InvalidState,
+    NotFound,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum RegisterPayeeOutcome {
+    Registered(PayeeRecord),
+    Rejected(RecipientRejection),
+    Duplicate,
+}
+
 fn resolve(
     s: &mut Session,
     bank: &str,
     account: &str,
-) -> Result<Result<String, &'static str>, DbError> {
+) -> Result<Result<String, RecipientRejection>, DbError> {
     if bank == BANK_CODE {
         let found: Option<(String, String, String)> = s.query_opt(&SELECT_INTERNAL, &[&account])?;
         Ok(match found {
-            Some((_, status, subtype)) if status == "CLOSED" || subtype != "DEMAND" => Err("403"),
+            Some((_, status, subtype)) if status == "CLOSED" || subtype != "DEMAND" => {
+                Err(RecipientRejection::InvalidState)
+            }
             Some((name, _, _)) => Ok(name),
-            None => Err("404"),
+            None => Err(RecipientRejection::NotFound),
         })
     } else {
         let found: Option<String> = s.query_opt(&SELECT_EXTERNAL, &[&bank, &account])?;
-        Ok(found.ok_or("404"))
+        Ok(found.ok_or(RecipientRejection::NotFound))
     }
 }
 
-pub(super) async fn inquire_recipient(
+pub(crate) async fn inquire_recipient(
     db: &Db,
     stats: &RequestStats,
     bank_code: String,
     account_num: String,
-) -> Result<Result<String, &'static str>, DbError> {
+) -> Result<Result<String, RecipientRejection>, DbError> {
     db.run_in(stats, move |s| resolve(s, &bank_code, &account_num))
         .await
 }
 
-pub(super) async fn register_payee(
+pub(crate) async fn register_payee(
     db: &Db,
     stats: &RequestStats,
     command: RegisterPayeeCommand,
-) -> Result<Result<PayeeRecord, &'static str>, DbError> {
+) -> Result<RegisterPayeeOutcome, DbError> {
     let RegisterPayeeCommand {
         customer_id,
         customer_no,
@@ -106,52 +125,62 @@ pub(super) async fn register_payee(
         ctx,
         now,
     } = command;
-    db.run_in(stats, move |s| {
-        let name = match resolve(s, &bank_code, &account_num)? {
-            Ok(name) => name,
-            Err(code) => return Ok(Err(code)),
-        };
-        let id = s.insert_returning_id(
-            &INSERT_PAYEE,
-            &[
-                &customer_id,
-                &bank_code,
-                &account_num,
-                &name,
-                &alias,
-                &now,
-                &CHANNEL,
-                &session_id,
-            ],
-        )?;
-        let row = s.query_row(&SELECT_PAYEE, &[&id, &customer_id])?;
-        outbox::record(
-            s,
-            &Event::for_request(&ctx, "payee.registered", now, CHANNEL, "completed")
-                .customer(customer_no.clone())
-                .session(session_id.clone())
-                .codes(codes::SUCCESS, None)
-                .payload(json!({
-                    "payee_id": id.to_string(),
-                    "bank_code_std": bank_code,
-                    "account_num": account_num,
-                })),
-        )?;
-        outbox::record(
-            s,
-            &Event::for_request(&ctx, "request.completed", now, CHANNEL, "completed")
-                .customer(customer_no)
-                .session(session_id)
-                .codes(codes::SUCCESS, None)
-                .payload(json!({"http_status": 200})),
-        )?;
-        s.commit()?;
-        Ok(Ok(PayeeRecord::from_row(row)))
-    })
-    .await
+    let outcome = db
+        .run_in(stats, move |s| {
+            let name = match resolve(s, &bank_code, &account_num)? {
+                Ok(name) => name,
+                Err(rejection) => return Ok(RegisterPayeeOutcome::Rejected(rejection)),
+            };
+            let id = s.insert_returning_id(
+                &INSERT_PAYEE,
+                &[
+                    &customer_id,
+                    &bank_code,
+                    &account_num,
+                    &name,
+                    &alias,
+                    &now,
+                    &CHANNEL,
+                    &session_id,
+                ],
+            )?;
+            let row = s.query_row(&SELECT_PAYEE, &[&id, &customer_id])?;
+            outbox::record(
+                s,
+                &Event::for_request(&ctx, "payee.registered", now, CHANNEL, "completed")
+                    .customer(customer_no.clone())
+                    .session(session_id.clone())
+                    .codes(codes::SUCCESS, None)
+                    .payload(json!({
+                        "payee_id": id.to_string(),
+                        "bank_code_std": bank_code,
+                        "account_num": account_num,
+                    })),
+            )?;
+            outbox::record(
+                s,
+                &Event::for_request(&ctx, "request.completed", now, CHANNEL, "completed")
+                    .customer(customer_no)
+                    .session(session_id)
+                    .codes(codes::SUCCESS, None)
+                    .payload(json!({"http_status": 200})),
+            )?;
+            s.commit()?;
+            Ok(RegisterPayeeOutcome::Registered(PayeeRecord::from_row(row)))
+        })
+        .await;
+    match outcome {
+        Err(e)
+            if e.ora_code() == Some(1)
+                && e.to_string().to_uppercase().contains("PAYEE_ACTIVE_UK") =>
+        {
+            Ok(RegisterPayeeOutcome::Duplicate)
+        }
+        outcome => outcome,
+    }
 }
 
-pub(super) async fn list_payees(
+pub(crate) async fn list_payees(
     db: &Db,
     stats: &RequestStats,
     customer_id: i64,
@@ -163,7 +192,7 @@ pub(super) async fn list_payees(
     .await
 }
 
-pub(super) async fn delete_payee(
+pub(crate) async fn delete_payee(
     db: &Db,
     stats: &RequestStats,
     command: DeletePayeeCommand,

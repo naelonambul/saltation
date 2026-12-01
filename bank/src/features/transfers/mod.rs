@@ -5,20 +5,21 @@
 //! affected accounts in ascending ID order, check status, balance and the daily limit,
 //! post through the ledger, record the outcome and its outbox event, commit.
 
-mod core;
+pub(crate) mod core;
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
 use axum::{Extension, Router};
+use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use self::core::StoredTransferResult;
+use self::core::{TransferAttempt, TransferRejectionReason, TransferStoredOutcome};
 use crate::app::AppState;
-use crate::shared::api::fields;
+use crate::shared::api::fields::{self, BANK_CODE, BANK_NAME};
 use crate::shared::api::{self, ApiError, codes};
 use crate::shared::auth::{self, AuthCustomer};
 use crate::shared::context::{BusinessTime, RequestContext};
@@ -79,49 +80,139 @@ fn map_db_error(ctx: &RequestContext, e: &DbError) -> ApiError {
     outcome::map_db_error(ctx, "transfer", e)
 }
 
-fn replay(ctx: &RequestContext, a: core::TransferAttempt) -> Result<Response, ApiError> {
-    match a {
-        core::TransferAttempt::Done(o) => Ok(api::respond(
-            ctx,
-            o.status,
-            o.rsp_code,
-            o.rsp_message,
-            o.body,
-        )),
-        core::TransferAttempt::Conflict => Err(ApiError::new(
-            ctx,
-            StatusCode::CONFLICT,
-            codes::DUPLICATE_REQUEST,
-            "같은 거래고유번호로 다른 요청이 이미 처리되었습니다",
-        )),
-        core::TransferAttempt::Replayed(StoredTransferResult {
-            status,
-            rsp_code,
-            response_json,
-        }) => {
-            let stored: Value = response_json
-                .as_deref()
-                .and_then(|r| serde_json::from_str(r).ok())
-                .unwrap_or(Value::Null);
-            let code = codes::known(&rsp_code).unwrap_or(codes::SYSTEM_ERROR);
-            let http = if status == "DONE" {
-                StatusCode::OK
-            } else if stored["body"]["bank_rsp_code"] == "404" && code == codes::NOT_FOUND {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::UNPROCESSABLE_ENTITY
-            };
-            let message = stored["rsp_message"].as_str().unwrap_or("").to_owned();
-            let mut response = api::respond(ctx, http, code, message, stored["body"].clone());
-            outcome::annotate(
-                &mut response,
-                stored["account_no"].as_str().map(str::to_owned),
-                Some("TRANSFER".into()),
-                Some(true),
+fn bank_part(
+    bank_tran_id: &str,
+    occurred_at: DateTime<FixedOffset>,
+    fintech_use_num: &str,
+    tran_amt: i64,
+    tran_amt_width: usize,
+    bank_rsp_code: &str,
+    bank_rsp_message: &str,
+) -> Value {
+    let tran_amt = tran_amt.to_string();
+    json!({
+        "bank_tran_id": bank_tran_id,
+        "bank_tran_date": fields::date(occurred_at),
+        "bank_code_tran": BANK_CODE,
+        "bank_rsp_code": bank_rsp_code,
+        "bank_rsp_message": bank_rsp_message,
+        "bank_name": BANK_NAME,
+        "fintech_use_num": fintech_use_num,
+        "tran_amt": format!("{tran_amt:0>tran_amt_width$}"),
+    })
+}
+
+struct TransferResponse {
+    status: StatusCode,
+    rsp_code: &'static str,
+    rsp_message: &'static str,
+    body: Value,
+}
+
+fn render(outcome: &TransferStoredOutcome) -> TransferResponse {
+    match outcome {
+        TransferStoredOutcome::Completed(completed) => {
+            let mut body = bank_part(
+                &completed.bank_tran_id,
+                completed.occurred_at,
+                &completed.fintech_use_num,
+                completed.tran_amt,
+                completed.tran_amt_width,
+                "000",
+                "",
             );
-            Ok(response)
+            body["account_num_masked"] = json!(fields::mask_account(&completed.sender_account_no));
+            body["print_content"] = json!(completed.wd_print_content);
+            body["wd_limit_remain_amt"] = json!(
+                completed
+                    .wd_limit_remain_amt
+                    .min(core::MAX_AMOUNT)
+                    .to_string()
+            );
+            body["dps_bank_code_std"] = json!(completed.recv_bank_code);
+            body["dps_bank_name"] = json!(completed.recv_bank_name);
+            body["dps_account_num_masked"] =
+                json!(fields::mask_account(&completed.recv_account_num));
+            body["dps_print_content"] = json!(completed.dps_print_content);
+            body["dps_account_holder_name"] = json!(completed.recv_holder_name);
+            TransferResponse {
+                status: StatusCode::OK,
+                rsp_code: codes::SUCCESS,
+                rsp_message: "",
+                body,
+            }
+        }
+        TransferStoredOutcome::Rejected(rejected) => {
+            let (bank_rsp_code, message) = match rejected.reason {
+                TransferRejectionReason::SenderNotFound => ("404", "출금계좌를 찾을 수 없습니다"),
+                TransferRejectionReason::ReceiverNotFound => ("404", "입금계좌를 찾을 수 없습니다"),
+                TransferRejectionReason::SameAccount => ("403", "같은 계좌로는 이체할 수 없습니다"),
+                TransferRejectionReason::AccountNotEligible => {
+                    ("403", "이체할 수 없는 계좌 상태입니다")
+                }
+                TransferRejectionReason::DailyLimitExceeded => {
+                    ("406", "1일 이체한도를 초과했습니다")
+                }
+                TransferRejectionReason::InsufficientBalance => ("405", "잔액이 부족합니다"),
+            };
+            let (status, rsp_code) = match rejected.reason {
+                TransferRejectionReason::SenderNotFound => {
+                    (StatusCode::NOT_FOUND, codes::NOT_FOUND)
+                }
+                _ => (StatusCode::UNPROCESSABLE_ENTITY, codes::BANK_REJECTED),
+            };
+            TransferResponse {
+                status,
+                rsp_code,
+                rsp_message: message,
+                body: bank_part(
+                    &rejected.bank_tran_id,
+                    rejected.occurred_at,
+                    &rejected.fintech_use_num,
+                    rejected.tran_amt,
+                    rejected.tran_amt_width,
+                    bank_rsp_code,
+                    message,
+                ),
+            }
         }
     }
+}
+
+fn respond(ctx: &RequestContext, attempt: TransferAttempt) -> Result<Response, ApiError> {
+    let (stored, replayed) = match attempt {
+        TransferAttempt::Done(stored) => (stored, false),
+        TransferAttempt::Replayed(stored) => (stored, true),
+        TransferAttempt::Conflict => {
+            return Err(ApiError::new(
+                ctx,
+                StatusCode::CONFLICT,
+                codes::DUPLICATE_REQUEST,
+                "같은 거래고유번호로 다른 요청이 이미 처리되었습니다",
+            ));
+        }
+    };
+    let rendered = render(&stored);
+    let mut response = api::respond(
+        ctx,
+        rendered.status,
+        rendered.rsp_code,
+        rendered.rsp_message,
+        rendered.body,
+    );
+    if replayed {
+        let account_no = match stored {
+            TransferStoredOutcome::Completed(completed) => Some(completed.sender_account_no),
+            TransferStoredOutcome::Rejected(rejected) => rejected.account_no,
+        };
+        outcome::annotate(
+            &mut response,
+            account_no,
+            Some("TRANSFER".into()),
+            Some(true),
+        );
+    }
+    Ok(response)
 }
 
 async fn withdraw(
@@ -155,6 +246,7 @@ async fn withdraw(
     let amount = match req.tran_amt.parse::<i64>() {
         Ok(a)
             if (1..=core::MAX_AMOUNT).contains(&a)
+                && req.tran_amt.len() <= 12
                 && req.tran_amt.chars().all(|c| c.is_ascii_digit()) =>
         {
             a
@@ -171,7 +263,7 @@ async fn withdraw(
         hash: req.hash(),
         bank_tran_id: req.bank_tran_id,
         fintech_use_num: req.fintech_use_num,
-        tran_amt: req.tran_amt,
+        tran_amt_width: req.tran_amt.len(),
         wd_print_content: req.wd_print_content,
         dps_print_content: req.dps_print_content,
         recv_client_bank_code: req.recv_client_bank_code,
@@ -184,10 +276,15 @@ async fn withdraw(
         ctx: ctx.clone(),
         now,
     };
-    match core::execute_transfer(&state.db, &stats, command).await {
-        Ok(a) => replay(&ctx, a),
-        Err(e) => Err(map_db_error(&ctx, &e)),
+    let attempt = if let Some(client) = &state.core_client {
+        client
+            .execute_transfer(&ctx.request_id, &stats, command)
+            .await
+    } else {
+        core::execute_transfer(&state.db, &stats, command).await
     }
+    .map_err(|e| map_db_error(&ctx, &e))?;
+    respond(&ctx, attempt)
 }
 
 #[derive(Debug, Deserialize)]
@@ -216,23 +313,21 @@ async fn result(
         .into_iter()
         .map(|item| (item.tran_no, item.org_bank_tran_id))
         .unzip();
-    let records = core::read_results(&state.db, &stats, who.customer_id, org_bank_tran_ids)
-        .await
-        .map_err(|e| map_db_error(&ctx, &e))?;
+    let records = if let Some(client) = &state.core_client {
+        client
+            .read_transfer_results(&ctx.request_id, &stats, who.customer_id, org_bank_tran_ids)
+            .await
+    } else {
+        core::read_results(&state.db, &stats, who.customer_id, org_bank_tran_ids).await
+    }
+    .map_err(|e| map_db_error(&ctx, &e))?;
     let list: Vec<Value> = tran_nos
         .into_iter()
         .zip(records)
-        .map(|(tran_no, record)| match record.stored {
-            Some(result) => {
-                let stored: Value = result
-                    .response_json
-                    .as_deref()
-                    .and_then(|r| serde_json::from_str(r).ok())
-                    .unwrap_or(Value::Null);
-                let mut item = stored["body"].clone();
-                if let Some(o) = item.as_object_mut() {
-                    o.insert("tran_no".into(), json!(tran_no));
-                }
+        .map(|(tran_no, record)| match record.outcome {
+            Some(stored) => {
+                let mut item = render(&stored).body;
+                item["tran_no"] = json!(tran_no);
                 item
             }
             None => json!({

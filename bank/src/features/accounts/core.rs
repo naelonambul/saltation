@@ -25,21 +25,23 @@ const PAGE_SIZE: i64 = 25;
 
 type AccountRow = (String, String, String, String, String, i64);
 
-pub(super) struct AccountSummary {
-    pub(super) fintech_use_num: String,
-    pub(super) account_no: String,
-    pub(super) subtype: String,
-    pub(super) status: String,
-    pub(super) product_name: String,
-    pub(super) id: i64,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AccountSummary {
+    pub(crate) fintech_use_num: String,
+    pub(crate) account_no: String,
+    pub(crate) subtype: String,
+    pub(crate) status: String,
+    pub(crate) product_name: String,
+    pub(crate) id: i64,
 }
 
-pub(super) struct CustomerAccounts {
-    pub(super) user_name: String,
-    pub(super) accounts: Vec<AccountSummary>,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CustomerAccounts {
+    pub(crate) user_name: String,
+    pub(crate) accounts: Vec<AccountSummary>,
 }
 
-pub(super) async fn read_customer_accounts(
+pub(crate) async fn read_customer_accounts(
     db: &Db,
     stats: &RequestStats,
     customer_id: i64,
@@ -79,18 +81,19 @@ type BalanceRow = (
     Option<String>,
 );
 
-pub(super) struct AccountBalance {
-    pub(super) account_no: String,
-    pub(super) amount: i64,
-    pub(super) available_amount: i64,
-    pub(super) subtype: String,
-    pub(super) product_name: String,
-    pub(super) opened_at: DateTime<FixedOffset>,
-    pub(super) last_transaction_date: Option<String>,
-    pub(super) maturity_date: Option<String>,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AccountBalance {
+    pub(crate) account_no: String,
+    pub(crate) amount: i64,
+    pub(crate) available_amount: i64,
+    pub(crate) subtype: String,
+    pub(crate) product_name: String,
+    pub(crate) opened_at: DateTime<FixedOffset>,
+    pub(crate) last_transaction_date: Option<String>,
+    pub(crate) maturity_date: Option<String>,
 }
 
-pub(super) async fn read_balance(
+pub(crate) async fn read_balance(
     db: &Db,
     stats: &RequestStats,
     customer_id: i64,
@@ -131,44 +134,49 @@ type HistoryRow = (
     Option<String>,
 );
 
-pub(super) enum HistoryDirection {
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) enum HistoryDirection {
     All,
     Incoming,
     Outgoing,
 }
 
-pub(super) enum HistoryOrder {
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) enum HistoryOrder {
     Ascending,
     Descending,
 }
 
-pub(super) struct HistoryRead {
-    pub(super) customer_id: i64,
-    pub(super) fintech_use_num: String,
-    pub(super) from: DateTime<FixedOffset>,
-    pub(super) to: DateTime<FixedOffset>,
-    pub(super) direction: HistoryDirection,
-    pub(super) order: HistoryOrder,
-    pub(super) cursor: Option<i64>,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HistoryRead {
+    pub(crate) customer_id: i64,
+    pub(crate) fintech_use_num: String,
+    pub(crate) from: DateTime<FixedOffset>,
+    pub(crate) to: DateTime<FixedOffset>,
+    pub(crate) direction: HistoryDirection,
+    pub(crate) order: HistoryOrder,
+    pub(crate) cursor: Option<i64>,
 }
 
-pub(super) struct HistoryPage {
-    pub(super) account_no: String,
-    pub(super) balance: i64,
-    pub(super) transactions: Vec<HistoryTransaction>,
-    pub(super) next_cursor: Option<i64>,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HistoryPage {
+    pub(crate) account_no: String,
+    pub(crate) balance: i64,
+    pub(crate) transactions: Vec<HistoryTransaction>,
+    pub(crate) next_cursor: Option<i64>,
 }
 
-pub(super) struct HistoryTransaction {
-    pub(super) occurred_at: DateTime<FixedOffset>,
-    pub(super) amount: i64,
-    pub(super) balance_after: i64,
-    pub(super) inout_type: String,
-    pub(super) tran_type: String,
-    pub(super) print_content: Option<String>,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HistoryTransaction {
+    pub(crate) occurred_at: DateTime<FixedOffset>,
+    pub(crate) amount: i64,
+    pub(crate) balance_after: i64,
+    pub(crate) inout_type: String,
+    pub(crate) tran_type: String,
+    pub(crate) print_content: Option<String>,
 }
 
-pub(super) async fn read_history(
+pub(crate) async fn read_history(
     db: &Db,
     stats: &RequestStats,
     read: HistoryRead,

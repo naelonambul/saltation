@@ -25,7 +25,7 @@ const SIM_DEVICE: &str = "x-sim-device";
 const CF_IP: &str = "cf-connecting-ip";
 const CF_COUNTRY: &str = "cf-ipcountry";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Listener {
     Public,
@@ -48,7 +48,7 @@ impl Listener {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RequestContext {
     pub request_id: String,
     pub listener: Listener,
