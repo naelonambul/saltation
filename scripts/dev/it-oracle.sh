@@ -511,7 +511,7 @@ observability() {
   local up
   for i in $(seq 1 30); do
     up=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://prometheus:9090/api/v1/query \
-      --data-urlencode 'query=sum(bank_http_request_duration_seconds_count) > 0 and on() up{job="bank"} == 1' | grep -c '"value"' || true)
+      --data-urlencode 'query=sum(bank_http_request_duration_seconds_count) > 0 and on() (count(up{job="bank",instance=~"bank:9100|bank-core:9100"} == 1) == 2)' | grep -c '"value"' || true)
     [ "$up" -gt 0 ] && break
     sleep 2
   done

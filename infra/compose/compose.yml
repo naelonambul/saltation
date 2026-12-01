@@ -44,7 +44,7 @@ services:
     volumes:
       - mongodata:/data/db
       - ../mongo/init:/docker-entrypoint-initdb.d:ro
-    networks: [data]
+    networks: [data, generator_data]
     ports: ["${MONGO_PUBLISH:-127.0.0.1:27017}:27017"]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
@@ -187,7 +187,7 @@ services:
       MONGO_PASSWORD: ${MONGO_GENERATOR_PASSWORD:?}
       MONGO_DB: truth
       SALTATION_GEN_SEED: ${SALTATION_GEN_SEED:-20261112}
-    networks: [internal, data]
+    networks: [internal, generator_data]
     deploy:
       resources:
         limits: { cpus: "0.65", memory: 768m }
@@ -297,6 +297,7 @@ networks:
   core_rpc: {}
   data: {}
   edge: {}
+  generator_data: {}
   internal: {}
   obs: {}
 
