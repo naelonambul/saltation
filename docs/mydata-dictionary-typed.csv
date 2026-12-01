@@ -1,0 +1,8 @@
+﻿sector,table_name,column_name,oracle_type,source_note,mydata_version,source_url,source_scope
+금투,MYD_IV01,ACCOUNT_NUM,VARCHAR2(16),§5 · IV02–IV05보다 길이가 짧음,unconfirmed,https://docs.google.com/document/d/1qCBt3doyv6h9YW1YJZyj0Ezp-nrbzraDcMG__e_Id-g/edit,Drive 원본 기준 · 마이데이터 v1 여부 미확인 · 원본 §5에서 물리 컬럼과 타입이 함께 확인된 7건.
+금투,MYD_IV02,ACCOUNT_NUM,VARCHAR2(20),§5 · IV01과 길이가 다름,unconfirmed,https://docs.google.com/document/d/1qCBt3doyv6h9YW1YJZyj0Ezp-nrbzraDcMG__e_Id-g/edit,Drive 원본 기준 · 마이데이터 v1 여부 미확인 · 원본 §5에서 물리 컬럼과 타입이 함께 확인된 7건.
+금투,MYD_IV03,ACCOUNT_NUM,VARCHAR2(20),§5 · IV01과 길이가 다름,unconfirmed,https://docs.google.com/document/d/1qCBt3doyv6h9YW1YJZyj0Ezp-nrbzraDcMG__e_Id-g/edit,Drive 원본 기준 · 마이데이터 v1 여부 미확인 · 원본 §5에서 물리 컬럼과 타입이 함께 확인된 7건.
+금투,MYD_IV04,ACCOUNT_NUM,VARCHAR2(20),§5 · IV01과 길이가 다름,unconfirmed,https://docs.google.com/document/d/1qCBt3doyv6h9YW1YJZyj0Ezp-nrbzraDcMG__e_Id-g/edit,Drive 원본 기준 · 마이데이터 v1 여부 미확인 · 원본 §5에서 물리 컬럼과 타입이 함께 확인된 7건.
+금투,MYD_IV05,ACCOUNT_NUM,VARCHAR2(20),§5 · IV01과 길이가 다름,unconfirmed,https://docs.google.com/document/d/1qCBt3doyv6h9YW1YJZyj0Ezp-nrbzraDcMG__e_Id-g/edit,Drive 원본 기준 · 마이데이터 v1 여부 미확인 · 원본 §5에서 물리 컬럼과 타입이 함께 확인된 7건.
+보험,MYD_IS02_2,INSURED_NO,VARCHAR2(2),§5 · IS03의 숫자형과 다름,unconfirmed,https://docs.google.com/document/d/1qCBt3doyv6h9YW1YJZyj0Ezp-nrbzraDcMG__e_Id-g/edit,Drive 원본 기준 · 마이데이터 v1 여부 미확인 · 원본 §5에서 물리 컬럼과 타입이 함께 확인된 7건.
+보험,MYD_IS03,INSURED_NO,NUMBER(2),§5 · IS02_2의 문자형과 다름,unconfirmed,https://docs.google.com/document/d/1qCBt3doyv6h9YW1YJZyj0Ezp-nrbzraDcMG__e_Id-g/edit,Drive 원본 기준 · 마이데이터 v1 여부 미확인 · 원본 §5에서 물리 컬럼과 타입이 함께 확인된 7건.
