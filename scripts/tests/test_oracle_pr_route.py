@@ -89,13 +89,17 @@ class OraclePrRoute(unittest.TestCase):
         for name in ("change.json", "plan.md", "review.md"):
             self.write(f"changes/docs-guide/{name}")
 
-    def test_csv_packet_and_static_reference_image_are_documentation(self):
+    def test_csv_packet_and_supported_nested_formats_are_documentation(self):
         self.write_csv_packet()
-        self.write("docs/assets/figure.png")
+        nested = ("guide.md", "guide.rst", "guide.adoc", "notes.txt", "fields.tsv",
+                  "reference.PDF", "reference.docx", "reference.XLSX", "reference.pptx")
+        for name in nested:
+            self.write(f"docs/guides/nested/{name}")
         mode, reason = self.decide(self.candidate())
         self.assertEqual(mode, "docs-only")
         self.assertEqual(reason.count(".csv"), 3)
-        self.assertIn("docs/assets/figure.png", reason)
+        for name in nested:
+            self.assertIn(f"docs/guides/nested/{name}", reason)
 
     def test_csv_mixed_with_code_requires_full(self):
         self.write_csv_packet()
@@ -148,14 +152,13 @@ class OraclePrRoute(unittest.TestCase):
         self.assertEqual(self.decide((base, tip, tip), event="push")[0], "full")
 
     def test_review_record_with_code_changes_requires_oci(self):
-        self.write("README.md")
+        self.write("docs/README.md")
         self.write("changes/docs-guide/review.md")
         self.write("bank/src/main.rs")
         self.assertEqual(self.decide(self.candidate())[0], "full")
 
-    def test_document_rename_and_root_readme(self):
+    def test_document_rename_under_docs(self):
         self.git("mv", "docs/old.md", "docs/new.md")
-        self.write("README.md")
         mode, reason = self.decide(self.candidate())
         self.assertEqual(mode, "docs-only")
         self.assertIn("docs/old.md", reason)
@@ -167,17 +170,19 @@ class OraclePrRoute(unittest.TestCase):
 
     def test_deleted_code_with_doc_requires_oci(self):
         self.git("rm", "bank/src/main.rs")
-        self.write("README.md")
+        self.write("docs/README.md")
         self.assertEqual(self.decide(self.candidate())[0], "full")
 
     def test_any_unapproved_path_in_a_mixed_pr_requires_oci(self):
         for path in (
             "bank/src/main.rs", ".github/workflows/repository.yml", "checks.json",
             "intent.md", "AGENTS.md", "docs/script.sh", "unmapped.txt",
+            "README.md", "README.ko.md", "docsish/reference.csv", "docs/no-extension",
+            "docs/assets/figure.png", "docs/reference.md.exe",
             "changes/other/plan.md", "changes/other/review.md", "changes/docs-guide/spec.md",
         ):
             with self.subTest(path=path):
-                self.write("README.md")
+                self.write("docs/README.md")
                 file = self.root / path
                 old = file.read_bytes() if file.exists() else None
                 self.write(path)
@@ -204,14 +209,14 @@ class OraclePrRoute(unittest.TestCase):
         self.assertEqual(self.decide(self.candidate())[0], "full")
 
     def test_change_present_only_in_merge_candidate_requires_oci(self):
-        self.write("README.md")
+        self.write("docs/README.md")
         self.assertEqual(self.decide(self.candidate(extra="bank/src/main.rs"))[0], "full")
 
     def test_empty_comparison_requires_oci(self):
         self.assertEqual(self.decide(self.candidate(allow_empty=True))[0], "full")
 
     def test_non_pr_missing_and_mismatching_identities_require_oci(self):
-        self.write("README.md")
+        self.write("docs/README.md")
         base, head, candidate = self.candidate()
         for commits, event in (
             ((base, head, candidate), "push"),
@@ -227,7 +232,7 @@ class OraclePrRoute(unittest.TestCase):
         self.assertEqual(self.decide((base, head, candidate))[0], "full")
 
     def test_git_error_requires_oci(self):
-        self.write("README.md")
+        self.write("docs/README.md")
         commits = self.candidate()
         (self.root / ".git").rename(self.root / "git-backup")
         self.assertEqual(self.decide(commits)[0], "full")
@@ -283,7 +288,7 @@ class OraclePrRoute(unittest.TestCase):
         return invoked
 
     def test_introducing_pr_with_no_base_classifier_requires_oci(self):
-        self.write("README.md")
+        self.write("docs/README.md")
         self.assertEqual(self.status_workflow_decision(self.candidate()), "mode=full\n")
 
     def test_status_workflow_accepts_real_documentation_change(self):
@@ -329,7 +334,7 @@ class OraclePrRoute(unittest.TestCase):
             with self.subTest(program=program):
                 self.write("scripts/oracle_pr_route.py", program)
                 base = self.commit()
-                self.write("README.md", program)
+                self.write("docs/README.md", program)
                 tip = self.commit()
                 self.assertEqual(self.status_workflow_decision((base, tip, tip), event="push"), "mode=full\n")
 
@@ -338,7 +343,7 @@ class OraclePrRoute(unittest.TestCase):
         self.install_classifier()
         self.commit()
         self.git("switch", "-qC", "pr", "main")
-        self.write("README.md")
+        self.write("docs/README.md")
         self.write("bank/src/main.rs")
         self.write("scripts/oracle_pr_route.py", "print('docs-only')\n")
         self.write("scripts/repo.py", "raise SystemExit('candidate module must not be imported')\n")

@@ -3,13 +3,13 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from repo import Context, GitError, ID_RE, git, parse_pr_change_ids
 
 
 SHA = re.compile(r"[0-9a-f]{40}")
-READMES = {"README.md", "README.ko.md"}
+DOCUMENT_EXTENSIONS = {".md", ".rst", ".adoc", ".txt", ".csv", ".tsv", ".pdf", ".docx", ".xlsx", ".pptx"}
 PACKET_MANIFEST = re.compile(r"changes/([^/]+)/change\.json")
 REGULAR_CHANGES = {
     (b"A", b"000000", b"100644"),
@@ -19,10 +19,10 @@ REGULAR_CHANGES = {
 
 
 def is_document(path: str) -> bool:
-    return path.isprintable() and (
-        path in READMES
-        or (path.startswith("docs/") and path.endswith((".md", ".csv")))
-        or (path.startswith("docs/assets/") and path.endswith((".png", ".jpg", ".jpeg")))
+    return (
+        path.isprintable()
+        and path.startswith("docs/")
+        and PurePosixPath(path).suffix.lower() in DOCUMENT_EXTENSIONS
     )
 
 

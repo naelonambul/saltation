@@ -38,7 +38,7 @@ Where the plan allows it (public repositories, or private repositories on GitHub
 
 The `summary` job of the `repository` workflow fails unless every other job succeeded.
 
-For a documentation-only pull request targeting `main` or single-commit update to protected `main`, the Rust, web, Python and Oracle jobs report that product checks do not apply. Oracle uses a GitHub-hosted runner. The control-plane, status, identity and summary jobs still run. Eligible files are the root READMEs, regular non-executable Markdown and CSV under `docs/`, and PNG and JPEG under `docs/assets/`, optionally with the active packet's change metadata, plan and review. The previous trusted tip supplies the classifier. Code, tooling and ambiguous comparisons run the full checks. The weekly fresh run uses OCI.
+For a documentation-only pull request targeting `main` or single-commit update to protected `main`, the Rust, web, Python and Oracle jobs report that product checks do not apply. Oracle uses a GitHub-hosted runner. The control-plane, status, identity and summary jobs still run. Eligible files are regular non-executable files under `docs/` with an extension from `.md`, `.rst`, `.adoc`, `.txt`, `.csv`, `.tsv`, `.pdf`, `.docx`, `.xlsx`, or `.pptx`. Extensions are case-insensitive. The active change packet's metadata, plan and review may accompany those files. The previous trusted tip supplies the classifier. Other changes and ambiguous comparisons run the full checks. The weekly fresh run uses OCI.
 
 Import-ready ruleset (`main-protection.json`):
 

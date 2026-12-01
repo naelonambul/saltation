@@ -18,15 +18,16 @@
     "scripts/oracle_pr_route.py",
     "scripts/tests/test_oracle_pr_route.py",
     "scripts/tests/test_workflow.py",
-    ".github/workflows/repository.yml"
+    ".github/workflows/repository.yml",
+    "checks.json"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:346808c280b75ad4125652820fedbeaeee452ff95b3e527f024adff8240886e3",
+      "sha256": "sha256:6a43bd2a0a51d847a5cc24c630a7a7bf80caa5b0cb0027834c9a3e7fd2396f25",
       "by": "ckh",
-      "at": "2026-12-01T05:06:29Z",
-      "write_scope_sha256": "sha256:6f5904539abf9a92ae0c4c9f414452b2e58768c9b39fcf8f534cc979a6f87852",
+      "at": "2026-12-01T05:31:07Z",
+      "write_scope_sha256": "sha256:2181b3d53c9cb7369523b6bdc70ecbdfc02aefd197afb494dbc1440b2ece5ec7",
       "note": "\uc2b9\uc778"
     }
   ]
