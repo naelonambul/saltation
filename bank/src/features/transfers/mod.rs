@@ -5,6 +5,8 @@
 //! affected accounts in ascending ID order, check status, balance and the daily limit,
 //! post through the ledger, record the outcome and its outbox event, commit.
 
+mod core;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -34,7 +36,6 @@ const SELECT_SENDER: SqlStmt = sql_stmt!("transfers.select_sender", "sql/select_
 const SELECT_RECEIVER: SqlStmt = sql_stmt!("transfers.select_receiver", "sql/select_receiver.sql");
 const SELECT_EXTERNAL: SqlStmt = sql_stmt!("transfers.select_external", "sql/select_external.sql");
 const REGISTERED: SqlStmt = sql_stmt!("transfers.registered", "sql/registered.sql");
-const SELECT_RESULT: SqlStmt = sql_stmt!("transfers.select_result", "sql/select_result.sql");
 
 const MAX_AMOUNT: i64 = 999_999_999_999;
 const ENDPOINT: &str = "/v2.0/transfer/withdraw/fin_num";
@@ -653,33 +654,36 @@ async fn result(
     if req.req_list.is_empty() || req.req_list.len() > 25 {
         return Err(invalid(&ctx, "req_list는 1건 이상 25건 이하여야 합니다"));
     }
-    let scope = format!("C:{}", who.customer_id);
-    let items = req.req_list;
-    let rows = state
-        .db
-        .run_in(&stats, move |s| {
-            let mut out = Vec::with_capacity(items.len());
-            for item in &items {
-                let found: Option<(String, String, Option<String>)> =
-                    s.query_opt(&SELECT_RESULT, &[&scope, &item.org_bank_tran_id])?;
-                out.push((item.tran_no.clone(), item.org_bank_tran_id.clone(), found));
-            }
-            Ok(out)
-        })
+    let (tran_nos, org_bank_tran_ids): (Vec<_>, Vec<_>) = req
+        .req_list
+        .into_iter()
+        .map(|item| (item.tran_no, item.org_bank_tran_id))
+        .unzip();
+    let lookups = core::read_results(&state.db, &stats, who.customer_id, org_bank_tran_ids)
         .await
         .map_err(|e| map_db_error(&ctx, &e))?;
-    let list: Vec<Value> = rows
+    let list: Vec<Value> = tran_nos
         .into_iter()
-        .map(|(tran_no, btid, found)| match found {
-            Some((_, _, response)) => {
-                let stored: Value = response.as_deref().and_then(|r| serde_json::from_str(r).ok()).unwrap_or(Value::Null);
+        .zip(lookups)
+        .map(|(tran_no, lookup)| match lookup.stored {
+            Some(result) => {
+                let stored: Value = result
+                    .response_json
+                    .as_deref()
+                    .and_then(|r| serde_json::from_str(r).ok())
+                    .unwrap_or(Value::Null);
                 let mut item = stored["body"].clone();
                 if let Some(o) = item.as_object_mut() {
                     o.insert("tran_no".into(), json!(tran_no));
                 }
                 item
             }
-            None => json!({ "tran_no": tran_no, "bank_tran_id": btid, "bank_rsp_code": "404", "bank_rsp_message": "거래를 찾을 수 없습니다" }),
+            None => json!({
+                "tran_no": tran_no,
+                "bank_tran_id": lookup.org_bank_tran_id,
+                "bank_rsp_code": "404",
+                "bank_rsp_message": "거래를 찾을 수 없습니다",
+            }),
         })
         .collect();
     Ok(api::ok(

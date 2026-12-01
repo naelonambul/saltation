@@ -261,14 +261,38 @@ async fn transfers_rejections_limit_and_idempotency() {
 
     let business_time = api.state.clock.state().await.expect("clock").business_time;
     // Transfer result by bank_tran_id.
-    let (status, body) = call(&api.generator, "POST", "/v2.0/transfer/result", &new_id(), Some(&a.token), Some(json!({
-        "check_type": "1", "tran_dtime": business_time.format("%Y%m%d%H%M%S").to_string(), "req_cnt": "1",
-        "req_list": [{ "tran_no": "1", "org_bank_tran_id": btid, "org_bank_tran_date": business_time.format("%Y%m%d").to_string(), "org_tran_amt": "10000" }]
-    })))
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_contract("TransferResultResponse", &body);
-    assert_eq!(body["res_list"][0]["bank_rsp_code"], "000");
+    let unknown_btid = bank_tran_id();
+    for (token, org_bank_tran_id, expected_code) in [
+        (&a.token, &btid, "000"),
+        (&a.token, &unknown_btid, "404"),
+        (&b.token, &btid, "404"),
+    ] {
+        let (status, body) = call(
+            &api.generator,
+            "POST",
+            "/v2.0/transfer/result",
+            &new_id(),
+            Some(token),
+            Some(json!({
+                "check_type": "1",
+                "tran_dtime": business_time.format("%Y%m%d%H%M%S").to_string(),
+                "req_cnt": "1",
+                "req_list": [{
+                    "tran_no": "1",
+                    "org_bank_tran_id": org_bank_tran_id,
+                    "org_bank_tran_date": business_time.format("%Y%m%d").to_string(),
+                    "org_tran_amt": "10000",
+                }],
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_contract("TransferResultResponse", &body);
+        assert_eq!(
+            body["res_list"][0]["bank_rsp_code"], expected_code,
+            "{body}"
+        );
+    }
 
     assert_consistent(&api).await;
 }
