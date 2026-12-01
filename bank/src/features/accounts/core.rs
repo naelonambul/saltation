@@ -4,6 +4,8 @@ use crate::shared::db::{Db, DbError, SqlStmt};
 use crate::shared::telemetry::RequestStats;
 use crate::sql_stmt;
 
+const SELECT_USER: SqlStmt = sql_stmt!("accounts.select_user", "sql/select_user.sql");
+const SELECT_ACCOUNTS: SqlStmt = sql_stmt!("accounts.select_accounts", "sql/select_accounts.sql");
 const SELECT_BALANCE: SqlStmt = sql_stmt!("accounts.select_balance", "sql/select_balance.sql");
 
 const SELECT_HISTORY_ACCOUNT: SqlStmt = sql_stmt!(
@@ -20,6 +22,51 @@ const SELECT_ASC: SqlStmt = sql_stmt!(
 );
 
 const PAGE_SIZE: i64 = 25;
+
+type AccountRow = (String, String, String, String, String, i64);
+
+pub(super) struct AccountSummary {
+    pub(super) fintech_use_num: String,
+    pub(super) account_no: String,
+    pub(super) subtype: String,
+    pub(super) status: String,
+    pub(super) product_name: String,
+    pub(super) id: i64,
+}
+
+pub(super) struct CustomerAccounts {
+    pub(super) user_name: String,
+    pub(super) accounts: Vec<AccountSummary>,
+}
+
+pub(super) async fn read_customer_accounts(
+    db: &Db,
+    stats: &RequestStats,
+    customer_id: i64,
+) -> Result<CustomerAccounts, DbError> {
+    db.run_in(stats, move |s| {
+        let user_name = s.query_row(&SELECT_USER, &[&customer_id])?;
+        let rows: Vec<AccountRow> = s.query_all(&SELECT_ACCOUNTS, &[&customer_id])?;
+        let accounts = rows
+            .into_iter()
+            .map(
+                |(fintech_use_num, account_no, subtype, status, product_name, id)| AccountSummary {
+                    fintech_use_num,
+                    account_no,
+                    subtype,
+                    status,
+                    product_name,
+                    id,
+                },
+            )
+            .collect();
+        Ok(CustomerAccounts {
+            user_name,
+            accounts,
+        })
+    })
+    .await
+}
 
 type BalanceRow = (
     i64,

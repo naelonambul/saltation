@@ -18,12 +18,8 @@ use crate::shared::api::{self, ApiError, codes};
 use crate::shared::auth::{self, AuthCustomer};
 use crate::shared::clock::kst;
 use crate::shared::context::{BusinessTime, RequestContext};
-use crate::shared::db::{DbError, SqlStmt};
+use crate::shared::db::DbError;
 use crate::shared::telemetry::RequestStats;
-use crate::sql_stmt;
-
-const SELECT_USER: SqlStmt = sql_stmt!("accounts.select_user", "sql/select_user.sql");
-const SELECT_ACCOUNTS: SqlStmt = sql_stmt!("accounts.select_accounts", "sql/select_accounts.sql");
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -67,40 +63,23 @@ fn require_scope(ctx: &RequestContext, who: &AuthCustomer, scope: &str) -> Resul
     }
 }
 
-type AccountRow = (String, String, String, String, String, i64);
-
-fn account_json(name: &str, (fin, account_no, subtype, status, product, id): &AccountRow) -> Value {
-    let mut account = json!({
-        "fintech_use_num": fin,
-        "account_alias": product,
+fn account_json(name: &str, account: &core::AccountSummary) -> Value {
+    let mut body = json!({
+        "fintech_use_num": account.fintech_use_num,
+        "account_alias": account.product_name,
         "bank_code_std": BANK_CODE,
         "bank_name": BANK_NAME,
-        "account_num_masked": fields::mask_account(account_no),
+        "account_num_masked": fields::mask_account(&account.account_no),
         "account_holder_name": name,
-        "account_type": fields::account_type(subtype),
+        "account_type": fields::account_type(&account.subtype),
         "inquiry_agree_yn": "Y",
-        "transfer_agree_yn": if subtype == "DEMAND" { "Y" } else { "N" },
-        "account_state": if status == "CLOSED" { "09" } else { "01" },
+        "transfer_agree_yn": if account.subtype == "DEMAND" { "Y" } else { "N" },
+        "account_state": if account.status == "CLOSED" { "09" } else { "01" },
     });
-    if matches!(subtype.as_str(), "TERM" | "LOAN") {
-        account["ext_account_id"] = json!(id.to_string());
+    if matches!(account.subtype.as_str(), "TERM" | "LOAN") {
+        body["ext_account_id"] = json!(account.id.to_string());
     }
-    account
-}
-
-async fn load_accounts(
-    state: &AppState,
-    stats: &RequestStats,
-    customer_id: i64,
-) -> Result<(String, Vec<AccountRow>), DbError> {
-    state
-        .db
-        .run_in(stats, move |s| {
-            let name: String = s.query_row(&SELECT_USER, &[&customer_id])?;
-            let rows: Vec<AccountRow> = s.query_all(&SELECT_ACCOUNTS, &[&customer_id])?;
-            Ok((name, rows))
-        })
-        .await
+    body
 }
 
 async fn user_me(
@@ -110,15 +89,21 @@ async fn user_me(
     who: AuthCustomer,
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "login")?;
-    let (name, rows) = load_accounts(&state, &stats, who.customer_id)
+    let core::CustomerAccounts {
+        user_name,
+        accounts,
+    } = core::read_customer_accounts(&state.db, &stats, who.customer_id)
         .await
         .map_err(|e| db_error(&ctx, &e))?;
-    let list: Vec<Value> = rows.iter().map(|r| account_json(&name, r)).collect();
+    let list: Vec<Value> = accounts
+        .iter()
+        .map(|account| account_json(&user_name, account))
+        .collect();
     Ok(api::ok(
         &ctx,
         json!({
             "user_seq_no": auth::user_seq_no(who.customer_id),
-            "user_name": name,
+            "user_name": user_name,
             "res_cnt": list.len().to_string(),
             "res_list": list,
         }),
@@ -132,13 +117,19 @@ async fn account_list(
     who: AuthCustomer,
 ) -> Result<Response, ApiError> {
     require_scope(&ctx, &who, "inquiry")?;
-    let (name, rows) = load_accounts(&state, &stats, who.customer_id)
+    let core::CustomerAccounts {
+        user_name,
+        accounts,
+    } = core::read_customer_accounts(&state.db, &stats, who.customer_id)
         .await
         .map_err(|e| db_error(&ctx, &e))?;
-    let list: Vec<Value> = rows.iter().map(|r| account_json(&name, r)).collect();
+    let list: Vec<Value> = accounts
+        .iter()
+        .map(|account| account_json(&user_name, account))
+        .collect();
     Ok(api::ok(
         &ctx,
-        json!({ "user_name": name, "res_cnt": list.len().to_string(), "res_list": list }),
+        json!({ "user_name": user_name, "res_cnt": list.len().to_string(), "res_list": list }),
     ))
 }
 
