@@ -80,6 +80,8 @@ The `workspace-write` sandbox keeps `.git` read-only, so Codex cannot commit in 
 | 2026-11-01 | Codex CLI 0.166.0 | same scratch copy, `codex exec --skip-git-repo-check --sandbox read-only` | yes | 4/4 core skills |
 | 2026-11-01 | Claude Code CLI 2.1.316 | changed `sdlc-artifacts` and `repository-quality` workflow handoff text; no `CLAUDE.md`, adapters present; probes run non-interactively in a scratch copy | yes (no, with a shadowing `CLAUDE.md`) | 4/4 core skills |
 | 2026-11-01 | Codex CLI 0.166.0 | same scratch copy, `codex exec --skip-git-repo-check --sandbox read-only` | yes | 4/4 core skills |
+| 2026-12-01 | Codex CLI 0.172.0 | documentation-only verification probe in a scratch copy, with tools disabled by the prompt | yes, including the local classifier command | 5/5 |
+| 2026-12-01 | Claude Code CLI 2.1.326 | scratch copy with and without a shadowing `CLAUDE.md` | probe blocked by account access | unverified |
 
 The desktop app is **not verified**. Re-run the procedure below from a desktop session before claiming support. No other agent surface has been tested. Cursor is not a target.
 

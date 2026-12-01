@@ -125,12 +125,12 @@ Keep the generic `core` group dependent only on Python and Git. A check that nee
 
 The GitHub App cannot push `.github/workflows/**`, so a new group or CI job is an owner handoff; follow "Workflow changes" in `docs/host-setup.md`. Do not revert the group to silence `checks-unwired`. A check that needs only Python and Git can use `core`.
 
-Never model a gate that does not apply as a skipped CI job. `repo.py` decides `not-applicable` from routing and records the reason.
+Never model a gate that does not apply as a skipped CI job. Local `repo.py` records inapplicable checks from routing. CI product jobs record the trusted documentation-only result in a successful step and keep the required summary gate.
 
 ## Validate proportionally
 
 - During iteration, run the smallest relevant checks that provide fast feedback.
-- Before completion, run every canonical check through `repo.py verify --change <id> --full`, which `close` requires, plus anything the approved plan requires.
+- Before completion, run the completion command documented in `changes/README.md`. Use routed verification for a proven documentation-only commit and the full suite for other commits. Run any additional checks the approved plan requires.
 - Treat visual or runtime verification as part of validation when the approved plan requires it.
 - If meaningful validation cannot yet exist because the product stack is not established, state that fact instead of installing speculative tooling.
 

@@ -606,8 +606,11 @@
   },
   "template": {
     "commit": "f40b5e90172501f9d61f145ed43eda20b1a3a66e",
-    "digest": "sha256:23e629d17f08dd7199f14d8d8daa5b0de11d731ccb953d25d7df3b95f397ce78",
+    "digest": "sha256:32e809d82fe1678ffbe33d54a004c3184303705e90b598e424e135f1e2cb9c02",
     "carried": [
+      ".agents/skills/repository-quality/SKILL.md",
+      ".agents/skills/sdlc-artifacts/SKILL.md",
+      "changes/README.md",
       "scripts/repo.py",
       "scripts/tests/test_status.py",
       "scripts/tests/test_verify.py",

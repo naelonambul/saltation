@@ -68,7 +68,7 @@ An out-of-scope path is reported as out of scope. Never delete it, regenerate it
 
 ## Finish
 
-Follow the Lifecycle section of `changes/README.md`: replace the root with any accepted `intent.md`/`spec.md` copy, run `repo.py verify --change <id> --full`, push, and open one pull request. The merged pull request closes the change. In addition:
+Follow the Lifecycle section of `changes/README.md` to apply accepted baseline copies, verify with its completion command, push, and open one pull request. The merged pull request closes the change. In addition:
 
 - When the change touches `AGENTS.md`, a skill or the guard, run the probes in `docs/agent-surfaces.md` once and record the result there.
 - Make the last push yourself: the owner can approve only a pull request the agent identity authored and pushed last (`docs/host-setup.md`).
@@ -91,4 +91,4 @@ Read the failure before changing anything, under the agent's own identity and ne
 - **Flake or infrastructure:** the App cannot rerun a job, because its Actions permission is read-only, so ask the owner for one rerun. An identical second failure is not a flake; read the logs again and reclassify.
 - **In `.github/workflows/**`:** the App cannot push there. Follow "Workflow changes" in `docs/host-setup.md`.
 
-Any new commit changes the tree, so rerun `repo.py verify --change <id> --full` before pushing again. Never weaken a check to get a green run, and green does not replace the owner's review.
+Any new commit changes the tree. Rerun the completion command before pushing again. Never weaken a check to get a green run, and green does not replace the owner's review.
