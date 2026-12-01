@@ -25,7 +25,8 @@ def rendered_platform_services():
         name: rendered_service(profile, cpu, memory * MIB)
         for profile, members in (
             ("local", (
-                ("oracle", "0.95", 6144), ("mongo", "0.35", 3072), ("bank", "0.75", 1024),
+                ("oracle", "0.95", 6144), ("mongo", "0.35", 3072),
+                ("bank-core", "0.375", 512), ("bank", "0.375", 512),
                 ("web", "0.05", 128), ("alloy", "0.05", 256), ("loki", "0.10", 768),
                 ("prometheus", "0.10", 768), ("grafana", "0.10", 256),
             )),
@@ -55,9 +56,10 @@ def container(name, *, id=None, project="saltation", oneoff="False", nano=1_000_
 class StaticMatrixTests(unittest.TestCase):
     def setUp(self):
         self.services = {
-            "oracle": rendered_service("local", "1.50", 6144 * MIB),
+            "oracle": rendered_service("local", "0.95", 6144 * MIB),
             "mongo": rendered_service("local", "0.40", 3072 * MIB),
-            "bank": rendered_service("local", "0.75", 1024 * MIB),
+            "bank-core": rendered_service("local", "0.65", 512 * MIB),
+            "bank": rendered_service("local", "0.65", 512 * MIB),
             "web": rendered_service("local", "0.10", 128 * MIB),
             "alloy": rendered_service("local", "0.10", 256 * MIB),
             "loki": rendered_service("local", "0.10", 768 * MIB),
@@ -320,7 +322,7 @@ class RuntimePhaseTests(unittest.TestCase):
                 with patch.object(budget, "render_compose", return_value=rendered) as render:
                     self.assertEqual(
                         budget.runtime_phase("saltation", members, [], planned_tool=name, plan_platform=True),
-                        (f"platform-{name}", (Fraction(3, 2), 1035 * MIB)),
+                        (f"platform-{name}", (Fraction(8, 5), 1036 * MIB)),
                     )
                 render.assert_called_once_with(include_platform=True)
                 with self.assertRaisesRegex(budget.BudgetError, "already active"):
@@ -365,7 +367,7 @@ class RuntimeCliTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 result = budget.main(["runtime", "--project", "oci", "--external-connector", "edge"])
         self.assertEqual(result, 0)
-        self.assertIn("server: 67/20 vCPU, 142606336 bytes", output.getvalue())
+        self.assertIn("server: 15/4 vCPU, 143654912 bytes", output.getvalue())
         self.assertIn('Label "com.docker.compose.project"', docker.call_args_list[0].args[-1])
         inspect_args = docker.call_args_list[2].args
         self.assertEqual(inspect_args[-(len(members) + 2):], ("--", *(m.id for m in members), "edge"))
@@ -407,12 +409,14 @@ class ClassicMatrixTests(unittest.TestCase):
         services = {
             name: rendered_service(
                 "tools" if name in budget.TOOLS else "bronze" if name in (*budget.CLASSIC_STORAGE, "bronze") else "local",
-                "0.25", MIB,
+                "0.20", MIB,
             )
             for name in budget.CLASSIC_SERVICES
         }
+        for name in ("bank-core", "bank"):
+            services[name] = rendered_service("local", "0.55", 512 * MIB)
         phases = budget.static_classic_matrix({"services": services})
-        self.assertEqual(phases["classic-bronze"].cpu, Decimal("3.65"))
+        self.assertEqual(phases["classic-bronze"].cpu, Decimal("3.85"))
         services["bronze"]["deploy"]["resources"]["limits"]["cpus"] = "0.51"
         with self.assertRaisesRegex(budget.BudgetError, "classic-bronze exceeds budget"):
             budget.static_classic_matrix({"services": services})

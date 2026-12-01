@@ -105,6 +105,7 @@ print(h.hexdigest())
 PY
 )
 
+gen() { python3 -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(20)))'; }
 recreate=no
 if [ ! -f "$env_file" ]; then
   if [[ "$restored_outbox_mode" != 0 ]]; then
@@ -113,8 +114,8 @@ if [ ! -f "$env_file" ]; then
   fi
   recreate=yes
   umask 077
-  gen() { python3 -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(20)))'; }
   cat >"$env_file" <<ENV
+SALTATION_CORE_RPC_TOKEN=$(gen)
 ORACLE_PWD=It$(gen)1
 SALTATION_DB_PASSWORD=It$(gen)1
 MONGO_ROOT_PASSWORD=$(gen)
@@ -132,6 +133,8 @@ WEB_PUBLISH=127.0.0.1:
 GRAFANA_PUBLISH=127.0.0.1:
 SETUP_KEY=
 ENV
+elif ! grep -q '^SALTATION_CORE_RPC_TOKEN=' "$env_file"; then
+  printf '\nSALTATION_CORE_RPC_TOKEN=%s\n' "$(gen)" >>"$env_file"
 fi
 set -a; . "$env_file"; set +a
 
@@ -177,7 +180,7 @@ if [[ "$restored_outbox_mode" == 0 ]]; then
     | xargs -r docker rm -f >/dev/null 2>&1 || true
   case "$target" in
     observability|e2e) ;;
-    *) "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null 2>&1 || true ;;
+    *) "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null 2>&1 || true ;;
   esac
   "${compose[@]}" up -d --wait --wait-timeout 3600 oracle mongo
   [ "${VOLUMES_KEY:-}" = "$(volumes_key)" ] || set_env VOLUMES_KEY "$(volumes_key)"
@@ -224,7 +227,7 @@ cleanup_it() {
     docker rm -f "$cargo_name" >/dev/null 2>&1 || true
     docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.oneoff=True" \
       | xargs -r docker rm -f >/dev/null 2>&1 || true
-    "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null 2>&1 || true
+    "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null 2>&1 || true
     if [[ -z "$candidate_image" ]]; then
       "${compose[@]}" start oracle mongo >/dev/null 2>&1 || true
       reset_schema >/dev/null 2>&1 || true
@@ -490,7 +493,7 @@ outbox_outage() {
 observability() {
   ensure_bank_image
   ensure_web_image
-  "${compose[@]}" up -d --no-build --force-recreate --no-deps --wait --wait-timeout 900 bank web alloy loki prometheus grafana
+  "${compose[@]}" up -d --no-build --force-recreate --no-deps --wait --wait-timeout 900 bank-core bank web alloy loki prometheus grafana
   local net_edge="${project}_edge" net_obs="${project}_obs" rid
   local oneoff_labels=(--label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True")
   rid=$(python3 -c "import secrets; a='0123456789ABCDEFGHJKMNPQRSTVWXYZ'; print('0' + ''.join(secrets.choice(a) for _ in range(25)))")
@@ -542,7 +545,7 @@ candidate_fixture() {
 generator_bc() (
   local_dir=$(mktemp -d)
   trap 'rm -f "$local_dir/fault.jsonl" "$local_dir/resume.jsonl" "$local_dir/verifier.log"; rmdir "$local_dir"' EXIT
-  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
@@ -575,7 +578,7 @@ generator_bc() (
 generator_cards() (
   verifier=$(mktemp)
   trap 'rm -f "$verifier"' EXIT
-  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
@@ -595,7 +598,7 @@ generator_cards() (
 generator_behavior() (
   verifier=$(mktemp)
   trap 'rm -f "$verifier"' EXIT
-  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
@@ -662,7 +665,7 @@ generator_stage6() (
     fi
   }
   trap cleanup_verifier EXIT
-  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
   time_oracle_phase "generator-$target reset" reset_schema
   ensure_bank_image
   time_oracle_phase "generator-$target bank startup" "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank

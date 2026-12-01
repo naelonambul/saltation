@@ -10,7 +10,11 @@ services:
   bank:
     deploy:
       resources:
-        limits: {cpus: "1.10", memory: 1g}
+        limits: {cpus: "0.55", memory: 512m}
+  bank-core:
+    deploy:
+      resources:
+        limits: {cpus: "0.55", memory: 512m}
   loadtest:
     deploy:
       resources:

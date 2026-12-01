@@ -16,7 +16,15 @@ services:
   bank:
     deploy:
       resources:
-        limits: { cpus: "0.75", memory: 1g }
+        limits: { cpus: "0.375", memory: 512m }
+  bank-core:
+    environment:
+      IGGY_HTTP_URL: ${IGGY_HTTP_URL:-http://iggy:3000}
+    depends_on:
+      iggy: { condition: service_started }
+    deploy:
+      resources:
+        limits: { cpus: "0.375", memory: 512m }
 
   generator:
     deploy:
