@@ -59,7 +59,7 @@ class OraclePrRoute(unittest.TestCase):
     def candidate(self, *, allow_empty=False, extra=None, classifier_on_base=False):
         head = self.commit(allow_empty)
         self.git("switch", "-q", "main")
-        self.write("README.ko.md", "base branch moved\n")
+        self.write("docs/base-branch.md", "base branch moved\n")
         if classifier_on_base:
             self.install_classifier()
         base = self.commit()
@@ -81,7 +81,7 @@ class OraclePrRoute(unittest.TestCase):
         self.assertEqual(mode, "docs-only")
         self.assertIn("docs/guides/agent.md", reason)
         self.assertIn("changes/docs-guide/review.md", reason)
-        self.assertNotIn("README.ko.md", reason)
+        self.assertNotIn("docs/base-branch.md", reason)
 
     def write_csv_packet(self):
         for name in ("mydata-dictionary-typed", "mydata-dictionary-untyped", "open-banking-api-v1-and-v3.3.6"):
