@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "service-core-process-modes",
+  "kind": "architecture",
+  "title": "Add core and service runtime roles with two-process integration proof",
+  "base": {
+    "ref": "main",
+    "commit": "f589dfad72aa99575b82289167079e3f261ee805"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "bank/src/main.rs",
+    "bank/src/app.rs",
+    "bank/src/core_rpc/mod.rs",
+    "bank/src/shared/clock/mod.rs",
+    "bank/src/features/internal/mod.rs",
+    "bank/tests/listeners.rs"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:d04743b8e1b0d0b83232361318d314bf2dfefadc852dd01af40d076f453186a1",
+      "by": "naelonambul",
+      "at": "2026-12-01T20:12:39Z",
+      "write_scope_sha256": "sha256:7c316d713ba9876389e5af68b04d457dc0982f4735cd924e6fafced752a62db8",
+      "note": "\uc751 \uc635\uc158\uc73c\ub85c \uc9c4\ud589"
+    }
+  ]
+}

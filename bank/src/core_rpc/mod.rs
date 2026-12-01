@@ -13,10 +13,15 @@ use crate::app::AppState;
 use crate::features::accounts::core::{
     self, AccountBalance, CustomerAccounts, HistoryPage, HistoryRead,
 };
+use crate::features::internal::{ClockAdvance, ClockSet, clock_error};
 use crate::features::{deposits, loans, payees, transfers};
+use crate::shared::api::{self, ApiError};
 use crate::shared::auth::PendingTouch;
+use crate::shared::clock::business_date;
+use crate::shared::context::{Listener, RequestContext};
 use crate::shared::db::{DbError, StatementStats};
 use crate::shared::telemetry::RequestStats;
+use axum::response::{IntoResponse, Response};
 
 const CORE_TOKEN_HEADER: &str = "x-core-token";
 const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -45,6 +50,9 @@ const LOANS_EXECUTE_PATH: &str = "/core/v1/loans/execute";
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/core/v1/healthz", get(healthz))
+        .route("/core/v1/clock/set", post(clock_set))
+        .route("/core/v1/clock/advance", post(clock_advance))
+        .route("/core/v1/clock/live", post(clock_go_live))
         .route(COMPLETED_PATH, post(completed))
         .route(LIST_PATH, post(list))
         .route(BALANCE_PATH, post(balance))
@@ -246,8 +254,71 @@ async fn completed(
     }))
 }
 
+async fn clock_set(
+    _: CoreToken,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ClockSet>,
+) -> Result<Response, ApiError> {
+    let ctx = RequestContext::from_headers(Listener::Generator, &headers, None);
+    let clock = state
+        .clock
+        .set(body.business_time)
+        .await
+        .map_err(|e| clock_error(&ctx, e))?;
+    Ok(api::ok(&ctx, clock))
+}
+
+async fn clock_advance(
+    _: CoreToken,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ClockAdvance>,
+) -> Result<Response, ApiError> {
+    let ctx = RequestContext::from_headers(Listener::Generator, &headers, None);
+    let clock = state
+        .clock
+        .advance(body.seconds)
+        .await
+        .map_err(|e| clock_error(&ctx, e))?;
+    Ok(api::ok(&ctx, clock))
+}
+
+async fn clock_go_live(
+    _: CoreToken,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    let ctx = RequestContext::from_headers(Listener::Generator, &headers, None);
+    let clock = state
+        .clock
+        .go_live()
+        .await
+        .map_err(|e| clock_error(&ctx, e))?;
+    Ok(api::ok(&ctx, clock))
+}
+
 async fn healthz(_: CoreToken) -> Json<Value> {
     Json(json!({ "ok": true }))
+}
+
+fn admitted_command<T: DeserializeOwned>(
+    request: MutationRequest<Value>,
+    rolled_through: chrono::NaiveDate,
+) -> Result<(T, RequestStats), StatusCode> {
+    #[derive(Deserialize)]
+    struct Timestamp {
+        now: DateTime<FixedOffset>,
+    }
+
+    let (command, stats) = request.into_parts();
+    let timestamp =
+        Timestamp::deserialize(&command).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let command = serde_json::from_value(command).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    if business_date(timestamp.now) <= rolled_through {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok((command, stats))
 }
 
 async fn list(
@@ -255,6 +326,7 @@ async fn list(
     State(state): State<AppState>,
     Json(req): Json<ListRequest>,
 ) -> Result<Json<RpcResponse<CustomerAccounts>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_customer_accounts(&state.db, &stats, req.customer_id)
         .await
@@ -267,6 +339,7 @@ async fn balance(
     State(state): State<AppState>,
     Json(req): Json<BalanceRequest>,
 ) -> Result<Json<RpcResponse<Option<AccountBalance>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_balance(&state.db, &stats, req.customer_id, &req.fintech_use_num)
         .await
@@ -279,6 +352,7 @@ async fn history(
     State(state): State<AppState>,
     Json(read): Json<HistoryRead>,
 ) -> Result<Json<RpcResponse<Option<HistoryPage>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_history(&state.db, &stats, read)
         .await
@@ -289,9 +363,10 @@ async fn history(
 async fn execute_transfer(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<transfers::core::TransferCommand>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<transfers::core::TransferAttempt>>, StatusCode> {
-    let (command, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     transfers::core::execute_transfer(&state.db, &stats, command)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -306,6 +381,7 @@ async fn read_transfer_results(
         org_bank_tran_ids,
     }): Json<TransferResultsRequest>,
 ) -> Result<Json<RpcResponse<Vec<transfers::core::TransferResultRecord>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     transfers::core::read_results(&state.db, &stats, customer_id, org_bank_tran_ids)
         .await
@@ -321,6 +397,7 @@ async fn inquire_recipient(
         account_num,
     }): Json<RecipientRequest>,
 ) -> Result<Json<RpcResponse<Result<String, payees::core::RecipientRejection>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     payees::core::inquire_recipient(&state.db, &stats, bank_code, account_num)
         .await
@@ -331,9 +408,10 @@ async fn inquire_recipient(
 async fn register_payee(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<payees::core::RegisterPayeeCommand>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<payees::core::RegisterPayeeOutcome>>, StatusCode> {
-    let (command, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     payees::core::register_payee(&state.db, &stats, command)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -345,6 +423,7 @@ async fn list_payees(
     State(state): State<AppState>,
     Json(ListRequest { customer_id }): Json<ListRequest>,
 ) -> Result<Json<RpcResponse<Vec<payees::core::PayeeRecord>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     payees::core::list_payees(&state.db, &stats, customer_id)
         .await
@@ -355,9 +434,10 @@ async fn list_payees(
 async fn delete_payee(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<payees::core::DeletePayeeCommand>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<bool>>, StatusCode> {
-    let (command, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     payees::core::delete_payee(&state.db, &stats, command)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -368,6 +448,7 @@ async fn read_deposit_products(
     _: CoreToken,
     State(state): State<AppState>,
 ) -> Result<Json<RpcResponse<Vec<deposits::core::ProductCatalogItem>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_products(&state.db, &stats)
         .await
@@ -380,6 +461,7 @@ async fn read_deposit_detail(
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
 ) -> Result<Json<RpcResponse<Option<deposits::core::DepositDetail>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_detail(&state.db, &stats, id, customer_id)
         .await
@@ -392,6 +474,7 @@ async fn read_deposit_identity(
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
 ) -> Result<Json<RpcResponse<Option<deposits::core::Identity>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_identity(&state.db, &stats, id, customer_id)
         .await
@@ -402,9 +485,10 @@ async fn read_deposit_identity(
 async fn execute_deposit(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<deposits::core::Plan>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<deposits::core::Attempt>>, StatusCode> {
-    let (plan, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     deposits::core::execute(&state.db, &stats, plan)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -416,6 +500,7 @@ async fn read_loan_detail(
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
 ) -> Result<Json<RpcResponse<Option<loans::core::LoanDetail>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     loans::core::read_detail(&state.db, &stats, id, customer_id)
         .await
@@ -426,9 +511,10 @@ async fn read_loan_detail(
 async fn execute_loan(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<loans::core::Plan>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<loans::core::Attempt>>, StatusCode> {
-    let (plan, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     loans::core::execute(&state.db, &stats, plan)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -458,6 +544,46 @@ impl CoreClient {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token,
         })
+    }
+
+    pub(crate) async fn clock_set(
+        &self,
+        request_id: &str,
+        body: &ClockSet,
+    ) -> Result<Response, DbError> {
+        self.clock_request("/core/v1/clock/set", request_id, body)
+            .await
+    }
+    pub(crate) async fn clock_advance(
+        &self,
+        request_id: &str,
+        body: &ClockAdvance,
+    ) -> Result<Response, DbError> {
+        self.clock_request("/core/v1/clock/advance", request_id, body)
+            .await
+    }
+    pub(crate) async fn clock_go_live(&self, request_id: &str) -> Result<Response, DbError> {
+        self.clock_request("/core/v1/clock/live", request_id, &())
+            .await
+    }
+    pub async fn healthz(&self) -> Result<(), DbError> {
+        let status = self
+            .client
+            .get(format!("{}/core/v1/healthz", self.base_url))
+            .header(CORE_TOKEN_HEADER, &self.token)
+            .send()
+            .await
+            .map_err(transport_error)?
+            .status();
+        if status.is_success() {
+            Ok(())
+        } else if status == StatusCode::SERVICE_UNAVAILABLE {
+            Err(DbError::Busy)
+        } else {
+            Err(DbError::Config(format!(
+                "Core health check returned {status}"
+            )))
+        }
     }
 
     pub(crate) async fn read_customer_accounts(
@@ -705,6 +831,31 @@ impl CoreClient {
         }
     }
 
+    async fn clock_request<T: Serialize>(
+        &self,
+        path: &str,
+        request_id: &str,
+        body: &T,
+    ) -> Result<Response, DbError> {
+        let response = self
+            .client
+            .post(format!("{}{path}", self.base_url))
+            .header(CORE_TOKEN_HEADER, &self.token)
+            .header(REQUEST_ID_HEADER, request_id)
+            .json(body)
+            .send()
+            .await
+            .map_err(transport_error)?;
+        let status = response.status();
+        let body: Value = response.json().await.map_err(transport_error)?;
+        let metadata = crate::shared::outcome::ResponseMetadata {
+            rsp_code: body["rsp_code"].as_str().map(str::to_owned),
+            ..Default::default()
+        };
+        let mut response = (status, Json(body)).into_response();
+        response.extensions_mut().insert(metadata);
+        Ok(response)
+    }
     async fn post<T: Serialize, R: DeserializeOwned>(
         &self,
         path: &str,

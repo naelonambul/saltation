@@ -23,14 +23,14 @@ pub fn kst() -> FixedOffset {
     FixedOffset::east_opt(9 * 3600).expect("valid offset")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ClockMode {
     Backfill,
     Live,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ClockState {
     pub mode: ClockMode,
     pub business_time: DateTime<FixedOffset>,
@@ -55,6 +55,7 @@ pub enum ClockError {
 }
 
 pub struct Ticket {
+    pub rolled_through: NaiveDate,
     pub now: DateTime<FixedOffset>,
     _guard: OwnedRwLockReadGuard<()>,
 }
@@ -134,6 +135,7 @@ impl Drop for InvalidateOnDrop<'_> {
 
 #[derive(Clone)]
 pub struct Clock {
+    read_only: bool,
     db: Db,
     registry: Registry,
     barrier: Arc<RwLock<()>>,
@@ -149,13 +151,31 @@ impl Clock {
             s.commit()
         })
         .await?;
-        Ok(Self {
+        Ok(Self::new(db, registry, false))
+    }
+
+    pub async fn init_readonly(db: Db) -> Result<Self, ClockError> {
+        let clock = Self::new(db, Registry::default(), true);
+        clock.state().await?;
+        Ok(clock)
+    }
+
+    fn new(db: Db, registry: Registry, read_only: bool) -> Self {
+        Self {
+            read_only,
             db,
             registry,
             barrier: Arc::new(RwLock::new(())),
             barrier_wait: Duration::from_secs(10),
             cache: Arc::new(std::sync::RwLock::new(ClockCache::default())),
-        })
+        }
+    }
+
+    fn require_writer(&self) -> Result<(), DbError> {
+        if self.read_only {
+            return Err(DbError::Config("clock is read-only".into()));
+        }
+        Ok(())
     }
 
     pub fn with_barrier_wait(mut self, d: Duration) -> Self {
@@ -233,6 +253,9 @@ impl Clock {
     }
 
     pub async fn state(&self) -> Result<ClockState, DbError> {
+        if self.read_only {
+            return Ok(self.fetch_row().await?.to_state());
+        }
         if let Some(cached) = self.cache.read().unwrap_or_else(|e| e.into_inner()).entry {
             return Ok(cached.to_state());
         }
@@ -246,7 +269,11 @@ impl Clock {
             let state = self.state().await?;
             let overdue =
                 business_date(state.business_time) > state.rolled_through.succ_opt().expect("date");
-            if state.mode == ClockMode::Live && (state.pending_rollover || overdue) && !caught_up {
+            if !self.read_only
+                && state.mode == ClockMode::Live
+                && (state.pending_rollover || overdue)
+                && !caught_up
+            {
                 drop(guard);
                 if let Err(error) = self.catch_up().await {
                     if self.state().await?.pending_rollover {
@@ -266,6 +293,7 @@ impl Clock {
                 return Err(DbError::Busy);
             }
             return Ok(Ticket {
+                rolled_through: state.rolled_through,
                 now: state.business_time,
                 _guard: guard,
             });
@@ -286,6 +314,7 @@ impl Clock {
     }
 
     pub async fn advance(&self, seconds: i64) -> Result<ClockState, ClockError> {
+        self.require_writer()?;
         let clock = self.clone();
         tokio::spawn(async move {
             let _guard = tokio::time::timeout(clock.barrier_wait, clock.barrier.write())
@@ -310,6 +339,7 @@ impl Clock {
     }
 
     pub async fn set(&self, to: DateTime<FixedOffset>) -> Result<ClockState, ClockError> {
+        self.require_writer()?;
         let clock = self.clone();
         tokio::spawn(async move {
             let _guard = tokio::time::timeout(clock.barrier_wait, clock.barrier.write())
@@ -360,6 +390,7 @@ impl Clock {
     }
 
     pub async fn go_live(&self) -> Result<ClockState, ClockError> {
+        self.require_writer()?;
         let clock = self.clone();
         tokio::spawn(async move {
             let _guard = clock.barrier.write().await;
@@ -393,6 +424,7 @@ impl Clock {
     /// exclusive barrier only when a date is due, so an idle check never
     /// stalls requests.
     pub async fn catch_up(&self) -> Result<(), DbError> {
+        self.require_writer()?;
         let clock = self.clone();
         tokio::spawn(async move {
             let state = clock.state().await?;
@@ -407,7 +439,10 @@ impl Clock {
             let state = clock.fetch_row().await?.to_state();
             let overdue =
                 business_date(state.business_time) > state.rolled_through.succ_opt().expect("date");
-            if state.mode == ClockMode::Live && (state.pending_rollover || overdue) {
+            if !clock.read_only
+                && state.mode == ClockMode::Live
+                && (state.pending_rollover || overdue)
+            {
                 let inv = InvalidateOnDrop::new(&clock);
                 clock
                     .roll_to(state.rolled_through, Utc::now().with_timezone(&kst()))
