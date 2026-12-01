@@ -37,10 +37,17 @@ pub struct AppState {
 
 async fn readyz(State(state): State<AppState>) -> (StatusCode, axum::Json<serde_json::Value>) {
     match state.db.run(|s| s.query_row::<i64>(&READY_PING, &[])).await {
-        Ok(1) => (
-            StatusCode::OK,
-            axum::Json(json!({ "status": "ok", "oracle": "ok" })),
-        ),
+        Ok(1)
+            if match &state.core_client {
+                Some(client) => client.healthz().await.is_ok(),
+                None => true,
+            } =>
+        {
+            (
+                StatusCode::OK,
+                axum::Json(json!({ "status": "ok", "oracle": "ok" })),
+            )
+        }
         Ok(_) | Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(json!({ "status": "not_ready", "oracle": "unavailable" })),

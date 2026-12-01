@@ -460,6 +460,26 @@ impl CoreClient {
         })
     }
 
+    pub async fn healthz(&self) -> Result<(), DbError> {
+        let status = self
+            .client
+            .get(format!("{}/core/v1/healthz", self.base_url))
+            .header(CORE_TOKEN_HEADER, &self.token)
+            .send()
+            .await
+            .map_err(transport_error)?
+            .status();
+        if status.is_success() {
+            Ok(())
+        } else if status == StatusCode::SERVICE_UNAVAILABLE {
+            Err(DbError::Busy)
+        } else {
+            Err(DbError::Config(format!(
+                "Core health check returned {status}"
+            )))
+        }
+    }
+
     pub(crate) async fn read_customer_accounts(
         &self,
         request_id: &str,
