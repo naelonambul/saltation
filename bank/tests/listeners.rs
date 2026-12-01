@@ -341,7 +341,13 @@ async fn core_and_service_processes_run_end_to_end() {
     ))
     .await;
     let id = common::bank_tran_id();
-    success(post("/v2.0/transfer/withdraw/fin_num",json!({"bank_tran_id":id,"tran_dtime":dt,"fintech_use_num":fin,"tran_amt":"1000","transfer_purpose":"TR","recv_client_name":"김수취","recv_client_bank_code":"998","recv_client_account_num":recipient}))).await;
+    let transfer = |id: &str| {
+        post(
+            "/v2.0/transfer/withdraw/fin_num",
+            json!({"bank_tran_id":id,"tran_dtime":dt,"fintech_use_num":fin,"tran_amt":"1000","transfer_purpose":"TR","recv_client_name":"김수취","recv_client_bank_code":"998","recv_client_account_num":recipient}),
+        )
+    };
+    success(transfer(&id)).await;
     let result = success(post(
         "/v2.0/transfer/result",
         json!({"req_list":[{"tran_no":"1","org_bank_tran_id":id}]}),
@@ -366,8 +372,10 @@ async fn core_and_service_processes_run_end_to_end() {
     ))
     .await;
     assert_eq!(repaid["balance_amt"], "0");
-    let close_runs = || async {
-        let metrics = client
+    let metrics_client = &client;
+    let core_metrics = &core_metrics;
+    let metric = |prefix: &'static str| async move {
+        let metrics = metrics_client
             .get(format!("http://{core_metrics}/metrics"))
             .send()
             .await
@@ -379,25 +387,52 @@ async fn core_and_service_processes_run_end_to_end() {
             .unwrap();
         metrics
             .lines()
-            .find_map(|line| line.strip_prefix("bank_daily_close_runs_total "))
+            .find_map(|line| line.strip_prefix(prefix))
             .map(|value| value.parse::<u64>().unwrap())
-            .unwrap_or_default()
     };
     let clock_state = success(client.get(format!("{generator}/internal/v1/clock"))).await;
     if clock_state["mode"] == "BACKFILL" {
-        let before = close_runs().await;
-        success(
-            client
-                .post(format!("{generator}/internal/v1/clock/advance"))
-                .json(&json!({"seconds":86400})),
-        )
-        .await;
+        let before = metric("bank_daily_close_runs_total ")
+            .await
+            .unwrap_or_default();
+        let concurrent = transfer(&common::bank_tran_id()).header("x-request-id", common::new_id());
+        let (transfer, _) = tokio::join!(
+            concurrent.send(),
+            success(
+                client
+                    .post(format!("{generator}/internal/v1/clock/advance"))
+                    .json(&json!({"seconds":86400})),
+            )
+        );
+        assert!(matches!(
+            transfer.unwrap().status(),
+            StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
+        ));
         let updated = success(client.get(format!("{generator}/internal/v1/clock"))).await;
         let updated =
             chrono::DateTime::parse_from_rfc3339(updated["business_time"].as_str().unwrap())
                 .unwrap();
         assert_eq!(updated, now + chrono::Duration::days(1));
-        assert_eq!(close_runs().await, before + 1);
+        assert_eq!(
+            metric("bank_daily_close_runs_total ").await,
+            Some(before + 1)
+        );
+        assert_eq!(metric("bank_daily_close_mismatches ").await, Some(0));
+        let stale = client
+            .post(format!("http://{rpc}/core/v1/transfers/execute"))
+            .header("x-core-token", RPC_TOKEN)
+            .json(&json!({"command": {
+                "now": updated - chrono::Duration::days(1), "bank_tran_id": common::bank_tran_id(),
+                "fintech_use_num": fin, "tran_amt_width": 4, "wd_print_content": "",
+                "dps_print_content": "", "recv_client_bank_code": "998",
+                "recv_client_account_num": recipient, "amount": 1000, "daily_limit": 1000000,
+                "hash": "stale", "customer_id": 1, "customer_no": "1", "session_id": "stale",
+                "ctx": {"request_id": common::new_id(), "listener": "PUBLIC", "human": true}
+            }}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::SERVICE_UNAVAILABLE);
     } else {
         let response = client
             .post(format!("{generator}/internal/v1/clock/advance"))

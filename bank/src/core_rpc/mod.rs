@@ -17,6 +17,7 @@ use crate::features::internal::{ClockAdvance, ClockSet, clock_error};
 use crate::features::{deposits, loans, payees, transfers};
 use crate::shared::api::{self, ApiError};
 use crate::shared::auth::PendingTouch;
+use crate::shared::clock::business_date;
 use crate::shared::context::{Listener, RequestContext};
 use crate::shared::db::{DbError, StatementStats};
 use crate::shared::telemetry::RequestStats;
@@ -301,11 +302,31 @@ async fn healthz(_: CoreToken) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+fn admitted_command<T: DeserializeOwned>(
+    request: MutationRequest<Value>,
+    rolled_through: chrono::NaiveDate,
+) -> Result<(T, RequestStats), StatusCode> {
+    #[derive(Deserialize)]
+    struct Timestamp {
+        now: DateTime<FixedOffset>,
+    }
+
+    let (command, stats) = request.into_parts();
+    let timestamp =
+        Timestamp::deserialize(&command).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let command = serde_json::from_value(command).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    if business_date(timestamp.now) <= rolled_through {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok((command, stats))
+}
+
 async fn list(
     _: CoreToken,
     State(state): State<AppState>,
     Json(req): Json<ListRequest>,
 ) -> Result<Json<RpcResponse<CustomerAccounts>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_customer_accounts(&state.db, &stats, req.customer_id)
         .await
@@ -318,6 +339,7 @@ async fn balance(
     State(state): State<AppState>,
     Json(req): Json<BalanceRequest>,
 ) -> Result<Json<RpcResponse<Option<AccountBalance>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_balance(&state.db, &stats, req.customer_id, &req.fintech_use_num)
         .await
@@ -330,6 +352,7 @@ async fn history(
     State(state): State<AppState>,
     Json(read): Json<HistoryRead>,
 ) -> Result<Json<RpcResponse<Option<HistoryPage>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_history(&state.db, &stats, read)
         .await
@@ -340,9 +363,10 @@ async fn history(
 async fn execute_transfer(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<transfers::core::TransferCommand>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<transfers::core::TransferAttempt>>, StatusCode> {
-    let (command, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     transfers::core::execute_transfer(&state.db, &stats, command)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -357,6 +381,7 @@ async fn read_transfer_results(
         org_bank_tran_ids,
     }): Json<TransferResultsRequest>,
 ) -> Result<Json<RpcResponse<Vec<transfers::core::TransferResultRecord>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     transfers::core::read_results(&state.db, &stats, customer_id, org_bank_tran_ids)
         .await
@@ -372,6 +397,7 @@ async fn inquire_recipient(
         account_num,
     }): Json<RecipientRequest>,
 ) -> Result<Json<RpcResponse<Result<String, payees::core::RecipientRejection>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     payees::core::inquire_recipient(&state.db, &stats, bank_code, account_num)
         .await
@@ -382,9 +408,10 @@ async fn inquire_recipient(
 async fn register_payee(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<payees::core::RegisterPayeeCommand>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<payees::core::RegisterPayeeOutcome>>, StatusCode> {
-    let (command, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     payees::core::register_payee(&state.db, &stats, command)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -396,6 +423,7 @@ async fn list_payees(
     State(state): State<AppState>,
     Json(ListRequest { customer_id }): Json<ListRequest>,
 ) -> Result<Json<RpcResponse<Vec<payees::core::PayeeRecord>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     payees::core::list_payees(&state.db, &stats, customer_id)
         .await
@@ -406,9 +434,10 @@ async fn list_payees(
 async fn delete_payee(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<payees::core::DeletePayeeCommand>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<bool>>, StatusCode> {
-    let (command, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     payees::core::delete_payee(&state.db, &stats, command)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -419,6 +448,7 @@ async fn read_deposit_products(
     _: CoreToken,
     State(state): State<AppState>,
 ) -> Result<Json<RpcResponse<Vec<deposits::core::ProductCatalogItem>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_products(&state.db, &stats)
         .await
@@ -431,6 +461,7 @@ async fn read_deposit_detail(
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
 ) -> Result<Json<RpcResponse<Option<deposits::core::DepositDetail>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_detail(&state.db, &stats, id, customer_id)
         .await
@@ -443,6 +474,7 @@ async fn read_deposit_identity(
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
 ) -> Result<Json<RpcResponse<Option<deposits::core::Identity>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_identity(&state.db, &stats, id, customer_id)
         .await
@@ -453,9 +485,10 @@ async fn read_deposit_identity(
 async fn execute_deposit(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<deposits::core::Plan>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<deposits::core::Attempt>>, StatusCode> {
-    let (plan, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     deposits::core::execute(&state.db, &stats, plan)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
@@ -467,6 +500,7 @@ async fn read_loan_detail(
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
 ) -> Result<Json<RpcResponse<Option<loans::core::LoanDetail>>>, StatusCode> {
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     loans::core::read_detail(&state.db, &stats, id, customer_id)
         .await
@@ -477,9 +511,10 @@ async fn read_loan_detail(
 async fn execute_loan(
     _: CoreToken,
     State(state): State<AppState>,
-    Json(request): Json<MutationRequest<loans::core::Plan>>,
+    Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<loans::core::Attempt>>, StatusCode> {
-    let (plan, stats) = request.into_parts();
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     loans::core::execute(&state.db, &stats, plan)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))

@@ -55,6 +55,7 @@ pub enum ClockError {
 }
 
 pub struct Ticket {
+    pub rolled_through: NaiveDate,
     pub now: DateTime<FixedOffset>,
     _guard: OwnedRwLockReadGuard<()>,
 }
@@ -292,6 +293,7 @@ impl Clock {
                 return Err(DbError::Busy);
             }
             return Ok(Ticket {
+                rolled_through: state.rolled_through,
                 now: state.business_time,
                 _guard: guard,
             });

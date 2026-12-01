@@ -22,11 +22,11 @@
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:23fb720e20125466706c413a4ed8a2681dd0ae3edba8e8642f67ecdb056ec61f",
+      "sha256": "sha256:d04743b8e1b0d0b83232361318d314bf2dfefadc852dd01af40d076f453186a1",
       "by": "naelonambul",
-      "at": "2026-12-01T19:33:29Z",
+      "at": "2026-12-01T20:12:39Z",
       "write_scope_sha256": "sha256:7c316d713ba9876389e5af68b04d457dc0982f4735cd924e6fafced752a62db8",
-      "note": "\uc2b9\uc778"
+      "note": "\uc751 \uc635\uc158\uc73c\ub85c \uc9c4\ud589"
     }
   ]
 }
