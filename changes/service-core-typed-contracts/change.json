@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "service-core-typed-contracts",
+  "kind": "architecture",
+  "title": "Replace Open Banking wire JSON in financial cores with typed domain records",
+  "base": {
+    "ref": "main",
+    "commit": "0e8c9c15e5caae4d813c9fcf53ee6b2d91aaebf7"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "bank/src/features/transfers/core.rs",
+    "bank/src/features/transfers/mod.rs",
+    "bank/src/features/deposits/core.rs",
+    "bank/src/features/deposits/mod.rs",
+    "bank/src/features/loans/core.rs",
+    "bank/src/features/loans/mod.rs"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:d779a7c155065a14ddc9cdf45495113dabda6dc3f98bbd8d92167644df17906d",
+      "by": "naelonambul",
+      "at": "2026-12-01T12:09:21Z",
+      "write_scope_sha256": "sha256:9dc58b9fae8047253811712fcd5ef30018793b340c1aa7d795f3c151b5a67cc5",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

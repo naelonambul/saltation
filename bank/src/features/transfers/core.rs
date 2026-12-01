@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use axum::http::StatusCode;
 use chrono::{DateTime, FixedOffset};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::shared::api::codes;
-use crate::shared::api::fields::{self, BANK_CODE, BANK_NAME};
+use crate::shared::api::fields::BANK_CODE;
 use crate::shared::clock::business_date;
 use crate::shared::context::RequestContext;
 use crate::shared::db::{Db, DbError, Session, SqlStmt};
@@ -28,21 +28,60 @@ const SELECT_RESULT: SqlStmt = sql_stmt!("transfers.select_result", "sql/select_
 pub(super) const MAX_AMOUNT: i64 = 999_999_999_999;
 const ENDPOINT: &str = "/v2.0/transfer/withdraw/fin_num";
 
-pub(super) struct StoredTransferResult {
-    pub(super) status: String,
-    pub(super) rsp_code: String,
-    pub(super) response_json: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) enum TransferRejectionReason {
+    SenderNotFound,
+    ReceiverNotFound,
+    SameAccount,
+    AccountNotEligible,
+    DailyLimitExceeded,
+    InsufficientBalance,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct TransferCompleted {
+    pub(super) bank_tran_id: String,
+    pub(super) occurred_at: DateTime<FixedOffset>,
+    pub(super) fintech_use_num: String,
+    pub(super) tran_amt: i64,
+    pub(super) tran_amt_width: usize,
+    pub(super) sender_account_no: String,
+    pub(super) wd_print_content: String,
+    pub(super) wd_limit_remain_amt: i64,
+    pub(super) recv_bank_code: String,
+    pub(super) recv_bank_name: String,
+    pub(super) recv_account_num: String,
+    pub(super) dps_print_content: String,
+    pub(super) recv_holder_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct TransferRejected {
+    pub(super) bank_tran_id: String,
+    pub(super) occurred_at: DateTime<FixedOffset>,
+    pub(super) fintech_use_num: String,
+    pub(super) tran_amt: i64,
+    pub(super) tran_amt_width: usize,
+    pub(super) account_no: Option<String>,
+    pub(super) reason: TransferRejectionReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) enum TransferStoredOutcome {
+    Completed(TransferCompleted),
+    Rejected(TransferRejected),
 }
 
 pub(super) struct TransferResultRecord {
     pub(super) org_bank_tran_id: String,
-    pub(super) stored: Option<StoredTransferResult>,
+    pub(super) outcome: Option<TransferStoredOutcome>,
 }
 
 pub(super) struct TransferCommand {
     pub(super) bank_tran_id: String,
     pub(super) fintech_use_num: String,
-    pub(super) tran_amt: String,
+    pub(super) tran_amt_width: usize,
+    pub(super) local_bank_name: &'static str,
     pub(super) wd_print_content: String,
     pub(super) dps_print_content: String,
     pub(super) recv_client_bank_code: String,
@@ -57,17 +96,15 @@ pub(super) struct TransferCommand {
     pub(super) now: DateTime<FixedOffset>,
 }
 
-pub(super) struct TransferOutcome {
-    pub(super) status: StatusCode,
-    pub(super) rsp_code: &'static str,
-    pub(super) rsp_message: String,
-    pub(super) body: Value,
+pub(super) enum TransferAttempt {
+    Done(TransferStoredOutcome),
+    Replayed(TransferStoredOutcome),
+    Conflict,
 }
 
-pub(super) enum TransferAttempt {
-    Done(TransferOutcome),
-    Replayed(StoredTransferResult),
-    Conflict,
+fn decode_outcome(response_json: &str) -> Result<TransferStoredOutcome, DbError> {
+    serde_json::from_str(response_json)
+        .map_err(|e| DbError::Config(format!("transfer outcome JSON: {e}")))
 }
 
 pub(super) async fn read_results(
@@ -82,13 +119,14 @@ pub(super) async fn read_results(
         for org_bank_tran_id in org_bank_tran_ids {
             let row: Option<(String, String, Option<String>)> =
                 s.query_opt(&SELECT_RESULT, &[&scope, &org_bank_tran_id])?;
+            let outcome = row
+                .and_then(|(_, _, response_json)| response_json)
+                .as_deref()
+                .map(decode_outcome)
+                .transpose()?;
             records.push(TransferResultRecord {
                 org_bank_tran_id,
-                stored: row.map(|(status, rsp_code, response_json)| StoredTransferResult {
-                    status,
-                    rsp_code,
-                    response_json,
-                }),
+                outcome,
             });
         }
         Ok(records)
@@ -109,62 +147,61 @@ fn truncate(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-fn bank_part(plan: &TransferCommand, bank_rsp_code: &str, bank_rsp_message: &str) -> Value {
-    json!({
-        "bank_tran_id": plan.bank_tran_id,
-        "bank_tran_date": fields::date(plan.now),
-        "bank_code_tran": BANK_CODE,
-        "bank_rsp_code": bank_rsp_code,
-        "bank_rsp_message": bank_rsp_message,
-        "bank_name": BANK_NAME,
-        "fintech_use_num": plan.fintech_use_num,
-        "tran_amt": plan.tran_amt,
-    })
-}
-
-struct Rejection {
-    status: StatusCode,
-    rsp_code: &'static str,
-    bank_rsp_code: &'static str,
-    message: &'static str,
-}
-
-const fn rejection(
-    status: StatusCode,
-    rsp_code: &'static str,
-    bank_rsp_code: &'static str,
-    message: &'static str,
-) -> Rejection {
-    Rejection {
-        status,
-        rsp_code,
-        bank_rsp_code,
-        message,
-    }
-}
-
 fn reject(
     s: &mut Session,
     plan: &TransferCommand,
     who: (Option<&str>, Option<&str>),
-    r: Rejection,
-) -> Result<TransferOutcome, DbError> {
+    reason: TransferRejectionReason,
+) -> Result<TransferAttempt, DbError> {
     let (customer_no, account_no) = who;
-    let Rejection {
-        status,
-        rsp_code,
-        bank_rsp_code,
-        message,
-    } = r;
-    let body = bank_part(plan, bank_rsp_code, message);
+    let (http_status, rsp_code, bank_rsp_code, event_reason) = match reason {
+        TransferRejectionReason::SenderNotFound => {
+            (404, codes::NOT_FOUND, "404", "출금계좌를 찾을 수 없습니다")
+        }
+        TransferRejectionReason::ReceiverNotFound => (
+            422,
+            codes::BANK_REJECTED,
+            "404",
+            "입금계좌를 찾을 수 없습니다",
+        ),
+        TransferRejectionReason::SameAccount => (
+            422,
+            codes::BANK_REJECTED,
+            "403",
+            "같은 계좌로는 이체할 수 없습니다",
+        ),
+        TransferRejectionReason::AccountNotEligible => (
+            422,
+            codes::BANK_REJECTED,
+            "403",
+            "이체할 수 없는 계좌 상태입니다",
+        ),
+        TransferRejectionReason::DailyLimitExceeded => (
+            422,
+            codes::BANK_REJECTED,
+            "406",
+            "1일 이체한도를 초과했습니다",
+        ),
+        TransferRejectionReason::InsufficientBalance => {
+            (422, codes::BANK_REJECTED, "405", "잔액이 부족합니다")
+        }
+    };
+    let stored_outcome = TransferStoredOutcome::Rejected(TransferRejected {
+        bank_tran_id: plan.bank_tran_id.clone(),
+        occurred_at: plan.now,
+        fintech_use_num: plan.fintech_use_num.clone(),
+        tran_amt: plan.amount,
+        tran_amt_width: plan.tran_amt_width,
+        account_no: account_no.map(str::to_owned),
+        reason,
+    });
     finish(
         s,
         plan,
         "REJECTED",
         rsp_code,
         Some(bank_rsp_code),
-        (&body, account_no),
-        message,
+        &stored_outcome,
     )?;
     let mut event = Event::for_request(
         &plan.ctx,
@@ -176,7 +213,7 @@ fn reject(
     .customer(plan.customer_no.clone())
     .session(plan.session_id.clone())
     .codes(rsp_code, Some(bank_rsp_code))
-    .payload(json!({ "endpoint": ENDPOINT, "http_status": status.as_u16(), "request_type": "TRANSFER", "tran_amt": plan.amount, "reason": message }));
+    .payload(json!({ "endpoint": ENDPOINT, "http_status": http_status, "request_type": "TRANSFER", "tran_amt": plan.amount, "reason": event_reason }));
     if let Some(c) = customer_no {
         event = event.customer(c);
     }
@@ -185,12 +222,7 @@ fn reject(
     }
     outbox::record(s, &event)?;
     s.commit()?;
-    Ok(TransferOutcome {
-        status,
-        rsp_code,
-        rsp_message: message.to_owned(),
-        body,
-    })
+    Ok(TransferAttempt::Done(stored_outcome))
 }
 
 fn finish(
@@ -199,12 +231,10 @@ fn finish(
     status: &str,
     rsp_code: &str,
     bank_rsp_code: Option<&str>,
-    result: (&Value, Option<&str>),
-    message: &str,
+    stored_outcome: &TransferStoredOutcome,
 ) -> Result<(), DbError> {
-    let (body, account_no) = result;
-    let stored =
-        json!({ "rsp_message": message, "body": body, "account_no": account_no }).to_string();
+    let stored = serde_json::to_string(stored_outcome)
+        .map_err(|e| DbError::Config(format!("transfer outcome JSON: {e}")))?;
     s.execute(
         &FINISH_REQUEST,
         &[
@@ -244,18 +274,13 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
                 s.query_opt(&SELECT_STORED, &[&scope, &plan.bank_tran_id])?;
             let claimed =
                 outcome::claimed_elsewhere(s, &ctx.request_id, &scope, &plan.bank_tran_id)?;
-            let stored = stored.map(|(hash, status, rsp_code, response_json)| {
-                (
-                    hash,
-                    StoredTransferResult {
-                        status,
-                        rsp_code,
-                        response_json,
-                    },
-                )
-            });
+            let stored = stored.map(|(hash, _, _, response_json)| (hash, response_json));
             return match outcome::resolve_stored(claimed, stored, &plan.hash) {
-                StoredResolution::Replay(stored) => Ok(TransferAttempt::Replayed(stored)),
+                StoredResolution::Replay(response_json) => {
+                    let response_json = response_json
+                        .ok_or_else(|| DbError::Config("stored transfer outcome missing".into()))?;
+                    decode_outcome(&response_json).map(TransferAttempt::Replayed)
+                }
                 StoredResolution::Conflict => {
                     outcome::conflict(
                         s,
@@ -281,14 +306,8 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
             s,
             plan,
             (None, None),
-            rejection(
-                StatusCode::NOT_FOUND,
-                codes::NOT_FOUND,
-                "404",
-                "출금계좌를 찾을 수 없습니다",
-            ),
-        )
-        .map(TransferAttempt::Done);
+            TransferRejectionReason::SenderNotFound,
+        );
     };
     let cust = Some(customer_no.as_str());
     let acct = Some(sender_no.as_str());
@@ -302,35 +321,18 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
     } else {
         let row: Option<(i64, String, String)> =
             s.query_opt(&SELECT_RECEIVER, &[&plan.recv_client_account_num])?;
-        row.map(|(id, customer, name)| (id, customer, name, BANK_NAME.to_owned()))
+        row.map(|(id, customer, name)| (id, customer, name, plan.local_bank_name.to_owned()))
     };
     let Some((receiver_id, receiver_customer, receiver_name, receiver_bank_name)) = receiver else {
         return reject(
             s,
             plan,
             (cust, acct),
-            rejection(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                codes::BANK_REJECTED,
-                "404",
-                "입금계좌를 찾을 수 없습니다",
-            ),
-        )
-        .map(TransferAttempt::Done);
+            TransferRejectionReason::ReceiverNotFound,
+        );
     };
     if receiver_id == sender_id {
-        return reject(
-            s,
-            plan,
-            (cust, acct),
-            rejection(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                codes::BANK_REJECTED,
-                "403",
-                "같은 계좌로는 이체할 수 없습니다",
-            ),
-        )
-        .map(TransferAttempt::Done);
+        return reject(s, plan, (cust, acct), TransferRejectionReason::SameAccount);
     }
 
     let ids = if external {
@@ -360,14 +362,8 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
             s,
             plan,
             (cust, acct),
-            rejection(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                codes::BANK_REJECTED,
-                "403",
-                "이체할 수 없는 계좌 상태입니다",
-            ),
-        )
-        .map(TransferAttempt::Done);
+            TransferRejectionReason::AccountNotEligible,
+        );
     }
     let daily = ledger::lock_daily(s, sender_id, business_date(plan.now))?;
     if daily.transfer_out + plan.amount > plan.daily_limit {
@@ -375,28 +371,16 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
             s,
             plan,
             (cust, acct),
-            rejection(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                codes::BANK_REJECTED,
-                "406",
-                "1일 이체한도를 초과했습니다",
-            ),
-        )
-        .map(TransferAttempt::Done);
+            TransferRejectionReason::DailyLimitExceeded,
+        );
     }
     if from.balance < plan.amount {
         return reject(
             s,
             plan,
             (cust, acct),
-            rejection(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                codes::BANK_REJECTED,
-                "405",
-                "잔액이 부족합니다",
-            ),
-        )
-        .map(TransferAttempt::Done);
+            TransferRejectionReason::InsufficientBalance,
+        );
     }
 
     let wd_print = if plan.wd_print_content.is_empty() {
@@ -451,32 +435,28 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
     }
     let posted = ledger::post(s, &mut locks, &movement).map_err(outcome::ledger_error)?;
 
-    let mut body = bank_part(plan, "000", "");
-    if let Some(obj) = body.as_object_mut() {
-        obj.extend(
-            json!({
-                "account_num_masked": fields::mask_account(&sender_no),
-                "print_content": wd_print,
-                "wd_limit_remain_amt": (plan.daily_limit - daily.transfer_out - plan.amount).min(MAX_AMOUNT).to_string(),
-                "dps_bank_code_std": plan.recv_client_bank_code,
-                "dps_bank_name": receiver_bank_name,
-                "dps_account_num_masked": fields::mask_account(&plan.recv_client_account_num),
-                "dps_print_content": dps_print,
-                "dps_account_holder_name": receiver_name,
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-        );
-    }
+    let stored_outcome = TransferStoredOutcome::Completed(TransferCompleted {
+        bank_tran_id: plan.bank_tran_id.clone(),
+        occurred_at: plan.now,
+        fintech_use_num: plan.fintech_use_num.clone(),
+        tran_amt: plan.amount,
+        tran_amt_width: plan.tran_amt_width,
+        sender_account_no: sender_no.clone(),
+        wd_print_content: wd_print,
+        wd_limit_remain_amt: plan.daily_limit - daily.transfer_out - plan.amount,
+        recv_bank_code: plan.recv_client_bank_code.clone(),
+        recv_bank_name: receiver_bank_name,
+        recv_account_num: plan.recv_client_account_num.clone(),
+        dps_print_content: dps_print,
+        recv_holder_name: receiver_name,
+    });
     finish(
         s,
         plan,
         "DONE",
         codes::SUCCESS,
         Some("000"),
-        (&body, Some(&sender_no)),
-        "",
+        &stored_outcome,
     )?;
     let event = Event::for_request(ctx, "request.completed", plan.now, "MOBILE", "completed")
         .customer(customer_no.clone())
@@ -494,10 +474,5 @@ fn attempt(s: &mut Session, plan: &TransferCommand) -> Result<TransferAttempt, D
         }));
     outbox::record(s, &event)?;
     s.commit()?;
-    Ok(TransferAttempt::Done(TransferOutcome {
-        status: StatusCode::OK,
-        rsp_code: codes::SUCCESS,
-        rsp_message: String::new(),
-        body,
-    }))
+    Ok(TransferAttempt::Done(stored_outcome))
 }

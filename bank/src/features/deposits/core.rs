@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use axum::http::StatusCode;
 use chrono::{DateTime, FixedOffset, Months, NaiveDate};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::shared::api::{codes, fields};
 use crate::shared::auth;
@@ -66,29 +66,71 @@ impl Plan {
     }
 }
 
-pub(super) struct Outcome {
-    account_no: Option<String>,
-    pub(super) status: StatusCode,
-    pub(super) code: &'static str,
-    pub(super) message: String,
-    pub(super) body: Value,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct DepositDetail {
+    pub(super) id: i64,
+    pub(super) fintech_use_num: String,
+    pub(super) account_no: String,
+    pub(super) product_name: String,
+    pub(super) principal: i64,
+    pub(super) balance: i64,
+    pub(super) opened_date: String,
+    pub(super) maturity_date: String,
+    pub(super) status: String,
+    pub(super) linked_fintech_use_num: String,
+    pub(super) close_type: Option<String>,
+    pub(super) closed_date: Option<String>,
 }
 
-pub(super) struct StoredOutcome {
-    pub(super) status: String,
-    pub(super) code: String,
-    pub(super) response_json: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) enum DepositRejectionReason {
+    OpeningTargetMissing,
+    DepositMissing,
+    IneligibleFundingAccount,
+    OpeningAmountOutOfRange,
+    InsufficientFunds,
+    DepositClosed,
+    EarlyCloseUnavailable,
+    LinkedAccountClosed,
+}
+
+impl DepositRejectionReason {
+    pub(super) fn rsp_code(&self) -> &'static str {
+        match self {
+            Self::OpeningTargetMissing | Self::DepositMissing => codes::NOT_FOUND,
+            _ => codes::BANK_REJECTED,
+        }
+    }
+
+    pub(super) fn bank_code(&self) -> &'static str {
+        match self {
+            Self::OpeningTargetMissing | Self::DepositMissing => "404",
+            Self::InsufficientFunds => "405",
+            Self::IneligibleFundingAccount | Self::DepositClosed | Self::LinkedAccountClosed => {
+                "403"
+            }
+            Self::OpeningAmountOutOfRange | Self::EarlyCloseUnavailable => "407",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) enum DepositStoredOutcome {
+    Completed {
+        detail: Box<DepositDetail>,
+        occurred_at: DateTime<FixedOffset>,
+    },
+    Rejected {
+        account_no: Option<String>,
+        reason: DepositRejectionReason,
+        occurred_at: DateTime<FixedOffset>,
+    },
 }
 
 pub(super) enum Attempt {
-    Done(Outcome),
-    Replayed(StoredOutcome),
+    Done(DepositStoredOutcome),
+    Replayed(DepositStoredOutcome),
     Conflict,
-}
-
-pub(super) struct Detail {
-    pub(super) body: Value,
-    pub(super) account_no: String,
 }
 
 pub(super) struct Identity {
@@ -96,7 +138,8 @@ pub(super) struct Identity {
     pub(super) linked_account_no: String,
 }
 
-pub(super) struct ProductTerms {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct ProductCatalogItem {
     pub(super) product_id: i64,
     pub(super) product_type: String,
     pub(super) product_name: String,
@@ -107,7 +150,7 @@ pub(super) struct ProductTerms {
     pub(super) early_close: String,
 }
 
-pub(super) async fn identity(
+pub(super) async fn read_identity(
     db: &Db,
     stats: &RequestStats,
     deposit_id: i64,
@@ -125,7 +168,10 @@ pub(super) async fn identity(
 
 type ProductRow = (i64, String, String, i64, Option<i64>, i64, i64, String);
 
-pub(super) async fn products(db: &Db, stats: &RequestStats) -> Result<Vec<ProductTerms>, DbError> {
+pub(super) async fn read_products(
+    db: &Db,
+    stats: &RequestStats,
+) -> Result<Vec<ProductCatalogItem>, DbError> {
     db.run_in(stats, |s| {
         let rows: Vec<ProductRow> = s.query_all(&PRODUCTS, &[])?;
         Ok(rows
@@ -140,7 +186,7 @@ pub(super) async fn products(db: &Db, stats: &RequestStats) -> Result<Vec<Produc
                     min_amount,
                     max_amount,
                     early_close,
-                )| ProductTerms {
+                )| ProductCatalogItem {
                     product_id,
                     product_type,
                     product_name,
@@ -156,12 +202,12 @@ pub(super) async fn products(db: &Db, stats: &RequestStats) -> Result<Vec<Produc
     .await
 }
 
-pub(super) async fn read(
+pub(super) async fn read_detail(
     db: &Db,
     stats: &RequestStats,
     id: i64,
     customer: i64,
-) -> Result<Option<Detail>, DbError> {
+) -> Result<Option<DepositDetail>, DbError> {
     db.run_in(stats, move |s| detail(s, id, customer)).await
 }
 
@@ -185,121 +231,115 @@ type DetailRow = (
     Option<String>,
 );
 
-fn detail(s: &mut Session, id: i64, customer: i64) -> Result<Option<Detail>, DbError> {
+fn detail(s: &mut Session, id: i64, customer: i64) -> Result<Option<DepositDetail>, DbError> {
     let row: Option<DetailRow> = s.query_opt(&DETAIL, &[&id, &customer])?;
     Ok(row.map(
         |(
             id,
-            fin,
-            account,
-            name,
+            fintech_use_num,
+            account_no,
+            product_name,
             principal,
             balance,
-            opened,
-            maturity,
+            opened_date,
+            maturity_date,
             status,
-            linked,
+            linked_fintech_use_num,
             close_type,
-            closed,
-        )| Detail {
-            body: json!({
-                "deposit_id": id.to_string(),
-                "fintech_use_num": fin,
-                "account_num_masked": fields::mask_account(&account),
-                "product_name": name,
-                "principal_amt": principal.to_string(),
-                "balance_amt": balance.to_string(),
-                "account_issue_date": opened,
-                "maturity_date": maturity,
-                "account_state": if status == "CLOSED" { "09" } else { "01" },
-                "linked_fintech_use_num": linked,
-                "close_type": close_type.unwrap_or_default(),
-                "close_date": closed.unwrap_or_default(),
-            }),
-            account_no: account,
+            closed_date,
+        )| DepositDetail {
+            id,
+            fintech_use_num,
+            account_no,
+            product_name,
+            principal,
+            balance,
+            opened_date,
+            maturity_date,
+            status,
+            linked_fintech_use_num,
+            close_type,
+            closed_date,
         },
     ))
 }
 
-fn bank_part(p: &Plan, bank_code: &str, message: &str) -> Value {
-    json!({"bank_tran_id": p.key, "bank_tran_date": fields::date(p.now), "bank_code_tran": fields::BANK_CODE,
-        "bank_rsp_code": bank_code, "bank_rsp_message": message, "bank_name": fields::BANK_NAME})
-}
-
-fn finish(s: &mut Session, p: &Plan, out: Outcome) -> Result<Attempt, DbError> {
-    let status = if out.status == StatusCode::OK {
-        "DONE"
-    } else {
-        "REJECTED"
+fn finish(
+    s: &mut Session,
+    p: &Plan,
+    stored_outcome: DepositStoredOutcome,
+) -> Result<Attempt, DbError> {
+    let (status, event_status, code, bank_code, http_status, account_no) = match &stored_outcome {
+        DepositStoredOutcome::Completed { detail, .. } => (
+            "DONE",
+            "completed",
+            codes::SUCCESS,
+            Some("000"),
+            200,
+            Some(detail.account_no.as_str()),
+        ),
+        DepositStoredOutcome::Rejected {
+            account_no, reason, ..
+        } => (
+            "REJECTED",
+            "rejected",
+            reason.rsp_code(),
+            Some(reason.bank_code()),
+            if reason.rsp_code() == codes::NOT_FOUND {
+                404
+            } else {
+                422
+            },
+            account_no.as_deref(),
+        ),
     };
-    let bank_code = out.body["bank_rsp_code"].as_str();
-    let stored =
-        json!({"rsp_message": out.message, "body": out.body, "account_no": out.account_no})
-            .to_string();
+    let stored = serde_json::to_string(&stored_outcome)
+        .map_err(|e| DbError::Config(format!("cannot encode deposit outcome: {e}")))?;
     s.execute(
         &FINISH_REQUEST,
-        &[&status, &out.code, &bank_code, &stored, &p.ctx.request_id],
+        &[&status, &code, &bank_code, &stored, &p.ctx.request_id],
     )?;
     let endpoint = match p.operation {
         Operation::Open { .. } => ENDPOINT.to_owned(),
         Operation::Close { id } => format!("{ENDPOINT}/{id}/close"),
     };
-    let mut event = Event::for_request(
-        &p.ctx,
-        "request.completed",
-        p.now,
-        "MOBILE",
-        if out.status == StatusCode::OK {
-            "completed"
-        } else {
-            "rejected"
-        },
-    )
-    .customer(p.customer_no.clone())
-    .session(p.session.clone())
-    .codes(out.code, bank_code)
-    .payload(json!({
-        "endpoint": endpoint,
-        "request_type": p.request_type(),
-        "http_status": out.status.as_u16()
-    }));
-    event.account_no = out.account_no.clone();
+    let mut event = Event::for_request(&p.ctx, "request.completed", p.now, "MOBILE", event_status)
+        .customer(p.customer_no.clone())
+        .session(p.session.clone())
+        .codes(code, bank_code)
+        .payload(json!({
+            "endpoint": endpoint,
+            "request_type": p.request_type(),
+            "http_status": http_status
+        }));
+    event.account_no = account_no.map(str::to_owned);
     outbox::record(s, &event)?;
     s.commit()?;
-    Ok(Attempt::Done(out))
+    Ok(Attempt::Done(stored_outcome))
 }
 
 fn reject(
     s: &mut Session,
     p: &Plan,
-    bank_code: &str,
+    reason: DepositRejectionReason,
     account_no: Option<String>,
 ) -> Result<Attempt, DbError> {
     finish(
         s,
         p,
-        Outcome {
+        DepositStoredOutcome::Rejected {
             account_no,
-            status: StatusCode::UNPROCESSABLE_ENTITY,
-            code: codes::BANK_REJECTED,
-            message: "상품 거래 거부".into(),
-            body: bank_part(p, bank_code, "상품 거래 거부"),
+            reason,
+            occurred_at: p.now,
         },
     )
 }
 
-fn missing(s: &mut Session, p: &Plan, account_no: Option<String>) -> Result<Attempt, DbError> {
-    finish(
-        s,
-        p,
-        Outcome {
-            account_no,
-            status: StatusCode::NOT_FOUND,
-            code: codes::NOT_FOUND,
-            message: "대상 없음".into(),
-            body: bank_part(p, "404", "대상 없음"),
-        },
-    )
+fn replay(response_json: Option<&str>) -> Result<Attempt, DbError> {
+    let stored = response_json.ok_or_else(|| DbError::Config("missing deposit outcome".into()))?;
+    serde_json::from_str(stored)
+        .map(Attempt::Replayed)
+        .map_err(|e| DbError::Config(format!("cannot decode deposit outcome: {e}")))
 }
 
 fn leg(id: i64, amount: i64, initiated: bool, other: &str, name: &str) -> Leg {
@@ -341,18 +381,9 @@ fn attempt(s: &mut Session, p: &Plan) -> Result<Attempt, DbError> {
             let stored: Option<(String, String, String, Option<String>)> =
                 s.query_opt(&SELECT_STORED, &[&scope, &p.key])?;
             let claimed = outcome::claimed_elsewhere(s, &p.ctx.request_id, &scope, &p.key)?;
-            let stored = stored.map(|(hash, status, code, response_json)| {
-                (
-                    hash,
-                    StoredOutcome {
-                        status,
-                        code,
-                        response_json,
-                    },
-                )
-            });
+            let stored = stored.map(|(hash, _, _, response_json)| (hash, response_json));
             return match outcome::resolve_stored(claimed, stored, &p.hash) {
-                StoredResolution::Replay(stored) => Ok(Attempt::Replayed(stored)),
+                StoredResolution::Replay(stored) => replay(stored.as_deref()),
                 StoredResolution::Conflict => {
                     outcome::conflict(
                         s,
@@ -376,22 +407,32 @@ fn attempt(s: &mut Session, p: &Plan) -> Result<Attempt, DbError> {
             let conditions: Option<(i64, i64, i64)> = s.query_opt(&TERMS, &[terms])?;
             let account_no = payer.as_ref().map(|r| r.2.clone());
             let (Some((payer, name, _)), Some((months, min, max))) = (payer, conditions) else {
-                return missing(s, p, account_no);
+                return reject(
+                    s,
+                    p,
+                    DepositRejectionReason::OpeningTargetMissing,
+                    account_no,
+                );
             };
             let payer_locks = ledger::lock_accounts(s, &[payer])?;
             let from = payer_locks.get(payer).expect("locked payer");
             if from.subtype != "DEMAND" || from.status == "CLOSED" {
-                return reject(s, p, "403", account_no);
+                return reject(
+                    s,
+                    p,
+                    DepositRejectionReason::IneligibleFundingAccount,
+                    account_no,
+                );
             }
             let rejection = if !(min..=max).contains(amount) {
-                Some("407")
+                Some(DepositRejectionReason::OpeningAmountOutOfRange)
             } else if from.balance < *amount {
-                Some("405")
+                Some(DepositRejectionReason::InsufficientFunds)
             } else {
                 None
             };
-            if let Some(code) = rejection {
-                return reject(s, p, code, account_no);
+            if let Some(reason) = rejection {
+                return reject(s, p, reason, account_no);
             }
             let placeholder = format!("X{}", &ulid::Ulid::new().to_string()[11..]);
             let id = s.insert_returning_id(
@@ -437,18 +478,28 @@ fn attempt(s: &mut Session, p: &Plan) -> Result<Attempt, DbError> {
             let info: Option<(i64, i64, String, String)> =
                 s.query_opt(&CLOSE_INFO, &[id, &p.customer])?;
             let Some((linked, principal, early, name)) = info else {
-                return missing(s, p, None);
+                return reject(s, p, DepositRejectionReason::DepositMissing, None);
             };
             let mut locks = ledger::lock_accounts(s, &[*id, linked])?;
             let account_no = Some(locks.get(*id).expect("term").account_no.clone());
             if locks.get(*id).expect("term").status == "CLOSED" {
-                return reject(s, p, "403", account_no);
+                return reject(s, p, DepositRejectionReason::DepositClosed, account_no);
             }
             if early != "Y" {
-                return reject(s, p, "407", account_no);
+                return reject(
+                    s,
+                    p,
+                    DepositRejectionReason::EarlyCloseUnavailable,
+                    account_no,
+                );
             }
             if locks.get(linked).expect("linked").status == "CLOSED" {
-                return reject(s, p, "403", account_no);
+                return reject(
+                    s,
+                    p,
+                    DepositRejectionReason::LinkedAccountClosed,
+                    account_no,
+                );
             }
             let term_no = locks.get(*id).expect("term").account_no.clone();
             let linked_no = locks.get(linked).expect("linked").account_no.clone();
@@ -487,25 +538,14 @@ fn attempt(s: &mut Session, p: &Plan) -> Result<Attempt, DbError> {
             *id
         }
     };
-    let Detail {
-        mut body,
-        account_no,
-    } = detail(s, id, p.customer)?.ok_or_else(|| DbError::Config("new deposit missing".into()))?;
-    body.as_object_mut().expect("detail").extend(
-        bank_part(p, "000", "")
-            .as_object()
-            .expect("bank part")
-            .clone(),
-    );
+    let detail =
+        detail(s, id, p.customer)?.ok_or_else(|| DbError::Config("new deposit missing".into()))?;
     finish(
         s,
         p,
-        Outcome {
-            account_no: Some(account_no),
-            status: StatusCode::OK,
-            code: codes::SUCCESS,
-            message: String::new(),
-            body,
+        DepositStoredOutcome::Completed {
+            detail: Box::new(detail),
+            occurred_at: p.now,
         },
     )
 }
