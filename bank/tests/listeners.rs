@@ -383,18 +383,33 @@ async fn core_and_service_processes_run_end_to_end() {
             .map(|value| value.parse::<u64>().unwrap())
             .unwrap_or_default()
     };
-    let before = close_runs().await;
-    success(
-        client
+    let clock_state = success(client.get(format!("{generator}/internal/v1/clock"))).await;
+    if clock_state["mode"] == "BACKFILL" {
+        let before = close_runs().await;
+        success(
+            client
+                .post(format!("{generator}/internal/v1/clock/advance"))
+                .json(&json!({"seconds":86400})),
+        )
+        .await;
+        let updated = success(client.get(format!("{generator}/internal/v1/clock"))).await;
+        let updated =
+            chrono::DateTime::parse_from_rfc3339(updated["business_time"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(updated, now + chrono::Duration::days(1));
+        assert_eq!(close_runs().await, before + 1);
+    } else {
+        let response = client
             .post(format!("{generator}/internal/v1/clock/advance"))
-            .json(&json!({"seconds":86400})),
-    )
-    .await;
-    let updated = success(client.get(format!("{generator}/internal/v1/clock"))).await;
-    let updated =
-        chrono::DateTime::parse_from_rfc3339(updated["business_time"].as_str().unwrap()).unwrap();
-    assert_eq!(updated, now + chrono::Duration::days(1));
-    assert_eq!(close_runs().await, before + 1);
+            .header("x-request-id", common::new_id())
+            .json(&json!({"seconds":86400}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["rsp_code"], "A0002", "{body}");
+    }
     drop(core);
     let response = client.get(ready).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
