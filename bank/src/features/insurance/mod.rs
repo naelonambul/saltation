@@ -157,6 +157,8 @@ struct Enrollment {
 #[serde(deny_unknown_fields)]
 struct Payment {
     idempotency_key: String,
+    #[serde(default)]
+    billing_seq: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -223,7 +225,7 @@ impl Action {
                         && x.claim_type.chars().count() <= 24
                         && (1..=500000000).contains(&x.claim_amount)
                 }
-                Self::Premium(_) => true,
+                Self::Premium(x) => x.billing_seq.is_none_or(|seq| seq >= 1),
             }
     }
     fn prepare(&self, s: &mut Session, c: i64, no: String, now: Time) -> Result<Start, DbError> {
@@ -292,8 +294,8 @@ impl Action {
             }
             p.decided = *ts;
         }
-        if matches!(self, Self::Premium(_)) {
-            let Some(seq) = s.query_row::<Option<i64>>(&DUE, &[&p.id])? else {
+        if let Self::Premium(x) = self {
+            let Some(seq) = s.query_row::<Option<i64>>(&DUE, &[&p.id, &x.billing_seq])? else {
                 return Ok(Start::Error(StatusCode::CONFLICT));
             };
             p.seq = seq;
@@ -435,7 +437,7 @@ fn finish(
                         &1_i64,
                         &date.to_string(),
                         &"PAID",
-                        &Some(x.idempotency_key.as_str()),
+                        &Some(p.key.as_str()),
                         &transfer,
                         &settled,
                         &p.no,
@@ -455,11 +457,8 @@ fn finish(
                 )?;
                 json!({"policy_no":p.no,"institution_code":BANK_CODE,"opened_at":opened})
             }
-            Action::Premium(x) => {
-                s.execute(
-                    &PAY,
-                    &[&x.idempotency_key, &transfer, &settled, &p.id, &p.seq],
-                )?;
+            Action::Premium(_) => {
+                s.execute(&PAY, &[&p.key, &transfer, &settled, &p.id, &p.seq])?;
                 if p.seq < p.term {
                     s.execute(&NEXT, &[&p.id, &p.seq])?;
                 }

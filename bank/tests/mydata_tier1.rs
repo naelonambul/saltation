@@ -184,7 +184,8 @@ async fn mydata_installment_and_insurance_tier1_end_to_end() {
         &new_id(),
         Some(&a.token),
         Some(json!({
-            "idempotency_key": format!("prem-2-{}", new_id())
+            "idempotency_key": enroll_key,
+            "billing_seq": 2
         })),
     )
     .await;
@@ -279,4 +280,90 @@ async fn mydata_installment_and_insurance_tier1_end_to_end() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{forbidden_other}");
+}
+
+#[tokio::test]
+async fn mydata_tier1_split_service_and_core_http_movements() {
+    let base = api().await;
+    let a = customer(&base, 300_000).await;
+    let rpc_token = "tier1-core-rpc-token";
+    let has_signing_key = std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let mut core_state = base.state.clone();
+    core_state.core_rpc_token = Some(rpc_token.into());
+    let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core_addr = core_listener.local_addr().unwrap();
+    let core_task = tokio::spawn(async move {
+        axum::serve(
+            core_listener,
+            bank::core_rpc::router().with_state(core_state),
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut service_state = base.state.clone();
+    service_state.core_client =
+        Some(bank::core_rpc::CoreClient::new(format!("http://{core_addr}"), rpc_token).unwrap());
+    let service_router = bank::app::service_router(service_state);
+
+    let (status, opened) = call(
+        &service_router,
+        "POST",
+        "/installment/v1/contracts",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("split-inst-{}", new_id()),
+            "linked_account_no": a.account,
+            "principal": 200_000,
+            "installment_count": 2
+        })),
+    )
+    .await;
+    if !has_signing_key {
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{opened}");
+        core_task.abort();
+        return;
+    }
+    assert_eq!(status, StatusCode::OK, "{opened}");
+
+    let (status, enrolled) = call(
+        &service_router,
+        "POST",
+        "/insurance/v1/policies",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("split-pol-{}", new_id()),
+            "linked_account_no": a.account,
+            "product_code": "LIFE",
+            "monthly_premium": 40_000,
+            "coverage_limit": 1_000_000,
+            "term_months": 12
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{enrolled}");
+
+    let (status, summary) = call(
+        &service_router,
+        "GET",
+        "/mydata/v1/accounts",
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    let demand = summary["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["account_no"] == a.account)
+        .unwrap();
+    assert_eq!(demand["balance_amt"], 460_000);
+    assert_eq!(demand["withdrawable_amt"], 460_000);
+    core_task.abort();
 }

@@ -92,7 +92,7 @@ paths:
     get:
       summary: Read transactions with inquiry scope
       parameters:
-        - {name: account_no, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 16}}
+        - {name: account_no, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 16, pattern: "^[0-9]{1,16}$"}}
         - {name: from_date, in: query, schema: {type: string, format: date}}
         - {name: to_date, in: query, schema: {type: string, format: date}}
         - {name: before_seq, in: query, schema: {type: integer, format: int64}}

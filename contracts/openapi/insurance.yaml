@@ -167,6 +167,7 @@ components:
           type: string
           minLength: 1
           maxLength: 16
+          pattern: "^[0-9]{1,16}$"
         product_code:
           type: string
           enum:
@@ -198,6 +199,10 @@ components:
           minLength: 1
           maxLength: 64
           pattern: "^[ -~]+$"
+        billing_seq:
+          type: integer
+          format: int64
+          minimum: 1
     ClaimRequest:
       type: object
       required:
@@ -267,6 +272,7 @@ components:
           type: string
           minLength: 1
           maxLength: 16
+          pattern: "^[0-9]{1,16}$"
         product_code:
           type: string
           enum:
