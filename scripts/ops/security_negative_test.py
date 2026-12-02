@@ -14,13 +14,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-RESTRICTED_ROUTES: tuple[tuple[str, str], ...] = (
-    ("POST", "/atm/v1/session"),
-    ("POST", "/card/v1/authorize"),
-    ("GET", "/internal/v1/clock"),
-    ("POST", "/v2.0/transfer/deposit/fin_num"),
-    ("GET", "/metrics"),
-)
+CHANNEL_PROBES = {
+    "/atm/v1/session": {"terminal_id": "T1", "account_no": "970000000001", "pin": "0000"},
+    "/card/v1/authorize": {},
+    "/v2.0/transfer/deposit/fin_num": {},
+}
+CONTROL_PATHS = ("/internal/v1/clock", "/internal/v1/sim/preflight")
 
 SPOOFED_IP = "198.51.100.99"
 SPOOFED_REGION = "US-CA"
@@ -53,12 +52,8 @@ def http_request(
         return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read()
 
 
-def evaluate_restricted_route(method: str, path: str, status: int) -> NegativeCheck:
-    return NegativeCheck(
-        name=f"tunnel blocks {method} {path}",
-        passed=status == 404,
-        detail=f"HTTP {status} (expected 404)",
-    )
+def evaluate_route(name: str, status: int, expected: tuple[int, ...]) -> NegativeCheck:
+    return NegativeCheck(name, status in expected, f"HTTP {status} (expected {expected})")
 
 
 def evaluate_admin_unauthenticated(status: int) -> NegativeCheck:
@@ -159,6 +154,7 @@ def run_suite(
     api_url: str,
     mongo_container: str,
     env_file: Path,
+    bank_url: str = "http://127.0.0.1:8080",
     skip_mongo: bool = False,
 ) -> list[NegativeCheck]:
     web = web_url.rstrip("/")
@@ -188,9 +184,23 @@ def run_suite(
         )
     )
 
-    for method, path in RESTRICTED_ROUTES:
-        st, _, _ = http_request(method, f"{api}{path}")
-        results.append(evaluate_restricted_route(method, path, st))
+    bank = bank_url.rstrip("/")
+    for path, payload in CHANNEL_PROBES.items():
+        status, _, _ = http_request(
+            "POST", f"{bank}{path}", headers={"Content-Type": "application/json"},
+            body=json.dumps(payload).encode(),
+        )
+        results.append(evaluate_route(f"bank rejects unauthenticated POST {path}", status, (401, 403)))
+
+    for path in CONTROL_PATHS:
+        status, _, _ = http_request("GET", f"{bank}{path}")
+        results.append(evaluate_route(f"bank denies GET {path}", status, (403,)))
+        status, _, _ = http_request("GET", f"{api}{path}", headers={"X-Internal-Token": "edge-probe"})
+        results.append(evaluate_route(f"edge hides GET {path}", status, (404,)))
+
+    for label, origin in (("bank", bank), ("edge", api)):
+        status, _, _ = http_request("GET", f"{origin}/metrics")
+        results.append(evaluate_route(f"{label} hides GET /metrics", status, (404,)))
 
     admin_status, _, _ = http_request("GET", f"{api}/admin/v1/customers")
     results.append(evaluate_admin_unauthenticated(admin_status))
@@ -279,6 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--api-url", required=True, help="Public API origin URL (e.g. https://sal-api.i234.workers.dev)"
     )
+    p.add_argument("--bank-url", default="http://127.0.0.1:8080", help="Direct bank service origin")
     p.add_argument("--mongo-container", default="saltation-mongo-1")
     p.add_argument("--env-file", default="infra/compose/.env")
     p.add_argument("--skip-mongo", action="store_true", help="Skip Docker MongoDB checks (HTTP-only mode)")
@@ -302,6 +313,7 @@ def build_summary(checks: list[NegativeCheck], *, skip_mongo: bool) -> tuple[dic
 def main() -> None:
     args = build_parser().parse_args()
     checks = run_suite(
+        bank_url=args.bank_url,
         web_url=args.web_url,
         api_url=args.api_url,
         mongo_container=args.mongo_container,

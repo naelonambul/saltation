@@ -130,6 +130,68 @@ async fn listeners_expose_only_their_routes() {
 }
 
 #[tokio::test]
+async fn login_provenance_round_trips_through_oracle_and_outbox() {
+    use bank::shared::db::SqlStmt;
+    use bank::sql_stmt;
+
+    const LOGIN: SqlStmt = sql_stmt!(
+        "test.generator_behavior_login",
+        "sql/generator_behavior_login.sql"
+    );
+    const EVENTS: SqlStmt = sql_stmt!("test.outcome_related", "sql/outcome_related.sql");
+    let api = common::api().await;
+    for (token, listener, human) in [
+        (None, "public", true),
+        (Some("sim-test"), "generator", false),
+        (Some("wrong"), "public", true),
+    ] {
+        let digits = common::unique_digits(10);
+        let phone = format!("010{digits}");
+        let (status, body) = common::call(&api.generator, "POST", "/internal/v1/seed/customers", &common::new_id(), None,
+            Some(json!({"customers":[{"customer_no":format!("C{digits}"),"name":"Test","phone":phone,"customer_type":"INDIVIDUAL","password":"pw-payees"}]}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = common::new_id();
+        let mut req = Request::post("/v2.0/ext/auth/login")
+            .header("x-request-id", &*id)
+            .header("content-type", "application/json");
+        if let Some(token) = token {
+            req = req
+                .header("x-sim-token", token)
+                .header("x-sim-device", "simulated")
+                .header("x-sim-region", "US")
+                .header("x-sim-ip", "192.0.2.1");
+        }
+        let response = api
+            .public
+            .clone()
+            .oneshot(
+                req.body(Body::from(
+                    json!({"phone":phone,"password":"pw-payees"}).to_string(),
+                ))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let (session, events): (String, Vec<String>) = api
+            .state
+            .db
+            .run(move |s| Ok((s.query_row(&LOGIN, &[&id])?, s.query_all(&EVENTS, &[&id])?)))
+            .await
+            .unwrap();
+        let session: Value = serde_json::from_str(&session).unwrap();
+        assert_eq!(session["session_listener"], listener.to_uppercase());
+        assert_eq!(session["session_human"], if human { "Y" } else { "N" });
+        assert!(!events.is_empty());
+        for event in events {
+            let event: Value = serde_json::from_str(&event).unwrap();
+            assert_eq!(event["listener"], listener);
+            assert_eq!(event["human"], human);
+        }
+    }
+}
+
+#[tokio::test]
 async fn control_credentials() {
     let mut state = state().await;
     assert!(app::IngressAuth::new(Some("same"), Some("same")).is_err());

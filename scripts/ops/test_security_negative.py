@@ -2,6 +2,7 @@ import re
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.ops.security_negative_test import (
     SPOOFED_DEVICE,
@@ -11,7 +12,7 @@ from scripts.ops.security_negative_test import (
     build_summary,
     evaluate_admin_unauthenticated,
     evaluate_rbac_denial,
-    evaluate_restricted_route,
+    run_suite,
     evaluate_spoofed_event,
 )
 
@@ -101,7 +102,6 @@ class SecurityNegativeTests(unittest.TestCase):
             ("oracle", "1521"),
             ("mongo", "27017"),
             ("bank", "8080"),
-            ("bank", "8081"),
             ("bank", "9100"),
             ("web", "8088"),
             ("grafana", "3000"),
@@ -149,10 +149,31 @@ class SecurityNegativeTests(unittest.TestCase):
                 with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "must bind to 127"):
                     default_loopback_mapping(entry)
 
-    def test_restricted_route_requires_404(self) -> None:
-        self.assertTrue(evaluate_restricted_route("POST", "/atm/v1/session", 404).passed)
-        self.assertFalse(evaluate_restricted_route("POST", "/atm/v1/session", 200).passed)
-        self.assertFalse(evaluate_restricted_route("GET", "/metrics", 500).passed)
+    def test_ingress_denials(self) -> None:
+        channels = ("/atm/v1/session", "/card/v1/authorize", "/v2.0/transfer/deposit/fin_num")
+        controls = ("/internal/v1/clock", "/internal/v1/sim/preflight")
+        for channel, bank_control, edge_control, metrics in (
+            (401, 403, 404, 404), (403, 403, 404, 404), (404, 404, 403, 200)
+        ):
+            expected = {("POST", "bank" + p): channel for p in channels}
+            for path in controls:
+                expected["GET", "bank" + path] = bank_control
+                expected["GET", "edge" + path] = edge_control
+            for origin in ("bank", "edge"):
+                expected["GET", origin + "/metrics"] = metrics
+            pending = expected.copy()
+
+            def probe(method, url, **kwargs):
+                if url.startswith("edge/internal"):
+                    self.assertTrue(kwargs["headers"]["X-Internal-Token"])
+                return pending.pop((method, url), 200), {}, b"{}"
+
+            with patch("scripts.ops.security_negative_test.http_request", side_effect=probe):
+                checks = run_suite(web_url="web", api_url="edge", bank_url="bank",
+                                   mongo_container="", env_file=Path("."), skip_mongo=True)
+            self.assertFalse(pending)
+            denials = [c for c in checks if c.name.startswith(("bank ", "edge "))]
+            self.assertEqual([c.passed for c in denials], [channel != 404] * len(expected))
 
     def test_admin_unauthenticated_requires_401_or_403(self) -> None:
         self.assertTrue(evaluate_admin_unauthenticated(401).passed)
