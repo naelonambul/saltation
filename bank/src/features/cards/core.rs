@@ -35,22 +35,16 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    fn text(&self, field: &str) -> &str {
-        self.validated.message[field]
-            .as_str()
-            .expect("validated card message field")
-    }
-
     fn hash(&self) -> String {
         let canonical = json!([
             REQUEST_TYPE,
-            self.text("card_no"),
+            self.validated.message.card_no.as_str(),
             self.validated.amount,
-            self.text("currency"),
-            self.text("merchant_name"),
-            self.text("mcc"),
-            self.text("country"),
-            self.text("entry_mode"),
+            self.validated.message.currency.as_str(),
+            self.validated.message.merchant_name.as_str(),
+            self.validated.message.mcc.as_str(),
+            self.validated.message.country.as_str(),
+            self.validated.message.entry_mode.as_str(),
             self.validated.latitude,
             self.validated.longitude,
         ]);
@@ -141,7 +135,7 @@ fn previous(s: &mut Session, p: &Plan, key: &str, hash: &str) -> Result<Attempt,
 }
 
 fn attempt(s: &mut Session, p: &Plan) -> Result<Attempt, DbError> {
-    let key = p.text("idempotency_key");
+    let key = p.validated.message.idempotency_key.as_str();
     let hash = p.hash();
     if let Err(error) = s.execute(
         &CLAIM,
@@ -165,7 +159,8 @@ fn attempt(s: &mut Session, p: &Plan) -> Result<Attempt, DbError> {
     }
 
     let krw = p.validated.krw_amount;
-    let card: Option<(i64, i64, String)> = s.query_opt(&LOCK_CARD, &[&p.text("card_no")])?;
+    let card: Option<(i64, i64, String)> =
+        s.query_opt(&LOCK_CARD, &[&p.validated.message.card_no.as_str()])?;
     let card_id = card.as_ref().map(|card| card.0);
     let mut decision = Decision {
         krw_amount: krw,
@@ -206,7 +201,9 @@ fn attempt(s: &mut Session, p: &Plan) -> Result<Attempt, DbError> {
                         print_content: Some("카드 결제".into()),
                         counterparty_bank_code: None,
                         counterparty_account_no: None,
-                        counterparty_name: Some(p.text("merchant_name").to_owned()),
+                        counterparty_name: Some(
+                            p.validated.message.merchant_name.as_str().to_owned(),
+                        ),
                         transfer_out: 0,
                     }],
                 },
@@ -233,14 +230,14 @@ fn finish(
         &[
             &p.ctx.request_id,
             &card_id,
-            &p.text("card_no"),
+            &p.validated.message.card_no.as_str(),
             &decision.krw_amount,
-            &p.text("currency"),
+            &p.validated.message.currency.as_str(),
             &p.validated.amount,
-            &p.text("merchant_name"),
-            &p.text("mcc"),
-            &p.text("country"),
-            &p.text("entry_mode"),
+            &p.validated.message.merchant_name.as_str(),
+            &p.validated.message.mcc.as_str(),
+            &p.validated.message.country.as_str(),
+            &p.validated.message.entry_mode.as_str(),
             &p.validated.latitude,
             &p.validated.longitude,
         ],
@@ -275,17 +272,17 @@ fn finish(
     .codes(decision.code(), Some(bank_code))
     .payload(json!({
         "client_id": p.client_id,
-        "idempotency_key": p.text("idempotency_key"),
-        "card_no": p.text("card_no"),
+        "idempotency_key": p.validated.message.idempotency_key.as_str(),
+        "card_no": p.validated.message.card_no.as_str(),
         "krw_amount": decision.krw_amount,
-        "amount": p.text("amount"),
-        "currency": p.text("currency"),
-        "merchant_name": p.text("merchant_name"),
-        "mcc": p.text("mcc"),
-        "country": p.text("country"),
-        "entry_mode": p.text("entry_mode"),
-        "latitude": p.validated.message["latitude"],
-        "longitude": p.validated.message["longitude"],
+        "amount": p.validated.message.amount.as_str(),
+        "currency": p.validated.message.currency.as_str(),
+        "merchant_name": p.validated.message.merchant_name.as_str(),
+        "mcc": p.validated.message.mcc.as_str(),
+        "country": p.validated.message.country.as_str(),
+        "entry_mode": p.validated.message.entry_mode.as_str(),
+        "latitude": p.validated.message.latitude,
+        "longitude": p.validated.message.longitude,
         "decline_reason": decision.decline,
     }));
     event.account_no.clone_from(&decision.account_no);

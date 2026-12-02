@@ -1,5 +1,8 @@
+use axum::Extension;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 use axum::extract::{FromRequestParts, State};
 use axum::http::{StatusCode, request::Parts};
@@ -55,6 +58,90 @@ const CARDS_PAYMENTS_PATH: &str = "/core/v1/cards/payments";
 
 const INBOUND_DEPOSITS_PATH: &str = "/core/v1/inbound/deposits";
 
+struct Pending {
+    sender: watch::Sender<Option<bool>>,
+    count: usize,
+    committed: bool,
+}
+
+#[derive(Default)]
+struct TrackerState {
+    active: HashMap<String, Pending>,
+    recent: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+#[derive(Default)]
+struct RequestTracker(Mutex<TrackerState>);
+
+struct Tracked {
+    tracker: Arc<RequestTracker>,
+    id: String,
+    committed: bool,
+}
+
+impl RequestTracker {
+    fn register(self: &Arc<Self>, id: String) -> Tracked {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = state.active.entry(id.clone()).or_insert_with(|| Pending {
+            sender: watch::channel(None).0,
+            count: 0,
+            committed: false,
+        });
+        pending.count += 1;
+        Tracked {
+            tracker: self.clone(),
+            id,
+            committed: false,
+        }
+    }
+
+    async fn committed(&self, id: &str) -> bool {
+        let mut rx = {
+            let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            match state.active.get(id) {
+                Some(pending) => pending.sender.subscribe(),
+                None => return state.recent.contains(id),
+            }
+        };
+        let resolved = rx.wait_for(Option::is_some).await;
+        resolved.ok().and_then(|v| *v).unwrap_or(false)
+    }
+}
+
+impl Tracked {
+    fn response<T>(mut self, outcome: T, stats: &RequestStats) -> Json<RpcResponse<T>> {
+        let response = RpcResponse::new(outcome, stats);
+        self.committed = response.completion_committed;
+        Json(response)
+    }
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        let mut state = self.tracker.0.lock().unwrap_or_else(|e| e.into_inner());
+        if self.committed && state.recent.insert(self.id.clone()) {
+            state.order.push_back(self.id.clone());
+            if state.order.len() > 4096
+                && let Some(old) = state.order.pop_front()
+            {
+                state.recent.remove(&old);
+            }
+        }
+        let recent = state.recent.contains(&self.id);
+        if let Some(pending) = state.active.get_mut(&self.id) {
+            pending.count -= 1;
+            pending.committed |= self.committed;
+            if pending.count == 0 {
+                pending
+                    .sender
+                    .send_replace(Some(pending.committed || recent));
+                state.active.remove(&self.id);
+            }
+        }
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/core/v1/healthz", get(healthz))
@@ -81,6 +168,7 @@ pub fn router() -> Router<AppState> {
         .route(DEPOSITS_EXECUTE_PATH, post(execute_deposit))
         .route(LOANS_DETAIL_PATH, post(read_loan_detail))
         .route(LOANS_EXECUTE_PATH, post(execute_loan))
+        .layer(Extension(Arc::new(RequestTracker::default())))
 }
 
 struct CoreToken;
@@ -252,15 +340,20 @@ struct CompletedResponse {
 async fn completed(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<CompletedRequest>,
-) -> Result<Json<CompletedResponse>, StatusCode> {
+) -> Result<Json<CompletedResponse>, RpcFailure> {
+    if tracker.committed(&request.request_id).await {
+        return Ok(Json(CompletedResponse { committed: true }));
+    }
+    let stats = RequestStats::default();
     let row = state
         .db
-        .run_in(&RequestStats::default(), move |s| {
+        .run_in(&stats, move |s| {
             s.query_opt::<i64>(&SELECT_COMPLETED, &[&request.request_id])
         })
         .await
-        .map_err(db_status)?;
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))?;
     Ok(Json(CompletedResponse {
         committed: row.is_some(),
     }))
@@ -317,10 +410,11 @@ async fn healthz(_: CoreToken) -> Json<Value> {
 fn admitted_command<T: DeserializeOwned>(
     request: MutationRequest<Value>,
     rolled_through: chrono::NaiveDate,
-) -> Result<(T, RequestStats), StatusCode> {
+) -> Result<(T, RequestStats, String), StatusCode> {
     #[derive(Deserialize)]
     struct Timestamp {
         now: DateTime<FixedOffset>,
+        ctx: RequestContext,
     }
 
     let (command, stats) = request.into_parts();
@@ -330,61 +424,83 @@ fn admitted_command<T: DeserializeOwned>(
     if business_date(timestamp.now) <= rolled_through {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Ok((command, stats))
+    Ok((command, stats, timestamp.ctx.request_id))
+}
+
+struct RpcFailure(StatusCode, Option<RpcResponse<()>>);
+impl RpcFailure {
+    fn db(status: StatusCode, stats: &RequestStats) -> Self {
+        Self(status, Some(RpcResponse::new((), stats)))
+    }
+}
+impl From<StatusCode> for RpcFailure {
+    fn from(status: StatusCode) -> Self {
+        Self(status, None)
+    }
+}
+impl IntoResponse for RpcFailure {
+    fn into_response(self) -> Response {
+        match self.1 {
+            Some(stats) => (self.0, Json(stats)).into_response(),
+            None => self.0.into_response(),
+        }
+    }
 }
 
 async fn list(
     _: CoreToken,
     State(state): State<AppState>,
     Json(req): Json<ListRequest>,
-) -> Result<Json<RpcResponse<CustomerAccounts>>, StatusCode> {
+) -> Result<Json<RpcResponse<CustomerAccounts>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_customer_accounts(&state.db, &stats, req.customer_id)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(db_status)
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))
 }
 
 async fn balance(
     _: CoreToken,
     State(state): State<AppState>,
     Json(req): Json<BalanceRequest>,
-) -> Result<Json<RpcResponse<Option<AccountBalance>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Option<AccountBalance>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_balance(&state.db, &stats, req.customer_id, &req.fintech_use_num)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(db_status)
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))
 }
 
 async fn history(
     _: CoreToken,
     State(state): State<AppState>,
     Json(read): Json<HistoryRead>,
-) -> Result<Json<RpcResponse<Option<HistoryPage>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Option<HistoryPage>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     core::read_history(&state.db, &stats, read)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(db_status)
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))
 }
 
 async fn execute_transfer(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<transfers::core::TransferAttempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<transfers::core::TransferAttempt>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (command, stats, id) = admitted_command(request, ticket.rolled_through)?;
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         transfers::core::execute_transfer(&state.db, &stats, command)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(money_db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -397,13 +513,13 @@ async fn read_transfer_results(
         customer_id,
         org_bank_tran_ids,
     }): Json<TransferResultsRequest>,
-) -> Result<Json<RpcResponse<Vec<transfers::core::TransferResultRecord>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Vec<transfers::core::TransferResultRecord>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     transfers::core::read_results(&state.db, &stats, customer_id, org_bank_tran_ids)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+        .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
 }
 
 async fn inquire_recipient(
@@ -413,28 +529,30 @@ async fn inquire_recipient(
         bank_code,
         account_num,
     }): Json<RecipientRequest>,
-) -> Result<Json<RpcResponse<Result<String, payees::core::RecipientRejection>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Result<String, payees::core::RecipientRejection>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     payees::core::inquire_recipient(&state.db, &stats, bank_code, account_num)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(db_status)
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))
 }
 
 async fn register_payee(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<payees::core::RegisterPayeeOutcome>>, StatusCode> {
+) -> Result<Json<RpcResponse<payees::core::RegisterPayeeOutcome>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (command, stats, id) = admitted_command(request, ticket.rolled_through)?;
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         payees::core::register_payee(&state.db, &stats, command)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -444,28 +562,30 @@ async fn list_payees(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ListRequest { customer_id }): Json<ListRequest>,
-) -> Result<Json<RpcResponse<Vec<payees::core::PayeeRecord>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Vec<payees::core::PayeeRecord>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     payees::core::list_payees(&state.db, &stats, customer_id)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(db_status)
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))
 }
 
 async fn delete_payee(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<bool>>, StatusCode> {
+) -> Result<Json<RpcResponse<bool>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (command, stats, id) = admitted_command(request, ticket.rolled_through)?;
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         payees::core::delete_payee(&state.db, &stats, command)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -474,54 +594,56 @@ async fn delete_payee(
 async fn read_deposit_products(
     _: CoreToken,
     State(state): State<AppState>,
-) -> Result<Json<RpcResponse<Vec<deposits::core::ProductCatalogItem>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Vec<deposits::core::ProductCatalogItem>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_products(&state.db, &stats)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+        .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
 }
 
 async fn read_deposit_detail(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
-) -> Result<Json<RpcResponse<Option<deposits::core::DepositDetail>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Option<deposits::core::DepositDetail>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_detail(&state.db, &stats, id, customer_id)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+        .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
 }
 
 async fn read_deposit_identity(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
-) -> Result<Json<RpcResponse<Option<deposits::core::Identity>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Option<deposits::core::Identity>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     deposits::core::read_identity(&state.db, &stats, id, customer_id)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+        .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
 }
 
 async fn execute_deposit(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<deposits::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<deposits::core::Attempt>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         deposits::core::execute(&state.db, &stats, plan)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(money_db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -531,28 +653,30 @@ async fn read_loan_detail(
     _: CoreToken,
     State(state): State<AppState>,
     Json(ProductAccountRequest { id, customer_id }): Json<ProductAccountRequest>,
-) -> Result<Json<RpcResponse<Option<loans::core::LoanDetail>>>, StatusCode> {
+) -> Result<Json<RpcResponse<Option<loans::core::LoanDetail>>>, RpcFailure> {
     let _ticket = state.clock.enter().await.map_err(db_status)?;
     let stats = RequestStats::default();
     loans::core::read_detail(&state.db, &stats, id, customer_id)
         .await
         .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-        .map_err(money_db_status)
+        .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
 }
 
 async fn execute_loan(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<loans::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<loans::core::Attempt>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         loans::core::execute(&state.db, &stats, plan)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(money_db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -561,19 +685,21 @@ async fn execute_loan(
 async fn atm_balance(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<atm::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<atm::core::Attempt>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
+    let (plan, stats, id) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
     if plan.is_cash() {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         atm::core::execute(&state.db, &stats, plan)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(money_db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -582,19 +708,21 @@ async fn atm_balance(
 async fn atm_cash(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<atm::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<atm::core::Attempt>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
+    let (plan, stats, id) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
     if !plan.is_cash() {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         atm::core::execute(&state.db, &stats, plan)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(money_db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -603,16 +731,18 @@ async fn atm_cash(
 async fn cards_payments(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<cards::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<cards::core::Attempt>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         cards::core::execute(&state.db, &stats, plan)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(money_db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -621,16 +751,18 @@ async fn cards_payments(
 async fn inbound_deposits(
     _: CoreToken,
     State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
-) -> Result<Json<RpcResponse<inbound::core::Attempt>>, StatusCode> {
+) -> Result<Json<RpcResponse<inbound::core::Attempt>>, RpcFailure> {
     let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
+    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         inbound::core::execute(&state.db, &stats, plan)
             .await
-            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
-            .map_err(money_db_status)
+            .map(|outcome| guard.response(outcome, &stats))
+            .map_err(|error| RpcFailure::db(money_db_status(error), &stats))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -939,11 +1071,15 @@ impl CoreClient {
         stats: &RequestStats,
         request: &T,
     ) -> Result<R, DbError> {
-        let response: RpcResponse<R> = self.post(path, request_id, request).await?;
+        let response: RpcResponse<R> = self.post(path, request_id, request, stats).await?;
         Ok(response.into_outcome(stats))
     }
 
-    async fn check_completion_committed(&self, request_id: &str) -> Result<bool, DbError> {
+    async fn check_completion_committed(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+    ) -> Result<bool, DbError> {
         let response: CompletedResponse = self
             .post(
                 COMPLETED_PATH,
@@ -951,6 +1087,7 @@ impl CoreClient {
                 &CompletedRequest {
                     request_id: request_id.to_owned(),
                 },
+                stats,
             )
             .await?;
         Ok(response.committed)
@@ -965,12 +1102,15 @@ impl CoreClient {
     ) -> Result<R, DbError> {
         let request = MutationRequest::new(command, stats);
         match self
-            .post::<_, RpcResponse<R>>(path, request_id, &request)
+            .post::<_, RpcResponse<R>>(path, request_id, &request, stats)
             .await
         {
             Ok(response) => Ok(response.into_outcome(stats)),
             Err(err) => {
-                if matches!(self.check_completion_committed(request_id).await, Ok(true)) {
+                if matches!(
+                    self.check_completion_committed(request_id, stats).await,
+                    Ok(true)
+                ) {
                     stats
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1014,6 +1154,7 @@ impl CoreClient {
         path: &str,
         request_id: &str,
         request: &T,
+        stats: &RequestStats,
     ) -> Result<R, DbError> {
         let response = self
             .client
@@ -1024,9 +1165,22 @@ impl CoreClient {
             .send()
             .await
             .map_err(transport_error)?;
-        match response.status() {
+        Self::decode(response, stats).await
+    }
+
+    async fn decode<R: DeserializeOwned>(
+        response: reqwest::Response,
+        stats: &RequestStats,
+    ) -> Result<R, DbError> {
+        let status = response.status();
+        if status.is_success() {
+            return response.json().await.map_err(transport_error);
+        }
+        if let Ok(body) = response.json::<RpcResponse<()>>().await {
+            body.into_outcome(stats);
+        }
+        match status {
             StatusCode::SERVICE_UNAVAILABLE => Err(DbError::Busy),
-            status if status.is_success() => response.json().await.map_err(transport_error),
             status => Err(DbError::Config(format!("Core RPC returned {status}"))),
         }
     }
@@ -1043,6 +1197,44 @@ fn transport_error(error: reqwest::Error) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn db_failure_merges_sql_telemetry() {
+        let remote = Arc::new(Mutex::new(StatementStats {
+            count: 4,
+            slowest: Some(("failed_read".into(), Duration::from_millis(7))),
+            ..Default::default()
+        }));
+        let response = RpcFailure::db(StatusCode::SERVICE_UNAVAILABLE, &remote).into_response();
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+        let response = axum::http::Response::from_parts(parts, bytes);
+        let stats = RequestStats::default();
+        stats.lock().unwrap().count = 2;
+        let result = CoreClient::decode::<()>(response.into(), &stats).await;
+        assert!(matches!(result, Err(DbError::Busy)));
+        let stats = stats.lock().unwrap();
+        assert_eq!(stats.count, 6);
+        assert_eq!(stats.slowest, remote.lock().unwrap().slowest);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_waits_for_detached_completion() {
+        let tracker = Arc::new(RequestTracker::default());
+        let guard = tracker.register("balance".into());
+        let check = tracker.committed("balance");
+        tokio::pin!(check);
+        tokio::select! {
+            biased;
+            _ = &mut check => panic!("completion returned before commit"),
+            _ = std::future::ready(()) => {}
+        }
+        let stats = RequestStats::default();
+        stats.lock().unwrap().completion_committed = true;
+        let _ = guard.response((), &stats);
+        assert!(check.await);
+        assert!(tracker.committed("balance").await);
+    }
 
     #[tokio::test]
     async fn read_and_mutation_merge_remote_statement_stats() {

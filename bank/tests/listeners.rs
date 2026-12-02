@@ -421,7 +421,30 @@ async fn core_and_service_processes_run_end_to_end() {
             .get(format!("{generator}/atm/v1/balance"))
             .bearer_auth(atm)
     };
-    assert_eq!(success(balance()).await["balance"], "2000000");
+    let request_id = common::new_id();
+    let response = balance()
+        .header("x-request-id", &request_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["balance"],
+        "2000000"
+    );
+    let completion = client
+        .post(format!("http://{rpc}/core/v1/requests/completed"))
+        .header("x-core-token", RPC_TOKEN)
+        .json(&json!({"request_id": request_id}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(completion["committed"], true);
     for (op, amount, expected) in [
         ("deposit", "500", "2000500"),
         ("withdraw", "200", "2000300"),
