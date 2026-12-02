@@ -200,7 +200,7 @@
       ansible.builtin.shell: |
         export PATH="/home/lab/.cargo/bin:$PATH"
         cd {{ saltation_dir }}/bank
-        cargo build --release --locked
+        cargo build --release --locked --jobs 1
       args:
         creates: "{{ saltation_dir }}/bank/target/release/bank"
 
@@ -307,7 +307,7 @@
         set -euo pipefail
         export PATH="/root/.cargo/bin:$PATH"
         cd {{ saltation_dir }}/generator
-        cargo build --release --locked
+        cargo build --release --locked --jobs 1
         install -m 0755 target/release/saltation-gen /usr/local/bin/saltation-gen
       args:
         executable: /bin/bash
