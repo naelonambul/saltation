@@ -219,11 +219,11 @@
         export MONGO_PASSWORD="${MONGO_GENERATOR_PASSWORD}"
         export MONGO_DB="truth"
         export SALTATION_GEN_SEED="20261121"
-        /opt/venv/bin/saltation-gen seed --customers 20
-        /opt/venv/bin/saltation-gen seed-parties --counterparties 5
-        /opt/venv/bin/saltation-gen clock show
-        /opt/venv/bin/saltation-gen clock live
-        /opt/venv/bin/saltation-gen run-normal --minutes 0.25 --rate 2
+        /usr/local/bin/saltation-gen seed --customers 20
+        /usr/local/bin/saltation-gen seed-parties --counterparties 5
+        /usr/local/bin/saltation-gen clock show
+        /usr/local/bin/saltation-gen clock live
+        /usr/local/bin/saltation-gen run-normal --minutes 0.25 --rate 2
       args:
         executable: /bin/bash
       environment:

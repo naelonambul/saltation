@@ -212,7 +212,7 @@ Each feature folder holds its router, handlers, rules, repository and its own `s
 
 **Web app layout** (both apps): `src/app/` → `src/features/<feature>/` (`api/`, `components/`, `hooks/`, `types.ts`, `index.ts`) → `src/shared/`. Mobile features: auth, accounts, transfers, payees, deposits, loans. Admin features: auth, customer-lookup, account-transactions, transfer-detail, daily-close.
 
-**Generator layout:** `generator/saltation_gen/` with `personas/`, `scenarios/` (one module per scenario and per lookalike), `drivers/` (seed, backfill, live), `client/` (generated from `contracts/`), `truth/`, `config/`.
+**Generator layout:** Rust crate `saltation-gen` under `generator/src/` (`app/` CLI and runner, `features/` seeding/normal/atm/bc/cards/behavior/stage6 vertical slices, `shared/` typed Bank HTTP client, MongoDB truth/journal store, personas, planning, and seeding). Base Compose (`generator/Dockerfile`), CI, and lab deployments all build and run the single Rust `saltation-gen` binary; the legacy Python `saltation_gen` package is retired.
 
 **Rust generator candidate on Mac mini and OCI**
 

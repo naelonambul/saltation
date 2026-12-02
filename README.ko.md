@@ -213,7 +213,7 @@ sequenceDiagram
 
 ## 사기 시나리오 (A–G), 페르소나 및 정답 라벨
 
-[`generator/saltation_gen/`](generator/saltation_gen)은 4가지 일반 고객 페르소나(**직장인**, **학생**, **자영업자**, **고령층**)와 사기 시나리오, 정상 유사 거래(Lookalikes)를 함께 구동합니다.
+[`generator/src/`](generator/src)은 4가지 일반 고객 페르소나(**직장인**, **학생**, **자영업자**, **고령층**)와 사기 시나리오, 정상 유사 거래(Lookalikes)를 함께 구동합니다.
 
 ### 시나리오 매트릭스
 
@@ -256,7 +256,7 @@ saltation/
 │   │                          # accounts_lifecycle, daily_close, admin, internal, outbox_relay
 │   └── tests/                 # 계약, 세션 풀, SQL 실행 계획(Access Plan), Oracle 통합 테스트
 ├── generator/                 # Python 3 합성 트래픽 및 사기 시나리오 생성기
-│   ├── saltation_gen/         # personas/, scenarios/, drivers/, client/, truth/, config/
+│   ├── src/                   # app/, features/, shared/ (Rust saltation-gen)
 │   └── tests/                 # 스케줄, 전문 형식, 백프레셔, 저널 복구 테스트
 ├── web/                       # TypeScript + React 워크스페이스 (pnpm)
 │   ├── apps/mobile/           # 고객용 모바일 웹 SPA (한국어 UI; Stage 7에서 화면 확장 예정)
@@ -342,7 +342,7 @@ python3 scripts/repo.py verify --change <id> --full
 | `core` | `control-plane` | `python3 scripts/tests/run.py` | `repo.py`, `guard.py`, SDLC 게이트 및 경로 라우팅 테스트 |
 | `rust` | `rust-fmt`, `rust-clippy`, `rust-unit` | `scripts/dev/ci-rust.sh fmt\|clippy\|test` | Rust 포맷팅, Clippy 정적 분석, 단위 테스트, OpenAPI 계약 검증 |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript 타입 검사, Vitest 테스트, SPA 빌드 |
-| `python` | `py-lint`, `py-test` | `scripts/dev/ci-py.sh lint\|test` | 생성기 Ruff 린트 및 pytest 스위트 |
+| `rust` | `generator-rust-lint`, `generator-rust-test` | `scripts/dev/ci-generator.sh lint\|test` | Rust 생성기 fmt, clippy, 단위 테스트 및 이미지 검증 |
 | `oracle` | `compose-config`, `oracle-integration`, `mobile-browser-dates` | `scripts/dev/it-oracle.sh all`, `browser-dates` | 백필 및 라이브 모드 전체 Oracle 19c + MongoDB 통합 테스트 |
 
 재사용 가능한 `saltation-it` 테스트 데이터베이스에 대해 개별 통합 스위트만 실행할 수도 있습니다.

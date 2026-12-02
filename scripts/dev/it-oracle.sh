@@ -553,26 +553,8 @@ generator_bc() (
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   ensure_generator_image
-  if [[ -n "$candidate_image" ]]; then
-    fixture=$(candidate_fixture bc)
-    printf '%s\n' "$fixture"
-  else
-    harness="$root/generator/tests/bc_harness.py"
-    gen=("${compose[@]}" --profile tools run --rm -T -v "$harness:/proof.py:ro" --entrypoint python generator /proof.py)
-    run_id=$("${compose[@]}" --profile tools run --rm -T --entrypoint python generator -c \
-      'from saltation_gen.client.bank import new_ulid; print(new_ulid())')
-    owner="$run_id-fault"
-    status=0
-    "${gen[@]}" fault "$run_id" "$owner" >"$local_dir/fault.jsonl" || status=$?
-    cat "$local_dir/fault.jsonl"
-    [ "$status" -eq 75 ] || { echo "generator-bc: expected fault exit 75, got $status" >&2; exit 1; }
-    grep -Fq '"fault": "discarded_committed_transfer_response"' "$local_dir/fault.jsonl"
-    status=0
-    "${gen[@]}" resume "$run_id" "$owner" >"$local_dir/resume.jsonl" || status=$?
-    cat "$local_dir/resume.jsonl"
-    [ "$status" -eq 0 ] || exit "$status"
-    fixture=$(python3 "$harness" combine "$local_dir/fault.jsonl" "$local_dir/resume.jsonl" "$owner")
-  fi
+  fixture=$(candidate_fixture bc)
+  printf '%s\n' "$fixture"
   GENERATOR_BC_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
     cargo_test generator_bc -- --ignored --exact generator_bc_recovery_proof 2>&1 | tee "$local_dir/verifier.log"
   grep -Fxq 'test generator_bc_recovery_proof ... ok' "$local_dir/verifier.log"
@@ -586,12 +568,7 @@ generator_cards() (
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   ensure_generator_image
-  if [[ -n "$candidate_image" ]]; then
-    fixture=$(candidate_fixture cards)
-  else
-    fixture=$("${compose[@]}" --profile tools run --rm -T \
-      -v "$root/generator/tests/cards_harness.py:/proof.py:ro" --entrypoint python generator /proof.py)
-  fi
+  fixture=$(candidate_fixture cards)
   printf '%s\n' "$fixture"
   GENERATOR_CARDS_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
     cargo_test generator_cards -- --ignored --exact generator_cards_proof 2>&1 | tee "$verifier"
@@ -606,12 +583,7 @@ generator_behavior() (
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   ensure_generator_image
-  if [[ -n "$candidate_image" ]]; then
-    fixture=$(candidate_fixture behavior)
-  else
-    fixture=$("${compose[@]}" --profile tools run --rm -T \
-      -v "$root/generator/tests/behavior_harness.py:/proof.py:ro" --entrypoint python generator /proof.py)
-  fi
+  fixture=$(candidate_fixture behavior)
   printf '%s\n' "$fixture"
   GENERATOR_BEHAVIOR_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
     cargo_test generator_behavior -- --ignored --exact generator_behavior_proof 2>&1 | tee "$verifier"
@@ -673,13 +645,8 @@ generator_stage6() (
   ensure_bank_image
   time_oracle_phase "generator-$target bank startup" "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
   time_oracle_phase "generator-$target build generator" ensure_generator_image
-  if [[ -n "$candidate_image" ]]; then
-    run_id="stage6-ci-$(python3 -c 'import secrets; print(secrets.token_hex(13).upper())')"
-    export SALTATION_CANDIDATE_RUN_ID="$run_id"
-  else
-    run_id="stage6-ci-$("${compose[@]}" --profile tools run --rm -T --entrypoint python generator -c \
-      'from saltation_gen.client.bank import new_ulid; print(new_ulid())')"
-  fi
+  run_id="stage6-ci-$(python3 -c 'import secrets; print(secrets.token_hex(13).upper())')"
+  export SALTATION_CANDIDATE_RUN_ID="$run_id"
   verify_user="stage6_verifier_${run_id#stage6-ci-}"
   verify_password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
   "${compose[@]}" exec -T -e STAGE6_VERIFY_USER="$verify_user" -e STAGE6_VERIFY_PASSWORD="$verify_password" \
@@ -704,13 +671,7 @@ for (const name of ["truth","bank_logs"]) {
       time_oracle_phase "generator-scenarios verifier" cargo_test generator_scenarios -- --ignored \
         --exact generator_scenarios_proof 2>&1 | tee "$verifier"
   else
-    if [[ -n "$candidate_image" ]]; then
-      fixture=$(time_oracle_phase "generator-lifecycle fixture" candidate_fixture lifecycle)
-    else
-      fixture=$(time_oracle_phase "generator-lifecycle fixture" "${compose[@]}" --profile tools run --rm -T \
-        -v "$root/generator/tests/stage6_lifecycle_harness.py:/proof.py:ro" \
-        --entrypoint python generator /proof.py "$run_id")
-    fi
+    fixture=$(time_oracle_phase "generator-lifecycle fixture" candidate_fixture lifecycle)
     printf '%s\n' "$fixture"
     GENERATOR_LIFECYCLE_FIXTURE="$fixture" \
       time_oracle_phase "generator-lifecycle verifier" cargo_test generator_lifecycle -- --include-ignored \

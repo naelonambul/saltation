@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "unify-rust-generator",
+  "kind": "behavior",
+  "title": "Unify generator onto Rust and retire duplicate Python generator",
+  "base": {
+    "ref": "main",
+    "commit": "67d140a9d379ee7898fcc598ddb0ac152b5629e7"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:70f6a238c32817042a0038f7531af9b35a9710da73867086a787963eb20a27c0"
+  },
+  "write_scope": [
+    "spec.md",
+    "checks.json",
+    "README.md",
+    "README.ko.md",
+    "generator/Dockerfile",
+    "generator/Dockerfile.rust",
+    "generator/README.md",
+    "generator/pyproject.toml",
+    "generator/uv.lock",
+    "generator/saltation_gen/**",
+    "generator/tests/*.py",
+    "generator/tests/candidate_harness/**",
+    "scripts/dev/ci-py.sh",
+    "scripts/dev/ci-generator.sh",
+    "scripts/dev/it-oracle.sh",
+    "infra/lab/README.md",
+    "infra/lab/ansible/site.yml",
+    "infra/lab/ansible/wire-and-smoke.yml",
+    "docs/dev-host.md",
+    "docs/agent-testing.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:08bd716b9dc33a70dd2f024ffc9ee63802faa30cd75f4e3dd203726ce737ec4a",
+      "by": "naelonambul",
+      "at": "2026-12-02T22:23:15Z",
+      "note": "\uc2b9\uc778"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:6b75aa80f20cf0fb39a78ba6780d0ee372eb30ce32b3c8ac6968e5c34921d768",
+      "by": "naelonambul",
+      "at": "2026-12-02T22:23:16Z",
+      "write_scope_sha256": "sha256:cf70aca7e6d88cfd9095bf246c25406d57c972f37029d8088126903a62f040f9",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

@@ -59,7 +59,7 @@ Registered in `checks.json`; run them all with `python3 scripts/repo.py verify -
 |---|---|---|
 | `rust` | `scripts/dev/ci-rust.sh fmt\|clippy\|test` | Docker |
 | `web` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | Docker |
-| `python` | `scripts/dev/ci-py.sh lint\|test` | Docker |
+| `rust` (generator) | `scripts/dev/ci-generator.sh lint\|test` | Docker |
 | `oracle` | `scripts/dev/it-oracle.sh all`, Compose config check | Docker and the `saltation/oracle-ee:19.19` image |
 
 `scripts/dev/it-oracle.sh` runs Oracle and MongoDB in a separate Compose project (`saltation-it`). Its credentials and lock live in `$SALTATION_IT_DIR` (default `~/.cache/saltation-it`), outside the checkout, so the test database is created once and reused: a typical run skips database creation. The volumes are recreated when the env file is new, when `--fresh` is given, or when the setup key changes (a hash of `infra/oracle/setup/*`, `infra/mongo/init/*`, `infra/oracle/build.sh` and the Oracle image ID), or when the database volumes are not the ones this state created (for example volumes recreated by an older version of the script). Each run resets the schema and `bank_logs.events`, stops application containers before the database targets, and holds a per-host lock. To recover by hand, run `scripts/dev/it-oracle.sh all --fresh` or delete the state directory. It accepts a single target: `mongo-users`, `migrations`, `backfill`, `listeners`, `auth`, `accounts`, `transfers`, `payees`, `outcomes`, `inbound`, `password_reset`, `deposits`, `loans`, `outbox`, `outbox-outage` (stops MongoDB for 120 s during load; about 5 minutes), `observability`, `e2e` or `all`. `--fresh` recreates its volumes.

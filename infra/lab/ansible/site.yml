@@ -281,7 +281,7 @@
       register: web_health
       failed_when: "web_health.status != 200 or ('ok' not in web_health.content)"
 
-- name: Install Saltation Generator (Python 3.13 via uv) on saltation-gen
+- name: Install Saltation Generator (Rust) on saltation-gen
   hosts: generator
   become: true
   vars:
@@ -296,19 +296,22 @@
         version: "{{ saltation_ref }}"
         force: true
 
-    - name: Install uv
+    - name: Install Rust toolchain via rustup
       ansible.builtin.shell: |
-        curl -LsSf https://astral.sh/uv/0.8.17/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.99.1
       args:
-        creates: /usr/local/bin/uv
+        creates: /root/.cargo/bin/cargo
 
-    - name: Sync generator venv with Python 3.13
+    - name: Build and install Rust saltation-gen binary
       ansible.builtin.shell: |
+        set -euo pipefail
+        export PATH="/root/.cargo/bin:$PATH"
         cd {{ saltation_dir }}/generator
-        UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-dev
+        cargo build --release --locked
+        install -m 0755 target/release/saltation-gen /usr/local/bin/saltation-gen
       args:
-        creates: /opt/venv/bin/saltation-gen
+        executable: /bin/bash
 
     - name: Verify saltation-gen CLI help works on x86_64
-      ansible.builtin.command: /opt/venv/bin/saltation-gen --help
+      ansible.builtin.command: /usr/local/bin/saltation-gen --help
       changed_when: false

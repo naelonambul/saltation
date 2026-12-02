@@ -142,7 +142,7 @@ class Proof:
             require(re.fullmatch(r"stage6-ci-[a-zA-Z0-9]+", run_id), "invalid Stage 6 candidate run ID")
             self.run_id = run_id
         self.name = f"{project}-candidate-{self.identifier.lower()}"
-        self.image = os.environ["SALTATION_IT_GENERATOR_IMAGE"]
+        self.image = os.environ.get("SALTATION_IT_GENERATOR_IMAGE") or "saltation/generator:local"
         self.proxy = f"{self.name}-proxy"
         self.proxy_host = f"generator-proof-{self.identifier.lower()}"
         self.records = []
