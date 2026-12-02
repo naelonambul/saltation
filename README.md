@@ -213,7 +213,7 @@ sequenceDiagram
 
 ## Fraud Scenarios (A–G), Personas & Ground Truth
 
-[`generator/saltation_gen/`](generator/saltation_gen) drives four customer personas (**office worker**, **student**, **self-employed**, **elderly**) alongside fraud actors and benign lookalikes.
+[`generator/src/`](generator/src) drives four customer personas (**office worker**, **student**, **self-employed**, **elderly**) alongside fraud actors and benign lookalikes.
 
 ### Scenario Matrix
 
@@ -256,7 +256,7 @@ saltation/
 │   │                          # accounts_lifecycle, daily_close, admin, internal, outbox_relay
 │   └── tests/                 # Contract, pool, SQL access-plan, and Oracle integration tests
 ├── generator/                 # Python 3 synthetic traffic & fraud scenario generator
-│   ├── saltation_gen/         # personas/, scenarios/, drivers/, client/, truth/, config/
+│   ├── src/                   # app/, features/, shared/ (Rust saltation-gen)
 │   └── tests/                 # Schedule, wire-format, backpressure, and journal recovery tests
 ├── web/                       # TypeScript + React workspace (pnpm)
 │   ├── apps/mobile/           # Customer mobile web SPA (Korean UI; expanded in Stage 7)
@@ -344,7 +344,7 @@ python3 scripts/repo.py verify --change <id> --full
 | `core` | `control-plane` | `python3 scripts/tests/run.py` | `repo.py`, `guard.py`, SDLC gates, and path routing tests |
 | `rust` | `rust-fmt`, `rust-clippy`, `rust-unit` | `scripts/dev/ci-rust.sh fmt\|clippy\|test` | Rust formatting, Clippy lints, unit tests, and contract validation |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript type checking, Vitest tests, and SPA build |
-| `python` | `py-lint`, `py-test` | `scripts/dev/ci-py.sh lint\|test` | Ruff lints and pytest suites for the generator |
+| `rust` | `generator-rust-lint`, `generator-rust-test` | `scripts/dev/ci-generator.sh lint\|test` | Rust generator fmt, clippy, unit tests and image check |
 | `oracle` | `compose-config`, `oracle-integration`, `mobile-browser-dates` | `scripts/dev/it-oracle.sh all`, `browser-dates` | End-to-end Oracle 19c + MongoDB integration suites across backfill and live modes |
 
 To run an individual integration suite against the reusable `saltation-it` test database:

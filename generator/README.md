@@ -1,6 +1,6 @@
 # Generator
 
-The Rust generator exposes the Python generator's commands and uses the same Bank HTTP contracts and MongoDB truth collections. Fresh OCI ARM64 synthetic runs use the qualified Rust image through the OCI Compose overlay. Base Compose and the native x86-64 VMware lab use Python. Resume each run with the original implementation and image. See the [OCI launch and rollback commands](../docs/dev-host.md#fresh-synthetic-generator-runs-on-oci-arm64).
+`saltation-gen` is a single Rust binary (`generator/src/`, built by `generator/Dockerfile`) used across Base Compose, Mac mini integration tests, OCI ARM64 synthetic runs, and the native x86-64 VMware lab. See the [OCI launch and rollback commands](../docs/dev-host.md#fresh-synthetic-generator-runs-on-oci-arm64).
 
 ## Mac mini comparison
 

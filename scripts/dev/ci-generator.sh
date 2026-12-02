@@ -15,7 +15,7 @@ case "${1:-}" in
   test)
     run cargo test --locked
     image=$(docker build --quiet --build-arg CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" \
-      -f "$root/generator/Dockerfile.rust" "$root/generator")
+      -f "$root/generator/Dockerfile" "$root/generator")
     test "$(docker image inspect -f '{{.Config.User}}' "$image")" = 10001:10001
     docker run --rm "$image" --help
     ;;

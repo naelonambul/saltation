@@ -294,44 +294,6 @@
       ]
     },
     {
-      "id": "py-lint",
-      "group": "python",
-      "argv": [
-        "scripts/dev/ci-py.sh",
-        "lint"
-      ],
-      "cwd": ".",
-      "timeout_seconds": 1800,
-      "paths": [
-        "generator/**",
-        "contracts/**",
-        "scripts/dev/ci-py.sh"
-      ],
-      "requires": [
-        "bash",
-        "docker"
-      ]
-    },
-    {
-      "id": "py-test",
-      "group": "python",
-      "argv": [
-        "scripts/dev/ci-py.sh",
-        "test"
-      ],
-      "cwd": ".",
-      "timeout_seconds": 1800,
-      "paths": [
-        "generator/**",
-        "contracts/**",
-        "scripts/dev/ci-py.sh"
-      ],
-      "requires": [
-        "bash",
-        "docker"
-      ]
-    },
-    {
       "id": "loadtest-lint",
       "group": "rust",
       "argv": [
@@ -601,7 +563,7 @@
     "lint": "rust-clippy",
     "format": "rust-fmt",
     "types": "web-typecheck",
-    "boundaries": "py-lint",
+    "boundaries": "pipelines-lint",
     "comments": "comment-ratchet"
   },
   "template": {
