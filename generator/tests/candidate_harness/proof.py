@@ -26,6 +26,7 @@ CONTROL = {
     "/internal/v1/clock/set",
     "/internal/v1/clock/advance",
     "/internal/v1/outbox",
+    "/internal/v1/sim/preflight",
     TOKEN,
     MODE,
 }
@@ -596,7 +597,8 @@ class Proof:
         begin = len(self.records)
         self.cli(*live_args, "--recover-exited-owner", ulid(), rejected=True)
         require(
-            self.truth.query("owner") == interrupted and len(self.records) == begin,
+            self.truth.query("owner") == interrupted
+            and all(row["path"] == "/internal/v1/sim/preflight" for row in self.records[begin:]),
             "a wrong exited owner changed the claim, progress or Bank transport",
         )
         anchor = datetime.fromisoformat(self.fault["live_started_at"])

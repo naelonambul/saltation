@@ -599,8 +599,8 @@ const t = db.getSiblingDB("truth");
 const id = process.env.STAGE6_PROOF_RUN;
 const run = t.runs.findOne({_id:id, kind:"generator-stage6", completed:true});
 if (!run || !/^stage6-ci-[0-9A-Z]{26}$/.test(id)) quit(2);
-const start = run.inputs.run.start;
-const population = run.inputs.config.population;
+const start = Number(run.inputs.run.start);
+const population = Number(run.inputs.config.population);
 if (!((start === 71000000 && population === 16) || (start === 73000000 && population === 40))) quit(2);
 try {
   t.stage6_leases.insertOne({_id:"bank",run_id:id,owner:"fixture-cleanup"});
