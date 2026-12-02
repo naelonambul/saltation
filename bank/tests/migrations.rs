@@ -27,7 +27,7 @@ async fn migrations_apply_once_and_are_recorded() {
 
     assert_eq!(
         MIGRATIONS.iter().map(|m| m.version).collect::<Vec<_>>(),
-        (1..=22).collect::<Vec<_>>()
+        (1..=23).collect::<Vec<_>>()
     );
     let first = db.migrate().await.expect("first run");
     assert_eq!(
@@ -319,7 +319,7 @@ async fn populated_admin_upgrade() {
 
     assert_eq!(db.migrate().await.unwrap(), 2);
     let after: Snapshot = db.run(|s| s.query_row(&ADMIN_SNAPSHOT, &[])).await.unwrap();
-    assert_eq!(after, (before.0, before.1, before.2, before.3, 22));
+    assert_eq!(after, (before.0, before.1, before.2, before.3, 23));
     let current: Vec<Token> = db.run(|s| s.query_all(&ADMIN_TOKENS, &[])).await.unwrap();
     assert!(current == tokens, "existing access tokens changed");
     let objects: (i64, i64) = db.run(|s| s.query_row(&ADMIN_SCHEMA, &[])).await.unwrap();

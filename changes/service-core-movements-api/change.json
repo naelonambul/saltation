@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "service-core-movements-api",
+  "kind": "architecture",
+  "title": "Add generic idempotent Core RPC movements API for external product domains",
+  "base": {
+    "ref": "main",
+    "commit": "5fa6b1fb6bbac45dff2765ef2a2c4f9a187d0b3b"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "bank/migrations/0023_product_movements.sql",
+    "bank/src/shared/db/migrations.rs",
+    "bank/src/shared/ledger/**",
+    "bank/src/core_rpc/**",
+    "bank/src/features/daily_close/sql/transfers.sql",
+    "bank/tests/listeners.rs",
+    "bank/tests/migrations.rs"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:2828e75e109e4587eb5ccf28ccda9e29d7c507beeafed86e3b80547e561db3ad",
+      "by": "naelonambul",
+      "at": "2026-12-02T02:51:01Z",
+      "write_scope_sha256": "sha256:7b6ef6290822a254dcce39f48cefd5dc14e2fbfa628fbf2e0cde3a4c5ee5b2ae"
+    }
+  ]
+}

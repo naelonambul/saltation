@@ -1,10 +1,12 @@
+pub mod movements;
+
 use axum::Extension;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-use axum::extract::{FromRequestParts, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::{StatusCode, request::Parts};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -29,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 const CORE_TOKEN_HEADER: &str = "x-core-token";
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
+const MOVEMENTS_PATH: &str = "/core/v1/movements";
 const COMPLETED_PATH: &str = "/core/v1/requests/completed";
 const SELECT_COMPLETED: crate::shared::db::SqlStmt =
     crate::sql_stmt!("core.select_completed", "sql/select_completed.sql");
@@ -165,6 +168,8 @@ pub fn router() -> Router<AppState> {
         .route(ATM_CASH_PATH, post(atm_cash))
         .route(CARDS_PAYMENTS_PATH, post(cards_payments))
         .route(INBOUND_DEPOSITS_PATH, post(inbound_deposits))
+        .route(MOVEMENTS_PATH, post(post_movement))
+        .route("/core/v1/movements/{key}", get(get_movement))
         .route(COMPLETED_PATH, post(completed))
         .route(LIST_PATH, post(list))
         .route(BALANCE_PATH, post(balance))
@@ -817,6 +822,64 @@ async fn inbound_deposits(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MovementQuery {
+    dot_key: Option<String>,
+    product_domain: String,
+    caller_id: String,
+}
+
+async fn post_movement(
+    _: CoreToken,
+    State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
+    Json(request): Json<MutationRequest<Value>>,
+) -> Result<Json<RpcResponse<movements::MovementResponse>>, RpcFailure> {
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        match movements::execute(&state.db, &stats, command).await {
+            Ok(response) => Ok(guard.response(response, &stats)),
+            Err(movements::MovementError::Invalid) => Err(StatusCode::BAD_REQUEST.into()),
+            Err(movements::MovementError::Conflict) => {
+                Err(RpcFailure::db(StatusCode::CONFLICT, &stats))
+            }
+            Err(movements::MovementError::Db(error)) => {
+                Err(RpcFailure::db(money_db_status(error), &stats))
+            }
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn get_movement(
+    _: CoreToken,
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    Query(query): Query<MovementQuery>,
+) -> Result<Json<RpcResponse<movements::MovementRecord>>, RpcFailure> {
+    let key = match query.dot_key {
+        Some(dot) if key == "_" && matches!(dot.as_str(), "." | "..") => dot,
+        Some(_) => return Err(StatusCode::BAD_REQUEST.into()),
+        None => key,
+    };
+    let scope = movements::validated_scope(&query.product_domain, &query.caller_id, &key)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
+    let stats = RequestStats::default();
+    let record = movements::lookup(&state.db, &stats, scope, key)
+        .await
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))?
+        .ok_or_else(|| RpcFailure::db(StatusCode::NOT_FOUND, &stats))?;
+    Ok(Json(RpcResponse::new(record, &stats)))
+}
+
 #[derive(Clone)]
 pub struct CoreClient {
     client: reqwest::Client,
@@ -840,6 +903,56 @@ impl CoreClient {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token,
         })
+    }
+
+    pub async fn post_movement(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        command: &movements::MovementCommand,
+    ) -> Result<movements::MovementResponse, DbError> {
+        self.mutate(MOVEMENTS_PATH, request_id, stats, command)
+            .await
+    }
+
+    pub async fn get_movement(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        product_domain: &str,
+        caller_id: &str,
+        key: &str,
+    ) -> Result<Option<movements::MovementRecord>, DbError> {
+        let mut url = reqwest::Url::parse(&format!("{}{MOVEMENTS_PATH}", self.base_url))
+            .map_err(|error| DbError::Config(error.to_string()))?;
+        let is_dot_key = matches!(key, "." | "..");
+        url.path_segments_mut()
+            .map_err(|_| DbError::Config("invalid Core RPC base URL".into()))?
+            .push(if is_dot_key { "_" } else { key });
+        if is_dot_key {
+            url.query_pairs_mut().append_pair("dot_key", key);
+        }
+        url.query_pairs_mut()
+            .append_pair("product_domain", product_domain)
+            .append_pair("caller_id", caller_id);
+        let response = self
+            .client
+            .get(url)
+            .header(CORE_TOKEN_HEADER, &self.token)
+            .header(REQUEST_ID_HEADER, request_id)
+            .send()
+            .await
+            .map_err(transport_error)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            response
+                .json::<RpcResponse<()>>()
+                .await
+                .map_err(transport_error)?
+                .into_outcome(stats);
+            return Ok(None);
+        }
+        let record: RpcResponse<movements::MovementRecord> = Self::decode(response, stats).await?;
+        Ok(Some(record.into_outcome(stats)))
     }
 
     pub(crate) async fn clock_set(
