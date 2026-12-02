@@ -193,11 +193,13 @@ impl Drop for ChildGuard {
     }
 }
 
+const SIGNING_KEY: &str = "core-only-process-signing-secret";
 const RPC_TOKEN: &str = "process-split-secret";
 
 fn bank_command(role: &str, logs: &LogDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bank"));
-    cmd.env("SALTATION_ROLE", role)
+    cmd.env_remove("SALTATION_CORE_PRODUCT_SIGNING_KEY")
+        .env("SALTATION_ROLE", role)
         .env("SALTATION_LOG_DIR", &logs.0)
         .env("SALTATION_CORE_RPC_TOKEN", RPC_TOKEN)
         .env("SALTATION_MAINTENANCE_MINUTES", "0");
@@ -259,6 +261,305 @@ async fn seed(client: &reqwest::Client, generator: &str) -> (String, String, Str
             .unwrap()
             .into(),
     )
+}
+
+async fn movement_fixture(
+    client: &reqwest::Client,
+    generator: &str,
+    public: &str,
+) -> (String, String, String) {
+    let (phone, account, fin) = seed(client, generator).await;
+    let login = success(
+        client
+            .post(format!("{public}/v2.0/ext/auth/login"))
+            .json(&json!({"phone": phone, "password": "pw-payees", "device_id": "movement-test"})),
+    )
+    .await;
+    (
+        account,
+        fin,
+        login["access_token"].as_str().unwrap().to_owned(),
+    )
+}
+
+async fn movement_balance(
+    client: &reqwest::Client,
+    public: &str,
+    fixture: &(String, String, String),
+    dt: &str,
+) -> i64 {
+    success(
+        client
+            .get(format!("{public}/v2.0/account/balance/fin_num"))
+            .bearer_auth(&fixture.2)
+            .query(&[
+                ("bank_tran_id", common::bank_tran_id().as_str()),
+                ("fintech_use_num", fixture.1.as_str()),
+                ("tran_dtime", dt),
+            ]),
+    )
+    .await["balance_amt"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+async fn product_movements(
+    client: &reqwest::Client,
+    rpc: &str,
+    public: &str,
+    generator: &str,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) {
+    use bank::core_rpc::CoreClient;
+    use bank::core_rpc::movements::{CallerKind, MovementCommand, MovementKind, MovementReason};
+
+    let core = CoreClient::new(format!("http://{rpc}"), RPC_TOKEN).unwrap();
+    let first = movement_fixture(client, generator, public).await;
+    let second = movement_fixture(client, generator, public).await;
+    let dt = now.format("%Y%m%d%H%M%S").to_string();
+    let stats = telemetry::RequestStats::default();
+    let domain = "insurance";
+    let caller_id = common::new_id();
+    let caller = caller_id.as_str();
+    let provisioned = bank::core_rpc::product_token(SIGNING_KEY, domain, caller);
+    let command =
+        |kind, reason, amount, source: Option<&String>, target: Option<&String>| MovementCommand {
+            ctx: serde_json::from_value(
+                json!({"request_id":common::new_id(),"listener":"PUBLIC","human":false}),
+            )
+            .unwrap(),
+            now,
+            kind,
+            reason,
+            amount,
+            source_account_no: source.cloned(),
+            target_account_no: target.cloned(),
+            product_domain: domain.into(),
+            product_ref: "contract-1".into(),
+            idempotency_key: common::new_id(),
+            caller_kind: CallerKind::ProductService,
+            caller_id: caller.into(),
+            print_content: None,
+        };
+    let mut credit = command(
+        MovementKind::Credit,
+        MovementReason::LoanDisbursement,
+        500,
+        None,
+        Some(&first.0),
+    );
+    credit.idempotency_key = ".".into();
+    let posted = core
+        .post_movement(&credit.ctx.request_id, &stats, &credit, &provisioned)
+        .await
+        .unwrap();
+    assert!(!posted.replayed);
+    let snapshot = serde_json::to_value(&posted.record).unwrap();
+    assert_eq!(snapshot["status"], "DONE");
+    assert!(snapshot["transfer_id"].is_i64());
+    assert_eq!(snapshot["version"], 1);
+    assert_eq!(snapshot["balances_after"][&first.0], 2_000_500);
+    assert_eq!(
+        movement_balance(client, public, &first, &dt).await,
+        2_000_500
+    );
+    credit.ctx.request_id = common::new_id();
+    let replay = core
+        .post_movement(&credit.ctx.request_id, &stats, &credit, &provisioned)
+        .await
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(serde_json::to_value(replay.record).unwrap(), snapshot);
+    credit.ctx.request_id = common::new_id();
+    credit.amount += 1;
+    assert!(
+        core.post_movement(&credit.ctx.request_id, &stats, &credit, &provisioned)
+            .await
+            .is_err()
+    );
+    let endpoint = format!("http://{rpc}/core/v1/movements");
+    let foreign = bank::core_rpc::product_token(SIGNING_KEY, "extended_loan", "loan-svc");
+    for token in [
+        None,
+        Some(foreign.clone()),
+        Some(RPC_TOKEN.to_owned()),
+        Some(bank::core_rpc::product_token(RPC_TOKEN, domain, caller)),
+    ] {
+        let mut post = client.post(&endpoint).json(&json!({"command": &credit}));
+        let mut get = client.get(format!("{endpoint}/_")).query(&[
+            ("dot_key", "."),
+            ("product_domain", domain),
+            ("caller_id", caller),
+        ]);
+        if let Some(token) = token {
+            post = post.header("x-core-product-token", &token);
+            get = get.header("x-core-product-token", &token);
+        }
+        for request in [post, get] {
+            assert_eq!(
+                request
+                    .header("x-core-token", RPC_TOKEN)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    let conflict = client
+        .post(&endpoint)
+        .header("x-core-product-token", &provisioned)
+        .header("x-core-token", RPC_TOKEN)
+        .json(&json!({"command": &credit}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        movement_balance(client, public, &first, &dt).await,
+        2_000_500
+    );
+    let debit = command(
+        MovementKind::Debit,
+        MovementReason::InsurancePremium,
+        200,
+        Some(&first.0),
+        None,
+    );
+    core.post_movement(&debit.ctx.request_id, &stats, &debit, &provisioned)
+        .await
+        .unwrap();
+    assert_eq!(
+        movement_balance(client, public, &first, &dt).await,
+        2_000_300
+    );
+    let transfer = command(
+        MovementKind::Transfer,
+        MovementReason::ProductFee,
+        300,
+        Some(&first.0),
+        Some(&second.0),
+    );
+    core.post_movement(&transfer.ctx.request_id, &stats, &transfer, &provisioned)
+        .await
+        .unwrap();
+    assert_eq!(
+        movement_balance(client, public, &second, &dt).await,
+        2_000_300
+    );
+    assert_eq!(
+        movement_balance(client, public, &first, &dt).await,
+        2_000_000
+    );
+    let insufficient = command(
+        MovementKind::Debit,
+        MovementReason::InsurancePremium,
+        2_000_001,
+        Some(&first.0),
+        None,
+    );
+    let rejected = serde_json::to_value(
+        core.post_movement(
+            &insufficient.ctx.request_id,
+            &stats,
+            &insufficient,
+            &provisioned,
+        )
+        .await
+        .unwrap()
+        .record,
+    )
+    .unwrap();
+    assert_eq!(rejected["status"], "REJECTED");
+    assert_eq!(rejected["rejection_reason"], "INSUFFICIENT_BALANCE");
+    assert!(rejected["transfer_id"].is_null());
+    assert_eq!(
+        movement_balance(client, public, &first, &dt).await,
+        2_000_000
+    );
+    for (key, expected) in [
+        (&credit.idempotency_key, snapshot),
+        (&insufficient.idempotency_key, rejected),
+    ] {
+        let stored = core
+            .get_movement(&common::new_id(), &stats, domain, caller, key, &provisioned)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::to_value(stored).unwrap(), expected);
+    }
+    let mut foreign_command = insufficient.clone();
+    foreign_command.ctx.request_id = common::new_id();
+    foreign_command.idempotency_key = common::new_id();
+    foreign_command.product_domain = "extended_loan".into();
+    foreign_command.caller_id = "loan-svc".into();
+    core.post_movement(
+        &foreign_command.ctx.request_id,
+        &stats,
+        &foreign_command,
+        &foreign,
+    )
+    .await
+    .unwrap();
+    assert!(
+        core.get_movement(
+            &common::new_id(),
+            &stats,
+            domain,
+            caller,
+            &foreign_command.idempotency_key,
+            &provisioned
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    let foreign_lookup = |key: &str| {
+        client
+            .get(format!("{endpoint}/{key}"))
+            .query(&[
+                ("product_domain", "extended_loan"),
+                ("caller_id", "loan-svc"),
+            ])
+            .header("x-core-token", RPC_TOKEN)
+    };
+    assert_eq!(
+        foreign_lookup(&foreign_command.idempotency_key)
+            .header("x-core-product-token", &provisioned)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        foreign_lookup("_")
+            .query(&[("dot_key", ".")])
+            .header("x-core-product-token", &foreign)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    for (domain, caller) in [("other", caller), (domain, "other")] {
+        assert!(
+            core.get_movement(
+                &common::new_id(),
+                &stats,
+                domain,
+                caller,
+                &credit.idempotency_key,
+                &bank::core_rpc::product_token(SIGNING_KEY, domain, caller)
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+    }
 }
 
 async fn channel_token(client: &reqwest::Client, generator: &str, scope: &str) -> String {
@@ -338,6 +639,7 @@ async fn core_and_service_processes_run_end_to_end() {
     let service_logs = LogDir::new();
     let core = ChildGuard(
         bank_command("core", &core_logs)
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
             .env("SALTATION_CORE_RPC_ADDR", &rpc)
             .env("SALTATION_METRICS_ADDR", &core_metrics)
             .spawn()
@@ -388,6 +690,7 @@ async fn core_and_service_processes_run_end_to_end() {
     let now =
         chrono::DateTime::parse_from_rfc3339(clock["business_time"].as_str().unwrap()).unwrap();
     let dt = now.format("%Y%m%d%H%M%S").to_string();
+    product_movements(&client, &rpc, &public, &generator, now).await;
     let day = now.format("%Y%m%d");
     for path in ["/v2.0/user/me", "/v2.0/account/list"] {
         assert_eq!(

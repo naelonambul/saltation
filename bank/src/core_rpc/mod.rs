@@ -1,10 +1,12 @@
+pub mod movements;
+
 use axum::Extension;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-use axum::extract::{FromRequestParts, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::{StatusCode, request::Parts};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -29,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 const CORE_TOKEN_HEADER: &str = "x-core-token";
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
+const MOVEMENTS_PATH: &str = "/core/v1/movements";
 const COMPLETED_PATH: &str = "/core/v1/requests/completed";
 const SELECT_COMPLETED: crate::shared::db::SqlStmt =
     crate::sql_stmt!("core.select_completed", "sql/select_completed.sql");
@@ -165,6 +168,8 @@ pub fn router() -> Router<AppState> {
         .route(ATM_CASH_PATH, post(atm_cash))
         .route(CARDS_PAYMENTS_PATH, post(cards_payments))
         .route(INBOUND_DEPOSITS_PATH, post(inbound_deposits))
+        .route(MOVEMENTS_PATH, post(post_movement))
+        .route("/core/v1/movements/{key}", get(get_movement))
         .route(COMPLETED_PATH, post(completed))
         .route(LIST_PATH, post(list))
         .route(BALANCE_PATH, post(balance))
@@ -181,6 +186,9 @@ pub fn router() -> Router<AppState> {
         .route(DEPOSITS_EXECUTE_PATH, post(execute_deposit))
         .route(LOANS_DETAIL_PATH, post(read_loan_detail))
         .route(LOANS_EXECUTE_PATH, post(execute_loan))
+        .layer(Extension(Arc::new(
+            std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY").ok(),
+        )))
         .layer(Extension(Arc::new(RequestTracker::default())))
 }
 
@@ -817,11 +825,142 @@ async fn inbound_deposits(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MovementQuery {
+    dot_key: Option<String>,
+    product_domain: String,
+    caller_id: String,
+}
+
+const PRODUCT_TOKEN_HEADER: &str = "x-core-product-token";
+
+pub fn product_token(signing_key: &str, product_domain: &str, caller_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut key = [0u8; 64];
+    let secret = signing_key.as_bytes();
+    if secret.len() > key.len() {
+        key[..32].copy_from_slice(&Sha256::digest(secret));
+    } else {
+        key[..secret.len()].copy_from_slice(secret);
+    }
+    let inner = Sha256::new()
+        .chain_update(key.map(|b| b ^ 0x36))
+        .chain_update((product_domain.len() as u64).to_be_bytes())
+        .chain_update(product_domain)
+        .chain_update(caller_id)
+        .finalize();
+    format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(key.map(|b| b ^ 0x5c))
+            .chain_update(inner)
+            .finalize()
+    )
+}
+
+fn verify_product(
+    signing_key: Option<&str>,
+    headers: &axum::http::HeaderMap,
+    domain: &str,
+    caller: &str,
+) -> Result<(), StatusCode> {
+    use argon2::password_hash::Output;
+    let signing_key = signing_key
+        .filter(|key| !key.trim().is_empty())
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let expected = product_token(signing_key, domain, caller);
+    let supplied = headers
+        .get(PRODUCT_TOKEN_HEADER)
+        .and_then(|v| Output::new(v.as_bytes()).ok());
+    let expected =
+        Output::new(expected.as_bytes()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if supplied.as_ref() == Some(&expected) {
+        Ok(())
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
+}
+
+async fn post_movement(
+    _: CoreToken,
+    Extension(signing_key): Extension<Arc<Option<String>>>,
+    headers: axum::http::HeaderMap,
+    State(state): State<AppState>,
+    Extension(tracker): Extension<Arc<RequestTracker>>,
+    Json(request): Json<MutationRequest<Value>>,
+) -> Result<Json<RpcResponse<movements::MovementResponse>>, RpcFailure> {
+    let field = |name: &str| {
+        request
+            .command
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or(StatusCode::FORBIDDEN)
+    };
+    verify_product(
+        signing_key.as_deref(),
+        &headers,
+        field("product_domain")?,
+        field("caller_id")?,
+    )?;
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        match movements::execute(&state.db, &stats, command).await {
+            Ok(response) => Ok(guard.response(response, &stats)),
+            Err(movements::MovementError::Invalid) => Err(StatusCode::BAD_REQUEST.into()),
+            Err(movements::MovementError::Conflict) => {
+                Err(RpcFailure::db(StatusCode::CONFLICT, &stats))
+            }
+            Err(movements::MovementError::Db(error)) => {
+                Err(RpcFailure::db(money_db_status(error), &stats))
+            }
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn get_movement(
+    _: CoreToken,
+    Extension(signing_key): Extension<Arc<Option<String>>>,
+    headers: axum::http::HeaderMap,
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    Query(query): Query<MovementQuery>,
+) -> Result<Json<RpcResponse<movements::MovementRecord>>, RpcFailure> {
+    verify_product(
+        signing_key.as_deref(),
+        &headers,
+        &query.product_domain,
+        &query.caller_id,
+    )?;
+    let key = match query.dot_key {
+        Some(dot) if key == "_" && matches!(dot.as_str(), "." | "..") => dot,
+        Some(_) => return Err(StatusCode::BAD_REQUEST.into()),
+        None => key,
+    };
+    let scope = movements::validated_scope(&query.product_domain, &query.caller_id, &key)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let _ticket = state.clock.enter().await.map_err(db_status)?;
+    let stats = RequestStats::default();
+    let record = movements::lookup(&state.db, &stats, scope, key)
+        .await
+        .map_err(|error| RpcFailure::db(db_status(error), &stats))?
+        .ok_or_else(|| RpcFailure::db(StatusCode::NOT_FOUND, &stats))?;
+    Ok(Json(RpcResponse::new(record, &stats)))
+}
+
 #[derive(Clone)]
 pub struct CoreClient {
     client: reqwest::Client,
     base_url: String,
     token: String,
+    product_token_override: Option<String>,
 }
 
 impl CoreClient {
@@ -839,7 +978,69 @@ impl CoreClient {
             client,
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token,
+            product_token_override: None,
         })
+    }
+
+    fn with_product_token(&self, token: String) -> Self {
+        Self {
+            product_token_override: Some(token),
+            ..self.clone()
+        }
+    }
+
+    pub async fn post_movement(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        command: &movements::MovementCommand,
+        product_token: &str,
+    ) -> Result<movements::MovementResponse, DbError> {
+        self.with_product_token(product_token.to_owned())
+            .mutate(MOVEMENTS_PATH, request_id, stats, command)
+            .await
+    }
+
+    pub async fn get_movement(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        product_domain: &str,
+        caller_id: &str,
+        key: &str,
+        product_token: &str,
+    ) -> Result<Option<movements::MovementRecord>, DbError> {
+        let mut url = reqwest::Url::parse(&format!("{}{MOVEMENTS_PATH}", self.base_url))
+            .map_err(|error| DbError::Config(error.to_string()))?;
+        let is_dot_key = matches!(key, "." | "..");
+        url.path_segments_mut()
+            .map_err(|_| DbError::Config("invalid Core RPC base URL".into()))?
+            .push(if is_dot_key { "_" } else { key });
+        if is_dot_key {
+            url.query_pairs_mut().append_pair("dot_key", key);
+        }
+        url.query_pairs_mut()
+            .append_pair("product_domain", product_domain)
+            .append_pair("caller_id", caller_id);
+        let response = self
+            .client
+            .get(url)
+            .header(PRODUCT_TOKEN_HEADER, product_token)
+            .header(CORE_TOKEN_HEADER, &self.token)
+            .header(REQUEST_ID_HEADER, request_id)
+            .send()
+            .await
+            .map_err(transport_error)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            response
+                .json::<RpcResponse<()>>()
+                .await
+                .map_err(transport_error)?
+                .into_outcome(stats);
+            return Ok(None);
+        }
+        let record: RpcResponse<movements::MovementRecord> = Self::decode(response, stats).await?;
+        Ok(Some(record.into_outcome(stats)))
     }
 
     pub(crate) async fn clock_set(
@@ -1209,15 +1410,17 @@ impl CoreClient {
         request: &T,
         stats: &RequestStats,
     ) -> Result<R, DbError> {
-        let response = self
+        let builder = self
             .client
             .post(format!("{}{path}", self.base_url))
             .header(CORE_TOKEN_HEADER, &self.token)
             .header(REQUEST_ID_HEADER, request_id)
-            .json(request)
-            .send()
-            .await
-            .map_err(transport_error)?;
+            .json(request);
+        let builder = match (path, &self.product_token_override) {
+            (MOVEMENTS_PATH, Some(token)) => builder.header(PRODUCT_TOKEN_HEADER, token),
+            _ => builder,
+        };
+        let response = builder.send().await.map_err(transport_error)?;
         Self::decode(response, stats).await
     }
 
@@ -1250,6 +1453,33 @@ fn transport_error(error: reqwest::Error) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_token_binds_both_identifiers() {
+        let token = product_token("secret", "ab", "c");
+        assert_eq!(
+            token,
+            "0d3301915b148f3e54a8b7802d06290d553b8e7c111f86e961de46c275139bfd"
+        );
+        assert_ne!(token, product_token("secret", "a", "bc"));
+    }
+
+    #[test]
+    fn disabled_product_signing_rejects_tokens() {
+        for key in [None, Some(""), Some("  ")] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                PRODUCT_TOKEN_HEADER,
+                product_token(key.unwrap_or_default(), "a", "b")
+                    .parse()
+                    .unwrap(),
+            );
+            assert_eq!(
+                verify_product(key, &headers, "a", "b"),
+                Err(StatusCode::FORBIDDEN)
+            );
+        }
+    }
 
     #[tokio::test]
     async fn db_failure_merges_sql_telemetry() {

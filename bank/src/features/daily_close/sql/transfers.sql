@@ -17,6 +17,9 @@ WITH shapes AS (
  WHEN kind = 'card_payment' AND n = 1 AND total = -amount THEN 0
  WHEN kind = 'loan_disburse' AND n = 2 AND accounts = 2 AND minimum = amount AND maximum = amount THEN 0
  WHEN kind = 'loan_repay' AND n = 2 AND accounts = 2 AND minimum = -amount AND maximum = -amount THEN 0
+ WHEN kind = 'product_debit' AND n = 1 AND total = -amount THEN 0
+ WHEN kind = 'product_credit' AND n = 1 AND total = amount THEN 0
+ WHEN kind = 'product_transfer' AND n = 2 AND accounts = 2 AND total = 0 THEN 0
  ELSE 1 END = 1
 )
 SELECT v.transfer_id, v.kind, r.account_id

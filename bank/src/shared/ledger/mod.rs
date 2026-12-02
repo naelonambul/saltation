@@ -107,6 +107,9 @@ pub enum Kind {
     Inbound,
     AtmCash,
     CardPayment,
+    ProductCredit,
+    ProductDebit,
+    ProductTransfer,
     TermOpen,
     TermClose,
     LoanDisburse,
@@ -120,6 +123,9 @@ impl Kind {
             Kind::Inbound => "inbound",
             Kind::AtmCash => "atm_cash",
             Kind::CardPayment => "card_payment",
+            Kind::ProductCredit => "product_credit",
+            Kind::ProductDebit => "product_debit",
+            Kind::ProductTransfer => "product_transfer",
             Kind::TermOpen => "term_open",
             Kind::TermClose => "term_close",
             Kind::LoanDisburse => "loan_disburse",
@@ -307,10 +313,10 @@ fn check_shape(kind: Kind, amount: i64, amounts: &[i64]) -> Result<(), LedgerErr
     let offsets = amounts.len() == 2 && i128::from(amounts[0]) + i128::from(amounts[1]) == 0;
     let valid = match kind {
         Kind::Transfer => (amounts.len() == 1 && amounts[0] < 0) || offsets,
-        Kind::Inbound => amounts.len() == 1 && amounts[0] > 0,
+        Kind::Inbound | Kind::ProductCredit => amounts.len() == 1 && amounts[0] > 0,
         Kind::AtmCash => amounts.len() == 1,
-        Kind::CardPayment => amounts.len() == 1 && amounts[0] < 0,
-        Kind::TermOpen | Kind::TermClose => offsets,
+        Kind::CardPayment | Kind::ProductDebit => amounts.len() == 1 && amounts[0] < 0,
+        Kind::TermOpen | Kind::TermClose | Kind::ProductTransfer => offsets,
         Kind::LoanDisburse => amounts.len() == 2 && amounts[0] > 0 && amounts[0] == amounts[1],
         Kind::LoanRepay => amounts.len() == 2 && amounts[0] < 0 && amounts[0] == amounts[1],
     };
@@ -370,6 +376,9 @@ mod tests {
     fn every_kind_checks_its_shape() {
         for (kind, accepted, rejected) in [
             (Kind::Transfer, vec![-10, 10], vec![-10, 9]),
+            (Kind::ProductTransfer, vec![-10, 10], vec![-10]),
+            (Kind::ProductCredit, vec![10], vec![-10]),
+            (Kind::ProductDebit, vec![-10], vec![10]),
             (Kind::Inbound, vec![10], vec![-10]),
             (Kind::AtmCash, vec![-10], vec![10, -10]),
             (Kind::TermOpen, vec![-10, 10], vec![10]),

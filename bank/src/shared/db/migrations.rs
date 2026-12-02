@@ -46,6 +46,7 @@ pub const MIGRATIONS: &[Migration] = &[
     migration!(20, "0020_cards"),
     migration!(21, "0021_admin_api"),
     migration!(22, "0022_auth_session_expiry"),
+    migration!(23, "0023_product_movements"),
 ];
 
 const CREATE_TABLE: SqlStmt = sql_stmt!(
