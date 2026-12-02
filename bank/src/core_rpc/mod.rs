@@ -186,6 +186,9 @@ pub fn router() -> Router<AppState> {
         .route(DEPOSITS_EXECUTE_PATH, post(execute_deposit))
         .route(LOANS_DETAIL_PATH, post(read_loan_detail))
         .route(LOANS_EXECUTE_PATH, post(execute_loan))
+        .layer(Extension(Arc::new(
+            std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY").ok(),
+        )))
         .layer(Extension(Arc::new(RequestTracker::default())))
 }
 
@@ -832,10 +835,10 @@ struct MovementQuery {
 
 const PRODUCT_TOKEN_HEADER: &str = "x-core-product-token";
 
-pub fn product_token(core_token: &str, product_domain: &str, caller_id: &str) -> String {
+pub fn product_token(signing_key: &str, product_domain: &str, caller_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut key = [0u8; 64];
-    let secret = core_token.as_bytes();
+    let secret = signing_key.as_bytes();
     if secret.len() > key.len() {
         key[..32].copy_from_slice(&Sha256::digest(secret));
     } else {
@@ -857,17 +860,16 @@ pub fn product_token(core_token: &str, product_domain: &str, caller_id: &str) ->
 }
 
 fn verify_product(
-    state: &AppState,
+    signing_key: Option<&str>,
     headers: &axum::http::HeaderMap,
     domain: &str,
     caller: &str,
 ) -> Result<(), StatusCode> {
     use argon2::password_hash::Output;
-    let core = state
-        .core_rpc_token
-        .as_deref()
+    let signing_key = signing_key
+        .filter(|key| !key.trim().is_empty())
         .ok_or(StatusCode::FORBIDDEN)?;
-    let expected = product_token(core, domain, caller);
+    let expected = product_token(signing_key, domain, caller);
     let supplied = headers
         .get(PRODUCT_TOKEN_HEADER)
         .and_then(|v| Output::new(v.as_bytes()).ok());
@@ -882,6 +884,7 @@ fn verify_product(
 
 async fn post_movement(
     _: CoreToken,
+    Extension(signing_key): Extension<Arc<Option<String>>>,
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Extension(tracker): Extension<Arc<RequestTracker>>,
@@ -895,7 +898,7 @@ async fn post_movement(
             .ok_or(StatusCode::FORBIDDEN)
     };
     verify_product(
-        &state,
+        signing_key.as_deref(),
         &headers,
         field("product_domain")?,
         field("caller_id")?,
@@ -924,12 +927,18 @@ async fn post_movement(
 
 async fn get_movement(
     _: CoreToken,
+    Extension(signing_key): Extension<Arc<Option<String>>>,
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Path(key): Path<String>,
     Query(query): Query<MovementQuery>,
 ) -> Result<Json<RpcResponse<movements::MovementRecord>>, RpcFailure> {
-    verify_product(&state, &headers, &query.product_domain, &query.caller_id)?;
+    verify_product(
+        signing_key.as_deref(),
+        &headers,
+        &query.product_domain,
+        &query.caller_id,
+    )?;
     let key = match query.dot_key {
         Some(dot) if key == "_" && matches!(dot.as_str(), "." | "..") => dot,
         Some(_) => return Err(StatusCode::BAD_REQUEST.into()),
@@ -973,17 +982,11 @@ impl CoreClient {
         })
     }
 
-    pub fn with_product_token(&self, token: String) -> Self {
+    fn with_product_token(&self, token: String) -> Self {
         Self {
             product_token_override: Some(token),
             ..self.clone()
         }
-    }
-
-    fn movement_token(&self, domain: &str, caller: &str) -> String {
-        self.product_token_override
-            .clone()
-            .unwrap_or_else(|| product_token(&self.token, domain, caller))
     }
 
     pub async fn post_movement(
@@ -991,8 +994,9 @@ impl CoreClient {
         request_id: &str,
         stats: &RequestStats,
         command: &movements::MovementCommand,
+        product_token: &str,
     ) -> Result<movements::MovementResponse, DbError> {
-        self.with_product_token(self.movement_token(&command.product_domain, &command.caller_id))
+        self.with_product_token(product_token.to_owned())
             .mutate(MOVEMENTS_PATH, request_id, stats, command)
             .await
     }
@@ -1004,6 +1008,7 @@ impl CoreClient {
         product_domain: &str,
         caller_id: &str,
         key: &str,
+        product_token: &str,
     ) -> Result<Option<movements::MovementRecord>, DbError> {
         let mut url = reqwest::Url::parse(&format!("{}{MOVEMENTS_PATH}", self.base_url))
             .map_err(|error| DbError::Config(error.to_string()))?;
@@ -1020,10 +1025,7 @@ impl CoreClient {
         let response = self
             .client
             .get(url)
-            .header(
-                PRODUCT_TOKEN_HEADER,
-                self.movement_token(product_domain, caller_id),
-            )
+            .header(PRODUCT_TOKEN_HEADER, product_token)
             .header(CORE_TOKEN_HEADER, &self.token)
             .header(REQUEST_ID_HEADER, request_id)
             .send()
@@ -1460,6 +1462,23 @@ mod tests {
             "0d3301915b148f3e54a8b7802d06290d553b8e7c111f86e961de46c275139bfd"
         );
         assert_ne!(token, product_token("secret", "a", "bc"));
+    }
+
+    #[test]
+    fn disabled_product_signing_rejects_tokens() {
+        for key in [None, Some(""), Some("  ")] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                PRODUCT_TOKEN_HEADER,
+                product_token(key.unwrap_or_default(), "a", "b")
+                    .parse()
+                    .unwrap(),
+            );
+            assert_eq!(
+                verify_product(key, &headers, "a", "b"),
+                Err(StatusCode::FORBIDDEN)
+            );
+        }
     }
 
     #[tokio::test]
