@@ -80,12 +80,14 @@ async fn listeners_expose_only_their_routes() {
             .clone()
             .oneshot(
                 Request::post("/atm/v1/session")
-                    .body(Body::empty())
+                    .header("content-type", "application/json")
+                    .header("x-internal-token", "internal-test")
+                    .body(Body::from(json!({"terminal_id":"T1","account_no":"970000000001","pin":common::TEST_ATM_PIN}).to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     for router in [&public, &generator] {
@@ -808,6 +810,79 @@ async fn core_and_service_processes_run_end_to_end() {
             .header("x-internal-token", "internal-test")
             .json(&body)
     };
+    let terminal = format!("T{}", common::unique_digits(15));
+    let provisioned = success(generator_post(
+        "/internal/v1/seed/atm_terminals",
+        json!({"atm_terminals": [{"terminal_id": terminal, "region": "KR-11", "location": "서울",
+            "latitude": "37.566500", "longitude": "126.978000"}]}),
+    ))
+    .await;
+    let credential = provisioned["credentials"][terminal.as_str()]
+        .as_str()
+        .unwrap();
+    let atm_post = |path: &str, body: Value| {
+        client
+            .post(format!("{public}{path}"))
+            .header("x-atm-terminal-token", credential)
+            .json(&body)
+    };
+    let session = success(atm_post(
+        "/atm/v1/session",
+        json!({"terminal_id": terminal, "account_no": account, "pin": common::TEST_ATM_PIN}),
+    ))
+    .await;
+    let atm = session["atm_session_token"].as_str().unwrap();
+    let balance = || {
+        client
+            .get(format!("{public}/atm/v1/balance"))
+            .header("x-atm-terminal-token", credential)
+            .bearer_auth(atm)
+    };
+    let request_id = common::new_id();
+    let response = balance()
+        .header("x-request-id", &request_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["balance"],
+        "2000000"
+    );
+    let completion = client
+        .post(format!("http://{rpc}/core/v1/requests/completed"))
+        .header("x-core-token", RPC_TOKEN)
+        .json(&json!({"request_id": request_id}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(completion["committed"], true);
+    for (op, amount, expected) in [
+        ("deposit", "500", "2000500"),
+        ("withdraw", "200", "2000300"),
+    ] {
+        let cash = success(
+            atm_post(
+                &format!("/atm/v1/cash/{op}"),
+                json!({"idempotency_key": common::unique_digits(20), "amount": amount}),
+            )
+            .bearer_auth(atm),
+        )
+        .await;
+        assert_eq!(cash["balance_after"], expected);
+    }
+    success(
+        client
+            .post(format!("{public}/atm/v1/session/end"))
+            .header("x-atm-terminal-token", credential)
+            .bearer_auth(atm),
+    )
+    .await;
     let card = success(generator_post(
         "/internal/v1/seed/cards",
         json!({"cards": [{"account_no": account, "status": "ACTIVE"}]}),
@@ -850,7 +925,7 @@ async fn core_and_service_processes_run_end_to_end() {
     assert_eq!(inbound["res_list"][0]["bank_rsp_code"], "000");
     assert_eq!(
         success(get(&format!("/v2.0/account/balance/fin_num?{}", query()))).await["balance_amt"],
-        "2000023"
+        "2000323"
     );
     let mut channel_paths = Vec::new();
     while let Ok(path) = recorded.try_recv() {
@@ -863,7 +938,13 @@ async fn core_and_service_processes_run_end_to_end() {
     }
     assert_eq!(
         channel_paths,
-        ["/core/v1/cards/payments", "/core/v1/inbound/deposits"]
+        [
+            "/core/v1/atm/balance",
+            "/core/v1/atm/cash",
+            "/core/v1/atm/cash",
+            "/core/v1/cards/payments",
+            "/core/v1/inbound/deposits"
+        ]
     );
     success(post(
         "/v2.0/ext/payees",

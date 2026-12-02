@@ -73,6 +73,17 @@ impl IngressAuth {
 async fn ingress(State(auth): State<IngressAuth>, mut req: Request, next: Next) -> Response {
     use axum::response::IntoResponse;
     let control = req.uri().path().starts_with("/internal/v1/");
+    let mut values = req.headers().get_all("x-atm-terminal-token").iter();
+    let terminal_hash = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty() && values.next().is_none())
+        .map(crate::shared::auth::token_hash);
+    req.headers_mut().remove("x-atm-terminal-token");
+    if let Some(hash) = terminal_hash {
+        req.extensions_mut()
+            .insert(features::atm::TerminalToken(hash));
+    }
     let sim = IngressAuth::verify(req.headers_mut(), "x-sim-token", auth.sim.as_ref());
     let internal = IngressAuth::verify(
         req.headers_mut(),
@@ -227,6 +238,7 @@ pub fn service_router(state: AppState) -> Router {
         public_routes()
             .merge(features::cards::payment_router())
             .merge(features::inbound::router())
+            .merge(features::atm::router())
             .merge(control),
         state,
     )
@@ -280,6 +292,7 @@ mod tests {
                     |ctx: context::RequestContext, headers: axum::http::HeaderMap| async move {
                         assert!(!headers.contains_key("x-sim-token"));
                         assert!(!headers.contains_key("x-internal-token"));
+                        assert!(!headers.contains_key("x-atm-terminal-token"));
                         axum::Json(json!([
                             ctx.listener.event_label(),
                             ctx.human,
@@ -303,6 +316,7 @@ mod tests {
                         ))
                         .header("cf-connecting-ip", "192.0.2.2")
                         .header("cf-ipcountry", "KR")
+                        .header("x-atm-terminal-token", "terminal")
                         .header("x-sim-ip", "192.0.2.1")
                         .header("x-sim-region", "US")
                         .header("x-sim-device", "phone");

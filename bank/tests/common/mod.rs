@@ -86,6 +86,19 @@ pub fn generator_router(state: AppState) -> Router {
     ))
 }
 
+pub fn with_terminal_tokens(router: &Router, tokens: &[&str]) -> Router {
+    let tokens: Vec<axum::http::HeaderValue> = tokens.iter().map(|t| t.parse().unwrap()).collect();
+    router.clone().layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            for token in &tokens {
+                req.headers_mut()
+                    .append("x-atm-terminal-token", token.clone());
+            }
+            async move { next.run(req).await }
+        },
+    ))
+}
+
 pub struct Api {
     pub public: Router,
     pub generator: Router,

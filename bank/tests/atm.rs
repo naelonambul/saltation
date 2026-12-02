@@ -91,26 +91,23 @@ async fn event_watermark() -> String {
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn atm_fixture(state: bank::app::AppState) -> axum::Router {
-    use bank::shared::context;
-    let atm = bank::features::atm::router()
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            context::operation,
-        ))
-        .layer(axum::middleware::from_fn(
-            bank::shared::telemetry::request_log,
-        ))
-        .layer(axum::middleware::from_fn(|req, next| {
-            context::attach(context::Listener::Generator, req, next)
-        }))
-        .with_state(state.clone());
-    common::generator_router(state).merge(atm)
+type Tokens = std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>>;
+static TERMINALS: Tokens = Tokens::new(Default::default);
+static SESSIONS_TO_TOKENS: Tokens = Tokens::new(Default::default);
+
+fn token_for(tokens: &Tokens, key: &str) -> String {
+    tokens
+        .lock()
+        .unwrap()
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| "unprovisioned".into())
 }
 
 async fn live() -> Api {
-    let mut api = common::api().await;
-    api.generator = atm_fixture(api.state.clone());
+    TERMINALS.lock().unwrap().clear();
+    SESSIONS_TO_TOKENS.lock().unwrap().clear();
+    let api = common::api().await;
     if std::env::var("SALTATION_TEST_EXPECT_LIVE").as_deref() == Ok("1") {
         assert_eq!(
             api.state.clock.state().await.expect("clock state").mode,
@@ -134,7 +131,7 @@ fn terminal(id: &str) -> Value {
     json!({"terminal_id": id, "region": "KR-11", "location": "서울", "latitude": "37.566500", "longitude": "126.978000"})
 }
 async fn seed_terminal(api: &Api, rows: Vec<Value>) -> (StatusCode, Value) {
-    call(
+    let result = call(
         &api.generator,
         "POST",
         "/internal/v1/seed/atm_terminals",
@@ -142,7 +139,16 @@ async fn seed_terminal(api: &Api, rows: Vec<Value>) -> (StatusCode, Value) {
         None,
         Some(json!({"atm_terminals": rows})),
     )
-    .await
+    .await;
+    if result.0 == StatusCode::OK {
+        for (id, secret) in result.1["credentials"].as_object().unwrap() {
+            TERMINALS
+                .lock()
+                .unwrap()
+                .insert(id.clone(), secret.as_str().unwrap().to_owned());
+        }
+    }
+    result
 }
 async fn terminal_rows(api: &Api, id: &str) -> Vec<(String, String)> {
     let id = id.to_owned();
@@ -230,15 +236,17 @@ async fn seeding_terminals_validates_every_field() {
     let id = format!("T{}", common::unique_digits(15));
     let (status, body) = seed_terminal(&api, vec![terminal(&id)]).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    common::assert_contract("SeedAtmTerminalsResponse", &body);
-    assert_eq!(body["atm_terminals"], json!([{"terminal_id": id}]));
+    common::assert_contract("Envelope", &body);
+    assert_eq!(body["credentials"].as_object().unwrap().len(), 1);
+    assert_eq!(body["credentials"][&id].as_str().unwrap().len(), 43);
+    assert_eq!(body["atm_terminals"], json!(1));
     assert_eq!(
         terminal_rows(&api, &id).await,
         vec![("37.566500".into(), "126.978000".into())]
     );
     let (status, body) = seed_terminal(&api, vec![terminal(&id)]).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["atm_terminals"], json!([]));
+    assert_eq!(body["atm_terminals"], json!(1));
 }
 
 #[tokio::test]
@@ -473,12 +481,14 @@ async fn start_session(
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
+    let secret = token_for(&TERMINALS, terminal);
     let req = Request::post("/atm/v1/session")
         .header("content-type", "application/json")
         .header("x-request-id", id)
         .header("x-sim-ip", "192.0.2.53")
         .header("x-sim-region", "KR-26")
         .header("x-sim-device", "atm-test")
+        .header("x-atm-terminal-token", &*secret)
         .body(Body::from(
             json!({"terminal_id": terminal, "account_no": account, "pin": pin}).to_string(),
         ))
@@ -486,7 +496,13 @@ async fn start_session(
     let res = api.generator.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    let body = serde_json::from_slice(&bytes).unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    if let Some(session) = body["atm_session_token"].as_str() {
+        SESSIONS_TO_TOKENS
+            .lock()
+            .unwrap()
+            .insert(session.into(), secret);
+    }
     common::assert_atm_response("POST", "/atm/v1/session", status.as_u16(), &body);
     (status, body)
 }
@@ -509,8 +525,10 @@ fn check_location(e: &Value, terminal: &str, account: &str, request: &str) {
     assert!(common::envelope_errors(e).is_empty());
 }
 async fn finish_session(api: &Api, token: &str, id: &str) -> (StatusCode, Value) {
+    let router =
+        common::with_terminal_tokens(&api.generator, &[&token_for(&SESSIONS_TO_TOKENS, token)]);
     let r = call(
-        &api.generator,
+        &router,
         "POST",
         "/atm/v1/session/end",
         id,
@@ -625,16 +643,23 @@ async fn every_refusal_is_stored() {
     let _guard = TEST_LOCK.lock().await;
     let api = live().await;
     let (terminal, customer) = fixture(&api).await;
-    check_refusal(
-        &api,
-        &format!("U{}", common::unique_digits(15)),
-        &customer.account,
-        TEST_ATM_PIN,
-        StatusCode::NOT_FOUND,
-        None,
-        false,
-    )
-    .await;
+    let unknown = format!("U{}", common::unique_digits(15));
+    let router = common::with_terminal_tokens(&api.generator, &[&token_for(&TERMINALS, &terminal)]);
+    let request =
+        json!({"terminal_id": unknown, "account_no": customer.account, "pin": TEST_ATM_PIN});
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/atm/v1/session",
+            &new_id(),
+            None,
+            Some(request)
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
     check_refusal(
         &api,
         &terminal,
@@ -1021,8 +1046,10 @@ async fn cash(
     amount: i64,
     id: &str,
 ) -> (StatusCode, Value) {
+    let router =
+        common::with_terminal_tokens(&api.generator, &[&token_for(&SESSIONS_TO_TOKENS, token)]);
     let r = call(
-        &api.generator,
+        &router,
         "POST",
         &format!("/atm/v1/cash/{op}"),
         id,
@@ -1039,15 +1066,9 @@ async fn cash(
     r
 }
 async fn inquiry(api: &Api, token: &str, id: &str) -> (StatusCode, Value) {
-    let r = call(
-        &api.generator,
-        "GET",
-        "/atm/v1/balance",
-        id,
-        Some(token),
-        None,
-    )
-    .await;
+    let router =
+        common::with_terminal_tokens(&api.generator, &[&token_for(&SESSIONS_TO_TOKENS, token)]);
+    let r = call(&router, "GET", "/atm/v1/balance", id, Some(token), None).await;
     common::assert_atm_response("GET", "/atm/v1/balance", r.0.as_u16(), &r.1);
     if r.0 == StatusCode::OK {
         common::assert_atm_contract("BalanceResponse", &r.1);
@@ -1059,7 +1080,7 @@ fn custom_limits(api: &Api, per: i64, daily: i64) -> Api {
     state.limits.atm_withdraw = per;
     state.limits.atm_withdraw_daily = daily;
     Api {
-        generator: atm_fixture(state.clone()),
+        generator: common::generator_router(state.clone()),
         public: bank::app::service_router(state.clone()),
         state,
     }
@@ -1976,4 +1997,177 @@ async fn replaced_session_has_one_end_event() {
     assert_eq!(events[0]["request_id"], id);
     assert_eq!(events[0]["payload"]["reason"], "replaced");
     check_location(&events[0], &t, &c.account, &id);
+}
+
+#[tokio::test]
+async fn terminal_auth_precedes_pin_verification() {
+    let _guard = TEST_LOCK.lock().await;
+    let api = live().await;
+    let (id, customer) = fixture(&api).await;
+    let other = format!("T{}", common::unique_digits(15));
+    let mut row = terminal(&other);
+    let supplied = auth::new_token().0;
+    row["credential"] = json!(supplied);
+    let (status, seeded) = seed_terminal(&api, vec![row]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seeded["credentials"][&other], supplied);
+    let mut duplicate = terminal(&id);
+    duplicate["credential"] = json!(supplied);
+    assert_eq!(
+        seed_terminal(&api, vec![duplicate]).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let secret = token_for(&TERMINALS, &id);
+    let before = credential(&api, &customer.account).await;
+    let wrong_pin =
+        json!({"terminal_id": id, "account_no": customer.account, "pin": common::WRONG_ATM_PIN});
+    for headers in [
+        vec![],
+        vec![" "],
+        vec!["wrong"],
+        vec![supplied.as_str()],
+        vec![secret.as_str(), secret.as_str()],
+    ] {
+        let router = common::with_terminal_tokens(&api.generator, &headers);
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                "/atm/v1/session",
+                &new_id(),
+                None,
+                Some(wrong_pin.clone())
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(credential(&api, &customer.account).await, before);
+    assert_eq!(
+        start_session(
+            &api,
+            &id,
+            &customer.account,
+            common::WRONG_ATM_PIN,
+            &new_id()
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(credential(&api, &customer.account).await.1, before.1 + 1);
+}
+
+#[tokio::test]
+async fn session_operations_require_current_credential_of_session_terminal() {
+    let _guard = TEST_LOCK.lock().await;
+    let api = live().await;
+    let (id, customer) = fixture(&api).await;
+    let session = open_for(&api, &id, &customer.account).await;
+    let other = format!("T{}", common::unique_digits(15));
+    let old = token_for(&TERMINALS, &id);
+    let (status, seeded) = seed_terminal(&api, vec![terminal(&id), terminal(&other)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seeded["atm_terminals"], 2);
+    let current = token_for(&TERMINALS, &id);
+    assert_ne!(old, current);
+    let other_secret = token_for(&TERMINALS, &other);
+    for headers in [
+        vec![],
+        vec![old.as_str()],
+        vec![other_secret.as_str()],
+        vec![current.as_str()],
+    ] {
+        let expected = if headers == [current.as_str()] {
+            StatusCode::OK
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        let router = common::with_terminal_tokens(&api.generator, &headers);
+        for (method, path, body) in [
+            ("GET", "/atm/v1/balance", None),
+            (
+                "POST",
+                "/atm/v1/cash/deposit",
+                Some(json!({"idempotency_key":common::unique_digits(20),"amount":"100"})),
+            ),
+            (
+                "POST",
+                "/atm/v1/cash/withdraw",
+                Some(json!({"idempotency_key":common::unique_digits(20),"amount":"100"})),
+            ),
+            ("POST", "/atm/v1/session/end", None),
+        ] {
+            assert_eq!(
+                call(&router, method, path, &new_id(), Some(&session), body)
+                    .await
+                    .0,
+                expected,
+                "{path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn revoked_and_unprovisioned_terminals_fail_closed() {
+    let _guard = TEST_LOCK.lock().await;
+    let api = live().await;
+    for sql in [
+        "UPDATE atm_terminal SET status = 'REVOKED', revoked_at = SYSTIMESTAMP WHERE terminal_id = :id",
+        "UPDATE atm_terminal SET credential_hash = NULL WHERE terminal_id = :id",
+    ] {
+        let (id, customer) = fixture(&api).await;
+        let session = open_for(&api, &id, &customer.account).await;
+        let key = id.clone();
+        api.state
+            .db
+            .run(move |s| {
+                assert_eq!(
+                    s.execute(
+                        &SqlStmt {
+                            name: "test.change_terminal_auth",
+                            sql
+                        },
+                        &[&key]
+                    )?,
+                    1
+                );
+                s.commit()
+            })
+            .await
+            .unwrap();
+        let router = common::with_terminal_tokens(&api.generator, &[&token_for(&TERMINALS, &id)]);
+        let before = credential(&api, &customer.account).await;
+        let body =
+            json!({"terminal_id":id,"account_no":customer.account,"pin":common::WRONG_ATM_PIN});
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                "/atm/v1/session",
+                &new_id(),
+                None,
+                Some(body)
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(credential(&api, &customer.account).await, before);
+        assert_eq!(
+            call(
+                &router,
+                "GET",
+                "/atm/v1/balance",
+                &new_id(),
+                Some(&session),
+                None
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
 }
