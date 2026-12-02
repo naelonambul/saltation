@@ -73,8 +73,8 @@ if not all(any(IPv4Address(ip) in network for network in networks) for ip in sys
     raise SystemExit("Expected private RFC1918 listeners.")
 PY
 bank_url="http://$bank_ip:8080"
-sim_token=$(env_value "$bank" SALTATION_SIM_TOKEN)
-internal_token=$(env_value "$bank" SALTATION_INTERNAL_TOKEN)
+sim_token=$(setting "$bank" SALTATION_SIM_TOKEN)
+internal_token=$(setting "$bank" SALTATION_INTERNAL_TOKEN)
 metrics_url="http://$metrics_ip:9100"
 oracle_dsn="$oracle_ip:1521/ORCLPDB1"
 actual_revision=$("${docker[@]}" inspect -f '{{.Image}}' "$bank" |
@@ -231,17 +231,25 @@ read -r db_user db_password < <(python3 -c 'from secrets import token_hex; print
 } | "${docker[@]}" exec -i -e ORACLE_SID=ORCLCDB "$oracle" sqlplus -s -L / as sysdba >"$runtime/sql.log" 2>&1 ||
     { printf 'Could not verify the fresh Oracle fixture or provision its read-only proof account.\n' >&2; exit 1; }
 
-printf '%s\n' "SALTATION_DB_USER=$db_user" "SALTATION_DB_PASSWORD=$db_password" \
-    "SALTATION_DB_CONNECT=$oracle_dsn" "SALTATION_VERIFY_ORACLE_SCHEMA=SALTATION" \
-    "SALTATION_VERIFY_PROJECT=$project" "SALTATION_VERIFY_DOCKER_SOCKET=/var/run/docker.sock" \
-    "SALTATION_VERIFY_OCI_SHAPE=VM.Standard.A1.Flex" \
-    "SALTATION_SIM_TOKEN=$sim_token" "SALTATION_INTERNAL_TOKEN=$internal_token" > "$runtime/operator.env"
+{
+    printf 'SALTATION_DB_USER=%q\n' "$db_user"
+    printf 'SALTATION_DB_PASSWORD=%q\n' "$db_password"
+    printf 'SALTATION_DB_CONNECT=%q\n' "$oracle_dsn"
+    printf 'SALTATION_VERIFY_ORACLE_SCHEMA=%q\n' "SALTATION"
+    printf 'SALTATION_VERIFY_PROJECT=%q\n' "$project"
+    printf 'SALTATION_VERIFY_DOCKER_SOCKET=%q\n' "/var/run/docker.sock"
+    printf 'SALTATION_VERIFY_OCI_SHAPE=%q\n' "VM.Standard.A1.Flex"
+    printf 'SALTATION_SIM_TOKEN=%q\n' "$sim_token"
+    printf 'SALTATION_INTERNAL_TOKEN=%q\n' "$internal_token"
+} > "$runtime/operator.env"
 unset db_password sim_token
 printf '%s\n' "$project" >"$evidence/project.txt"
 sha256sum "$binary" >"$evidence/operator.sha256"
 
 clock() {
-    printf 'header = "X-Internal-Token: %s"\n' "$internal_token" |
+    local escaped=${internal_token//\\/\\\\}
+    escaped=${escaped//\"/\\\"}
+    printf 'header = "X-Internal-Token: %s"\n' "$escaped" |
         curl --config - --noproxy '*' --fail --silent --show-error --max-time 180 "$bank_url/internal/v1/clock$1" "${@:2}"
 }
 set_clock() {
