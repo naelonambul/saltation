@@ -26,4 +26,7 @@ pub mod cards;
 
 pub mod installment;
 pub mod insurance;
+pub mod investment;
 pub mod mydata;
+pub mod pension;
+pub mod savings;

@@ -1,0 +1,735 @@
+mod common;
+
+use axum::http::StatusCode;
+use bank::core_rpc::movements::{CallerKind, MovementCommand, MovementKind, MovementReason};
+use bank::core_rpc::product_token;
+use bank::features::savings::SavingsMissedJob;
+use bank::shared::auth::hex;
+use bank::shared::clock::business_date;
+use bank::shared::context::{Listener, RequestContext};
+use bank::shared::rollover::RolloverJob;
+use bank::shared::telemetry::RequestStats;
+use common::{api, call, customer, new_id};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+#[tokio::test]
+async fn mydata_tier2_end_to_end() {
+    let api = api().await;
+    let a = customer(&api, 2_000_000).await;
+    let b = customer(&api, 200_000).await;
+
+    let (status, inst) = call(
+        &api.public,
+        "GET",
+        "/mydata/v1/institutions",
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inst}");
+    let services = inst["services"].as_array().unwrap();
+    for expected in ["SAVINGS", "INVESTMENT", "PENSION"] {
+        assert!(
+            services.iter().any(|v| v == expected),
+            "missing service {expected} in {inst}"
+        );
+    }
+
+    let sav_key = format!("sav-open-{}", new_id());
+    let sav_body = json!({
+        "idempotency_key": sav_key,
+        "linked_account_no": a.account,
+        "monthly_amount": 100_000,
+        "term_months": 3
+    });
+    let (status, sav_open) = call(
+        &api.public,
+        "POST",
+        "/savings/v1/plans",
+        &new_id(),
+        Some(&a.token),
+        Some(sav_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sav_open}");
+    let plan_no = sav_open["plan_no"].as_str().unwrap().to_owned();
+
+    let (status, sav_replay) = call(
+        &api.public,
+        "POST",
+        "/savings/v1/plans",
+        &new_id(),
+        Some(&a.token),
+        Some(sav_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sav_replay}");
+    assert_eq!(sav_replay["plan_no"], plan_no);
+
+    let (status, sav_conflict) = call(
+        &api.public,
+        "POST",
+        "/savings/v1/plans",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": sav_key,
+            "linked_account_no": a.account,
+            "monthly_amount": 200_000,
+            "term_months": 3
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{sav_conflict}");
+
+    let now = api.state.clock.state().await.unwrap().business_time;
+    let future_date = business_date(now)
+        .checked_add_months(chrono::Months::new(2))
+        .unwrap();
+    SavingsMissedJob
+        .run(&api.state.db, future_date, now)
+        .await
+        .expect("savings missed rollover");
+
+    let (status, sav_detail) = call(
+        &api.public,
+        "GET",
+        &format!("/savings/v1/plans/{plan_no}"),
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sav_detail}");
+    let schedules = sav_detail["schedules"].as_array().unwrap();
+    assert_eq!(schedules.len(), 3);
+    assert_eq!(schedules[0]["status"], "PAID");
+    assert_eq!(schedules[1]["status"], "MISSED");
+
+    let (status, contrib2) = call(
+        &api.public,
+        "POST",
+        &format!("/savings/v1/plans/{plan_no}/contribute"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({"idempotency_key": format!("sav-c2-{}", new_id())})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{contrib2}");
+    assert_eq!(contrib2["seq"], 2);
+    assert_eq!(contrib2["total_paid_amount"], 200_000);
+
+    let (status, contrib3) = call(
+        &api.public,
+        "POST",
+        &format!("/savings/v1/plans/{plan_no}/contribute"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({"idempotency_key": format!("sav-c3-{}", new_id())})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{contrib3}");
+    assert_eq!(contrib3["seq"], 3);
+    assert_eq!(contrib3["status"], "MATURED");
+    assert_eq!(contrib3["total_paid_amount"], 300_000);
+
+    let (status, inv_open) = call(
+        &api.public,
+        "POST",
+        "/investment/v1/accounts",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-open-{}", new_id()),
+            "linked_account_no": a.account,
+            "initial_deposit": 500_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inv_open}");
+    let inv_no = inv_open["inv_account_no"].as_str().unwrap().to_owned();
+    assert_eq!(inv_open["cash_balance"], 500_000);
+
+    let (status, buy1) = call(
+        &api.public,
+        "POST",
+        &format!("/investment/v1/accounts/{inv_no}/trades"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-buy1-{}", new_id()),
+            "side": "BUY",
+            "symbol_code": "KR001",
+            "symbol_name": "살테이션전자",
+            "quantity": 10,
+            "unit_price": 20_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{buy1}");
+    assert_eq!(buy1["gross_amount"], 200_000);
+    assert_eq!(buy1["cash_balance_after"], 300_000);
+
+    let (status, sell1) = call(
+        &api.public,
+        "POST",
+        &format!("/investment/v1/accounts/{inv_no}/trades"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-sell1-{}", new_id()),
+            "side": "SELL",
+            "symbol_code": "KR001",
+            "symbol_name": "살테이션전자",
+            "quantity": 4,
+            "unit_price": 25_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sell1}");
+    assert_eq!(sell1["gross_amount"], 100_000);
+    assert_eq!(sell1["cash_balance_after"], 400_000);
+
+    let (status, buy_odd1) = call(
+        &api.public,
+        "POST",
+        &format!("/investment/v1/accounts/{inv_no}/trades"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-odd1-{}", new_id()),
+            "side": "BUY",
+            "symbol_code": "KR002",
+            "symbol_name": "정수주식",
+            "quantity": 2,
+            "unit_price": 1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{buy_odd1}");
+    let (status, buy_odd2) = call(
+        &api.public,
+        "POST",
+        &format!("/investment/v1/accounts/{inv_no}/trades"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-odd2-{}", new_id()),
+            "side": "BUY",
+            "symbol_code": "KR002",
+            "symbol_name": "정수주식",
+            "quantity": 1,
+            "unit_price": 3
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{buy_odd2}");
+    let (status, sell_odd1) = call(
+        &api.public,
+        "POST",
+        &format!("/investment/v1/accounts/{inv_no}/trades"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-odd-s1-{}", new_id()),
+            "side": "SELL",
+            "symbol_code": "KR002",
+            "symbol_name": "정수주식",
+            "quantity": 1,
+            "unit_price": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sell_odd1}");
+    let (status, inv_mid) = call(
+        &api.public,
+        "GET",
+        &format!("/investment/v1/accounts/{inv_no}"),
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inv_mid}");
+    let odd_holding = inv_mid["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["symbol_code"] == "KR002")
+        .unwrap();
+    assert_eq!(odd_holding["quantity"], 2);
+    assert_eq!(odd_holding["cost_basis"], 3);
+    assert_eq!(odd_holding["avg_unit_price"], 1);
+    let (status, sell_odd2) = call(
+        &api.public,
+        "POST",
+        &format!("/investment/v1/accounts/{inv_no}/trades"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-odd-s2-{}", new_id()),
+            "side": "SELL",
+            "symbol_code": "KR002",
+            "symbol_name": "정수주식",
+            "quantity": 2,
+            "unit_price": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sell_odd2}");
+    let (status, inv_after) = call(
+        &api.public,
+        "GET",
+        &format!("/investment/v1/accounts/{inv_no}"),
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inv_after}");
+    let odd_zero = inv_after["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["symbol_code"] == "KR002")
+        .unwrap();
+    assert_eq!(odd_zero["quantity"], 0);
+    assert_eq!(odd_zero["cost_basis"], 0);
+    assert_eq!(odd_zero["avg_unit_price"], 0);
+
+    let (status, inv_withdraw) = call(
+        &api.public,
+        "POST",
+        &format!("/investment/v1/accounts/{inv_no}/withdraw"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("inv-wd-{}", new_id()),
+            "amount": 100_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inv_withdraw}");
+
+    let (status, auto_missing_vehicle) = call(
+        &api.public,
+        "POST",
+        "/insurance/v1/policies",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("auto-bad-{}", new_id()),
+            "linked_account_no": a.account,
+            "product_code": "AUTO",
+            "monthly_premium": 50_000,
+            "coverage_limit": 10_000_000,
+            "term_months": 12
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{auto_missing_vehicle}");
+
+    let (status, auto_ok) = call(
+        &api.public,
+        "POST",
+        "/insurance/v1/policies",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("auto-ok-{}", new_id()),
+            "linked_account_no": a.account,
+            "product_code": "AUTO",
+            "monthly_premium": 50_000,
+            "coverage_limit": 10_000_000,
+            "term_months": 12,
+            "insured_parties": [
+                {"insured_name": "홍길동", "relation_code": "SELF", "vehicle_no": "12가3456"},
+                {"insured_name": "김영희", "relation_code": "SPOUSE"}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auto_ok}");
+    let auto_pol = auto_ok["policy_no"].as_str().unwrap().to_owned();
+
+    let (status, auto_detail) = call(
+        &api.public,
+        "GET",
+        &format!("/insurance/v1/policies/{auto_pol}"),
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auto_detail}");
+    let parties = auto_detail["insured_parties"].as_array().unwrap();
+    assert_eq!(parties.len(), 2);
+    assert_eq!(parties[0]["vehicle_no"], "12가3456");
+
+    let (status, pen_open) = call(
+        &api.public,
+        "POST",
+        "/pension/v1/accounts",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("pen-open-{}", new_id()),
+            "linked_account_no": a.account,
+            "pension_type": "IRP",
+            "initial_contribution": 200_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pen_open}");
+    let pen_no = pen_open["pension_no"].as_str().unwrap().to_owned();
+
+    let (status, pen_contrib) = call(
+        &api.public,
+        "POST",
+        &format!("/pension/v1/accounts/{pen_no}/contribute"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("pen-c-{}", new_id()),
+            "amount": 100_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pen_contrib}");
+
+    let (status, pen_payout) = call(
+        &api.public,
+        "POST",
+        &format!("/pension/v1/accounts/{pen_no}/withdraw"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("pen-p-{}", new_id()),
+            "tx_type": "PAYOUT",
+            "amount": 50_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pen_payout}");
+
+    let (status, mydata) = call(
+        &api.public,
+        "GET",
+        "/mydata/v1/accounts",
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mydata}");
+    let sav_row = mydata["savings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["plan_no"] == plan_no)
+        .unwrap();
+    assert_eq!(sav_row["balance_amt"], 300_000);
+    assert_eq!(sav_row["withdrawable_amt"], 0);
+
+    let inv_row = mydata["investments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["inv_account_no"] == inv_no)
+        .unwrap();
+    assert_eq!(inv_row["cash_balance"], 300_001);
+    assert_eq!(inv_row["holdings_value"], 150_000);
+    assert_eq!(inv_row["balance_amt"], 450_001);
+    assert_eq!(inv_row["withdrawable_amt"], 0);
+
+    let pen_row = mydata["pensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["pension_no"] == pen_no)
+        .unwrap();
+    assert_eq!(pen_row["balance_amt"], 250_000);
+    assert_eq!(pen_row["total_contributed"], 300_000);
+    assert_eq!(pen_row["total_received"], 50_000);
+    assert_eq!(pen_row["withdrawable_amt"], 0);
+
+    let (status, sav_close) = call(
+        &api.public,
+        "POST",
+        &format!("/savings/v1/plans/{plan_no}/close"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({"idempotency_key": format!("sav-close-{}", new_id())})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sav_close}");
+    assert_eq!(sav_close["status"], "CLOSED");
+    assert_eq!(sav_close["payout_amount"], 300_000);
+
+    let (status, other_plan) = call(
+        &api.public,
+        "GET",
+        &format!("/savings/v1/plans/{plan_no}"),
+        &new_id(),
+        Some(&b.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{other_plan}");
+
+    let big = customer(&api, 70_000_000).await;
+    let (status, big_pen) = call(
+        &api.public,
+        "POST",
+        "/pension/v1/accounts",
+        &new_id(),
+        Some(&big.token),
+        Some(json!({
+            "idempotency_key": format!("big-pen-open-{}", new_id()),
+            "linked_account_no": big.account,
+            "pension_type": "IRP",
+            "initial_contribution": 50_000_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{big_pen}");
+    let big_pen_no = big_pen["pension_no"].as_str().unwrap().to_owned();
+    let (status, big_contrib) = call(
+        &api.public,
+        "POST",
+        &format!("/pension/v1/accounts/{big_pen_no}/contribute"),
+        &new_id(),
+        Some(&big.token),
+        Some(json!({
+            "idempotency_key": format!("big-pen-c-{}", new_id()),
+            "amount": 10_000_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{big_contrib}");
+    let (status, big_wd) = call(
+        &api.public,
+        "POST",
+        &format!("/pension/v1/accounts/{big_pen_no}/withdraw"),
+        &new_id(),
+        Some(&big.token),
+        Some(json!({
+            "idempotency_key": format!("big-pen-wd-{}", new_id()),
+            "tx_type": "WITHDRAWAL",
+            "amount": 60_000_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{big_wd}");
+    assert_eq!(big_wd["balance"], 0);
+}
+
+#[tokio::test]
+async fn mydata_tier2_split_service_and_core_http_movements() {
+    if std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
+        .ok()
+        .is_none_or(|v| v.trim().is_empty())
+    {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(
+                "SALTATION_CORE_PRODUCT_SIGNING_KEY",
+                "tier2-product-signing-key",
+            )
+            .args([
+                "--exact",
+                "mydata_tier2_split_service_and_core_http_movements",
+                "--nocapture",
+            ])
+            .status()
+            .expect("spawn isolated split-core test");
+        assert!(status.success(), "isolated split-core test failed");
+        return;
+    }
+    let base = api().await;
+    let a = customer(&base, 1_000_000).await;
+    let rpc_token = "tier2-core-rpc-token";
+    let mut core_state = base.state.clone();
+    core_state.core_rpc_token = Some(rpc_token.into());
+    let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core_addr = core_listener.local_addr().unwrap();
+    let core_task = tokio::spawn(async move {
+        axum::serve(
+            core_listener,
+            bank::core_rpc::router().with_state(core_state),
+        )
+        .await
+        .unwrap();
+    });
+
+    let core_client =
+        bank::core_rpc::CoreClient::new(format!("http://{core_addr}"), rpc_token).unwrap();
+    let mut service_state = base.state.clone();
+    service_state.core_client = Some(core_client.clone());
+    let service_router = bank::app::service_router(service_state);
+
+    let (status, sav) = call(
+        &service_router,
+        "POST",
+        "/savings/v1/plans",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("split-sav-{}", new_id()),
+            "linked_account_no": a.account,
+            "monthly_amount": 100_000,
+            "term_months": 3
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sav}");
+    let split_plan_no = sav["plan_no"].as_str().unwrap().to_owned();
+
+    let retry_contrib_key = format!("split-sav-retry-{}", new_id());
+    let customer_id: i64 = base
+        .state
+        .db
+        .run({
+            let acct = a.account.clone();
+            move |s| {
+                s.query_row(
+                    &bank::shared::db::SqlStmt {
+                        name: "test.account_customer_id",
+                        sql: "SELECT customer_id FROM account WHERE account_no = :1",
+                    },
+                    &[&acct],
+                )
+            }
+        })
+        .await
+        .unwrap();
+    let derived_core_key = hex(&Sha256::digest(
+        json!([
+            "savings",
+            "contribute",
+            customer_id,
+            split_plan_no,
+            retry_contrib_key
+        ])
+        .to_string(),
+    ));
+    let now = base.state.clock.state().await.unwrap().business_time;
+    let pre_cmd = MovementCommand {
+        ctx: RequestContext {
+            request_id: new_id(),
+            listener: Listener::Public,
+            human: true,
+            ip: None,
+            region: None,
+            device_id: None,
+        },
+        now,
+        kind: MovementKind::Debit,
+        amount: 100_000,
+        source_account_no: Some(a.account.clone()),
+        target_account_no: None,
+        reason: MovementReason::SavingsContribution,
+        product_domain: "savings".into(),
+        product_ref: split_plan_no.clone(),
+        idempotency_key: derived_core_key,
+        caller_kind: CallerKind::ProductService,
+        caller_id: "savings".into(),
+        print_content: None,
+    };
+    let signing_key = std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY").unwrap();
+    let token = product_token(&signing_key, "savings", "savings");
+    let pre_res = core_client
+        .post_movement(
+            &pre_cmd.ctx.request_id,
+            &RequestStats::default(),
+            &pre_cmd,
+            &token,
+        )
+        .await
+        .expect("pre-commit core movement");
+    assert!(!pre_res.replayed);
+
+    let (status, recovered) = call(
+        &service_router,
+        "POST",
+        &format!("/savings/v1/plans/{split_plan_no}/contribute"),
+        &new_id(),
+        Some(&a.token),
+        Some(json!({"idempotency_key": retry_contrib_key})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered}");
+    assert_eq!(recovered["seq"], 2);
+    assert_eq!(recovered["total_paid_amount"], 200_000);
+
+    let (status, inv) = call(
+        &service_router,
+        "POST",
+        "/investment/v1/accounts",
+        &new_id(),
+        Some(&a.token),
+        Some(json!({
+            "idempotency_key": format!("split-inv-{}", new_id()),
+            "linked_account_no": a.account,
+            "initial_deposit": 200_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inv}");
+
+    let pen_key = format!("split-pen-{}", new_id());
+    let pen_body = json!({
+        "idempotency_key": pen_key,
+        "linked_account_no": a.account,
+        "pension_type": "PERSONAL",
+        "initial_contribution": 150_000
+    });
+    let (req1, req2) = (new_id(), new_id());
+    let ((s1, r1), (s2, r2)) = tokio::join!(
+        call(
+            &service_router,
+            "POST",
+            "/pension/v1/accounts",
+            &req1,
+            Some(&a.token),
+            Some(pen_body.clone()),
+        ),
+        call(
+            &service_router,
+            "POST",
+            "/pension/v1/accounts",
+            &req2,
+            Some(&a.token),
+            Some(pen_body),
+        ),
+    );
+    assert!(
+        s1 == StatusCode::OK || s2 == StatusCode::OK,
+        "expected at least one OK: ({s1}, {r1}) / ({s2}, {r2})"
+    );
+    assert!(
+        matches!(s1, StatusCode::OK | StatusCode::CONFLICT)
+            && matches!(s2, StatusCode::OK | StatusCode::CONFLICT),
+        "unexpected concurrent status: ({s1}, {r1}) / ({s2}, {r2})"
+    );
+
+    let (status, summary) = call(
+        &service_router,
+        "GET",
+        "/mydata/v1/accounts",
+        &new_id(),
+        Some(&a.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    let demand = summary["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["account_no"] == a.account)
+        .unwrap();
+    assert_eq!(demand["balance_amt"], 450_000);
+    core_task.abort();
+}

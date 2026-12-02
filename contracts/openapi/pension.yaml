@@ -1,0 +1,320 @@
+---
+openapi: 3.1.0
+info:
+  title: Saltation pension accounts
+  version: '1.0'
+security:
+- bearerAuth: []
+paths:
+  "/pension/v1/accounts":
+    get:
+      summary: Accounts (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Accounts"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+    post:
+      summary: Open (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Account"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Open"
+  "/pension/v1/accounts/{pension_no}":
+    parameters:
+    - in: path
+      name: pension_no
+      required: true
+      schema:
+        type: string
+        pattern: "^PEN[0-9A-F]{16}$"
+    get:
+      summary: Detail (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Detail"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+  "/pension/v1/accounts/{pension_no}/contribute":
+    parameters:
+    - in: path
+      name: pension_no
+      required: true
+      schema:
+        type: string
+        pattern: "^PEN[0-9A-F]{16}$"
+    post:
+      summary: Contribution (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Account"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Contribution"
+  "/pension/v1/accounts/{pension_no}/withdraw":
+    parameters:
+    - in: path
+      name: pension_no
+      required: true
+      schema:
+        type: string
+        pattern: "^PEN[0-9A-F]{16}$"
+    post:
+      summary: Withdrawal (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Account"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Withdrawal"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Open:
+      type: object
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+          maxLength: 64
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        pension_type:
+          type: string
+          enum:
+          - IRP
+          - PERSONAL
+        initial_contribution:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 50000000
+          default: 0
+      required:
+      - idempotency_key
+      - linked_account_no
+      - pension_type
+      additionalProperties: false
+    Contribution:
+      type: object
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+          maxLength: 64
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 50000000
+      required:
+      - idempotency_key
+      - amount
+      additionalProperties: false
+    Withdrawal:
+      type: object
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+          maxLength: 64
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+        tx_type:
+          type: string
+          enum:
+          - WITHDRAWAL
+          - PAYOUT
+      required:
+      - idempotency_key
+      - amount
+      - tx_type
+      additionalProperties: false
+    Account:
+      type: object
+      properties:
+        pension_no:
+          type: string
+          pattern: "^PEN[0-9A-F]{16}$"
+        institution_code:
+          type: string
+          enum:
+          - '998'
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        pension_type:
+          type: string
+          enum:
+          - IRP
+          - PERSONAL
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - PAYOUT
+          - CLOSED
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 999999999999999
+        total_contributed:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 999999999999999
+        total_received:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 999999999999999
+        total_withdrawn:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 999999999999999
+        opened_at:
+          type: string
+          format: date-time
+      required:
+      - pension_no
+      - institution_code
+      - linked_account_no
+      - pension_type
+      - status
+      - balance
+      - total_contributed
+      - total_received
+      - total_withdrawn
+      - opened_at
+    Accounts:
+      type: object
+      properties:
+        accounts:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Account"
+      required:
+      - accounts
+    Detail:
+      allOf:
+      - "$ref": "#/components/schemas/Account"
+      - type: object
+        properties:
+          transactions:
+            type: array
+            items:
+              "$ref": "#/components/schemas/Transaction"
+            maxItems: 50
+        required:
+        - transactions
+    Transaction:
+      type: object
+      properties:
+        tx_type:
+          type: string
+          enum:
+          - CONTRIBUTION
+          - WITHDRAWAL
+          - PAYOUT
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+        balance_after:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 999999999999999
+        transfer_id:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        occurred_at:
+          type: string
+          format: date-time
+      required:
+      - tx_type
+      - amount
+      - balance_after
+      - transfer_id
+      - occurred_at

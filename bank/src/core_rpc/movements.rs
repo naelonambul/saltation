@@ -33,6 +33,12 @@ pub enum MovementReason {
     LoanRepayment,
     InsurancePremium,
     InsuranceClaimPayout,
+    SavingsContribution,
+    SavingsPayout,
+    InvestmentDeposit,
+    InvestmentWithdrawal,
+    PensionContribution,
+    PensionPayout,
     ProductFee,
     ProductRefund,
 }
@@ -85,14 +91,27 @@ impl MovementCommand {
             MovementKind::Debit => {
                 self.source_account_no.is_some()
                     && self.target_account_no.is_none()
-                    && matches!(self.reason, LoanRepayment | InsurancePremium | ProductFee)
+                    && matches!(
+                        self.reason,
+                        LoanRepayment
+                            | InsurancePremium
+                            | SavingsContribution
+                            | InvestmentDeposit
+                            | PensionContribution
+                            | ProductFee
+                    )
             }
             MovementKind::Credit => {
                 self.source_account_no.is_none()
                     && self.target_account_no.is_some()
                     && matches!(
                         self.reason,
-                        LoanDisbursement | InsuranceClaimPayout | ProductRefund
+                        LoanDisbursement
+                            | InsuranceClaimPayout
+                            | SavingsPayout
+                            | InvestmentWithdrawal
+                            | PensionPayout
+                            | ProductRefund
                     )
             }
             MovementKind::Transfer => {
@@ -102,9 +121,15 @@ impl MovementCommand {
                         self.reason,
                         LoanRepayment
                             | InsurancePremium
+                            | SavingsContribution
+                            | InvestmentDeposit
+                            | PensionContribution
                             | ProductFee
                             | LoanDisbursement
                             | InsuranceClaimPayout
+                            | SavingsPayout
+                            | InvestmentWithdrawal
+                            | PensionPayout
                             | ProductRefund
                     )
                     && self.source_account_no != self.target_account_no
@@ -401,9 +426,15 @@ mod tests {
         for (reason, single) in [
             (LoanRepayment, Debit),
             (InsurancePremium, Debit),
+            (SavingsContribution, Debit),
+            (InvestmentDeposit, Debit),
+            (PensionContribution, Debit),
             (ProductFee, Debit),
             (LoanDisbursement, Credit),
             (InsuranceClaimPayout, Credit),
+            (SavingsPayout, Credit),
+            (InvestmentWithdrawal, Credit),
+            (PensionPayout, Credit),
             (ProductRefund, Credit),
         ] {
             for kind in [Debit, Credit, Transfer] {

@@ -86,6 +86,48 @@ paths:
                         opened_at: {type: string}
                         balance_amt: {type: integer, format: int64}
                         withdrawable_amt: {type: integer, format: int64}
+                  savings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        plan_no: {type: string}
+                        linked_account_no: {type: string}
+                        status: {type: string}
+                        monthly_amount: {type: integer, format: int64}
+                        term_months: {type: integer, format: int64}
+                        total_paid_amount: {type: integer, format: int64}
+                        opened_at: {type: string}
+                        balance_amt: {type: integer, format: int64}
+                        withdrawable_amt: {type: integer, format: int64}
+                  investments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        inv_account_no: {type: string}
+                        linked_account_no: {type: string}
+                        status: {type: string}
+                        cash_balance: {type: integer, format: int64}
+                        holdings_value: {type: integer, format: int64}
+                        opened_at: {type: string}
+                        balance_amt: {type: integer, format: int64}
+                        withdrawable_amt: {type: integer, format: int64}
+                  pensions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        pension_no: {type: string}
+                        linked_account_no: {type: string}
+                        pension_type: {type: string}
+                        status: {type: string}
+                        total_contributed: {type: integer, format: int64}
+                        total_withdrawn: {type: integer, format: int64}
+                        total_received: {type: integer, format: int64}
+                        opened_at: {type: string}
+                        balance_amt: {type: integer, format: int64}
+                        withdrawable_amt: {type: integer, format: int64}
         "401": {description: Authentication required}
         "403": {description: Inquiry scope required}
   /mydata/v1/accounts/{account_no}/transactions:
