@@ -8,7 +8,7 @@ Multi-VM `x86_64` deployment of Saltation on a Windows host running VMware Works
 |---|---|---:|---|---|
 | `saltation-oracle` | `oraclelinux-8` | 4 vCPU / 8 GB / 45 GB | `db`, `oracle` | Oracle Database 19c EE (`:1521/ORCLPDB1`), `SALTATION_DATA`, 4 GB-capped `OUTBOX_TS` |
 | `saltation-mongo` | `ubuntu-24.04` | 2 vCPU / 4 GB / 30 GB | `db`, `mongo` | MongoDB 8.0 (`:27017`, WiredTiger 1.5 GB, `bank_logs` + `truth` user isolation) |
-| `saltation-bank` | `ubuntu-24.04` | 4 vCPU / 4 GB / 30 GB | `app`, `bank` | Rust 1.99.1 `bank` (`systemd`: `:8080`, `:8081`, `:9100`) |
+| `saltation-bank` | `ubuntu-24.04` | 4 vCPU / 4 GB / 30 GB | `app`, `bank` | Rust 1.99.1 `bank` in two systemd units: `saltation-bank.service` (`:8080`, `:8081`, `:9100`) and `saltation-bank-core.service` (RPC `127.0.0.1:8082`, metrics `127.0.0.1:9101`) |
 | `saltation-web` | `ubuntu-24.04` | 2 vCPU / 2 GB / 30 GB | `web` | `nginx` Mobile SPA static server (`:8088`, pointing at `saltation-bank:8080`) |
 | `saltation-gen` | `ubuntu-24.04` | 2 vCPU / 2 GB / 30 GB | `gen`, `generator` | Python 3.13 (`uv 0.8.17`) `/opt/venv/bin/saltation-gen` |
 
@@ -22,7 +22,7 @@ Every VM attaches a Bridged NIC on `VMnet0` with a non-overlapping static LAN IP
    - Preflight passes: `.\lab.cmd network`, `.\windows\setup.cmd Status -Json`, and `.\lab.cmd status` (exit `0`).
    - Base VMs prepared for both `ubuntu-24.04` and `oraclelinux-8`, plus `lab-controller` running (`.\lab.cmd setup --image ubuntu-24.04` and `.\lab.cmd setup --image oraclelinux-8`).
 2. The owner-downloaded Oracle Database 19c EE x86-64 RPM (`oracle-database-ee-19c-1.0-1.x86_64.rpm`) obtained under the Oracle Technology Network (OTN) developer license. Never commit this file.
-3. A local, untracked secrets file inside **`lab-controller`** (`~/.config/saltation-lab/secrets.yml`, `chmod 600`), matching the keys in [secrets.yml.example](secrets.yml.example). Because `.\lab.cmd configure` runs `ansible-playbook` inside `lab-controller` as user `lab`, `lookup('env', 'HOME')/.config/saltation-lab/secrets.yml` resolves on `lab-controller`.
+3. A local, untracked secrets file inside **`lab-controller`** (`~/.config/saltation-lab/secrets.yml`, `chmod 600`), matching the keys in [secrets.yml.example](secrets.yml.example). Because `.\lab.cmd configure` runs `ansible-playbook` inside `lab-controller` as user `lab`, `lookup('env', 'HOME')/.config/saltation-lab/secrets.yml` resolves on `lab-controller`. Set `core_rpc_token` to a quoted, randomly generated hex string in that file. Both bank units use it as `SALTATION_CORE_RPC_TOKEN` to authenticate loopback RPC calls.
 
 > **Template note:** `win-vmware-lab` uses JSON (`vms.tfvars.example.json`). The older HCL `vms.tfvars.example` is retained for reference only.
 
@@ -79,7 +79,14 @@ scp -B -i "$pdir\id_ed25519" `
 .\lab.cmd configure <path-to-saltation>\infra\lab\ansible\wire-and-smoke.yml
 ```
 
-`wire-and-smoke.yml` discovers each VM's Bridged LAN IP from Ansible facts (falling back to `ansible_host`, overridable via `-e oracle_lan_ip=... -e mongo_lan_ip=... -e bank_lan_ip=... -e web_lan_ip=...`), configures `SALTATION_CORS_ORIGINS` for `saltation-web`, starts `saltation-bank.service` (applying all Oracle SQL migrations automatically), verifies `:8080/healthz`, `:9100/metrics`, and `saltation-web:8088/healthz`, seeds 20 customers and 5 counterparties from `saltation-gen`, switches the simulated clock to `live`, drives live transfers, and verifies delivered `bank_logs.events` and `truth.labels` counts on `saltation-mongo`.
+`wire-and-smoke.yml` discovers each VM's Bridged LAN IP from Ansible facts (falling back to `ansible_host`, overridable via `-e oracle_lan_ip=... -e mongo_lan_ip=... -e bank_lan_ip=... -e web_lan_ip=...`). On `saltation-bank`, both units run `/usr/local/bin/bank`:
+
+- `saltation-bank-core.service` runs first with `SALTATION_ROLE=core`. It applies Oracle migrations, handles rollover, runs the single MongoDB outbox relay, and writes logs to `/var/log/saltation-core`. The playbook checks `http://127.0.0.1:8082/core/v1/healthz` with the `X-Core-Token` header.
+- `saltation-bank.service` depends on the core unit and runs with `SALTATION_ROLE=service`. It calls Core RPC over loopback, uses `SALTATION_CORS_ORIGINS` for `saltation-web`, and writes logs to `/var/log/saltation`.
+
+Before the smoke test, the playbook checks service readiness at `:8080/readyz`, both metrics endpoints at `:9100/metrics` and `:9101/metrics` on the bank VM, and web health at `saltation-web:8088/healthz`. It also verifies that `saltation-gen` cannot reach Core RPC (`:8082`) or Core metrics (`:9101`) on the bank VM's LAN IP. The smoke test seeds 20 customers and 5 counterparties from `saltation-gen`, switches the simulated clock to `live`, drives transfers, and verifies delivered `bank_logs.events` and `truth.labels` counts on `saltation-mongo`.
+
+To roll an upgraded `saltation-bank` VM back to single-service `SALTATION_ROLE=all`, stop and disable `saltation-bank-core.service`, remove `/etc/systemd/system/saltation-bank-core.service` and `/etc/saltation-bank-core.env`, and run `systemctl daemon-reload` before reapplying the previous playbook so two outbox relays cannot run together.
 
 ## Optional Stage 9 Streaming and Stage 10 v2 Lakehouse Tiers
 
