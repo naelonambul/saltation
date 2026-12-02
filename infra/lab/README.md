@@ -84,7 +84,9 @@ scp -B -i "$pdir\id_ed25519" `
 - `saltation-bank-core.service` runs first with `SALTATION_ROLE=core`. It applies Oracle migrations, handles rollover, runs the single MongoDB outbox relay, and writes logs to `/var/log/saltation-core`. The playbook checks `http://127.0.0.1:8082/core/v1/healthz` with the `X-Core-Token` header.
 - `saltation-bank.service` depends on the core unit and runs with `SALTATION_ROLE=service`. It calls Core RPC over loopback, uses `SALTATION_CORS_ORIGINS` for `saltation-web`, and writes logs to `/var/log/saltation`.
 
-Before the smoke test, the playbook checks service readiness at `:8080/readyz`, both metrics endpoints at `:9100/metrics` and `:9101/metrics` on the bank VM, and web health at `saltation-web:8088/healthz`. It also verifies that `saltation-gen` cannot reach Core RPC on the bank VM's LAN IP at port `8082`. The smoke test seeds 20 customers and 5 counterparties from `saltation-gen`, switches the simulated clock to `live`, drives transfers, and verifies delivered `bank_logs.events` and `truth.labels` counts on `saltation-mongo`.
+Before the smoke test, the playbook checks service readiness at `:8080/readyz`, both metrics endpoints at `:9100/metrics` and `:9101/metrics` on the bank VM, and web health at `saltation-web:8088/healthz`. It also verifies that `saltation-gen` cannot reach Core RPC (`:8082`) or Core metrics (`:9101`) on the bank VM's LAN IP. The smoke test seeds 20 customers and 5 counterparties from `saltation-gen`, switches the simulated clock to `live`, drives transfers, and verifies delivered `bank_logs.events` and `truth.labels` counts on `saltation-mongo`.
+
+To roll an upgraded `saltation-bank` VM back to single-service `SALTATION_ROLE=all`, stop and disable `saltation-bank-core.service`, remove `/etc/systemd/system/saltation-bank-core.service` and `/etc/saltation-bank-core.env`, and run `systemctl daemon-reload` before reapplying the previous playbook so two outbox relays cannot run together.
 
 ## Optional Stage 9 Streaming and Stage 10 v2 Lakehouse Tiers
 

@@ -81,30 +81,11 @@
     - name: Discover existing bank service before handing relay ownership to core
       ansible.builtin.service_facts:
 
-    - name: Stop existing bank process before starting core
+    - name: Stop existing bank process before handing relay ownership to core
       ansible.builtin.systemd:
         name: saltation-bank.service
         state: stopped
       when: "'saltation-bank.service' in ansible_facts.services"
-
-    - name: Reload systemd and start saltation-bank-core
-      ansible.builtin.systemd:
-        name: saltation-bank-core
-        daemon_reload: true
-        state: restarted
-        enabled: true
-
-    - name: Wait for authenticated core health check
-      ansible.builtin.uri:
-        url: http://127.0.0.1:8082/core/v1/healthz
-        headers:
-          X-Core-Token: "{{ core_rpc_token }}"
-        status_code: 200
-      register: core_health
-      retries: 20
-      delay: 3
-      until: core_health.status == 200
-      no_log: true
 
     - name: Write bank environment file (mode 0600)
       ansible.builtin.copy:
@@ -152,10 +133,28 @@
           [Install]
           WantedBy=multi-user.target
 
-    - name: Reload systemd and start saltation-bank
+    - name: Reload systemd and start saltation-bank-core
+      ansible.builtin.systemd:
+        name: saltation-bank-core
+        daemon_reload: true
+        state: restarted
+        enabled: true
+
+    - name: Wait for authenticated core health check
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8082/core/v1/healthz
+        headers:
+          X-Core-Token: "{{ core_rpc_token }}"
+        status_code: 200
+      register: core_health
+      retries: 20
+      delay: 3
+      until: core_health.status == 200
+      no_log: true
+
+    - name: Start saltation-bank after core is healthy
       ansible.builtin.systemd:
         name: saltation-bank
-        daemon_reload: true
         state: restarted
         enabled: true
 
@@ -196,11 +195,14 @@
         file: "{{ saltation_secrets_file }}"
       no_log: true
 
-    - name: Verify core RPC refuses LAN connections before seeding
+    - name: Verify core RPC and metrics refuse LAN connections before seeding
       ansible.builtin.uri:
-        url: "http://{{ effective_bank_ip }}:8082/core/v1/healthz"
+        url: "http://{{ effective_bank_ip }}:{{ item }}"
         use_proxy: false
         timeout: 3
+      loop:
+        - "8082/core/v1/healthz"
+        - "9101/metrics"
       register: core_lan
       failed_when: core_lan.status != -1 or 'Connection refused' not in core_lan.msg
 
