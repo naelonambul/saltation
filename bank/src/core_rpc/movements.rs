@@ -98,6 +98,15 @@ impl MovementCommand {
             MovementKind::Transfer => {
                 self.source_account_no.is_some()
                     && self.target_account_no.is_some()
+                    && matches!(
+                        self.reason,
+                        LoanRepayment
+                            | InsurancePremium
+                            | ProductFee
+                            | LoanDisbursement
+                            | InsuranceClaimPayout
+                            | ProductRefund
+                    )
                     && self.source_account_no != self.target_account_no
             }
         };
@@ -383,6 +392,33 @@ mod tests {
             "caller_id":"Loans-1"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn reason_matrix() {
+        use MovementKind::*;
+        use MovementReason::*;
+        for (reason, single) in [
+            (LoanRepayment, Debit),
+            (InsurancePremium, Debit),
+            (ProductFee, Debit),
+            (LoanDisbursement, Credit),
+            (InsuranceClaimPayout, Credit),
+            (ProductRefund, Credit),
+        ] {
+            for kind in [Debit, Credit, Transfer] {
+                let mut c = command();
+                c.kind = kind;
+                c.reason = reason;
+                c.source_account_no = (kind != Credit).then(|| "111".into());
+                c.target_account_no = (kind != Debit).then(|| "222".into());
+                assert_eq!(
+                    c.valid_payload(),
+                    kind == Transfer || kind == single,
+                    "{kind:?} {reason:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -376,8 +376,37 @@ async fn product_movements(
             .await
             .is_err()
     );
+    let endpoint = format!("http://{rpc}/core/v1/movements");
+    let foreign = bank::core_rpc::product_token(RPC_TOKEN, "extended_loan", "loan-svc");
+    for token in [None, Some(foreign)] {
+        let mut post = client.post(&endpoint).json(&json!({"command": &credit}));
+        let mut get = client.get(format!("{endpoint}/_")).query(&[
+            ("dot_key", "."),
+            ("product_domain", domain),
+            ("caller_id", caller),
+        ]);
+        if let Some(token) = token {
+            post = post.header("x-core-product-token", &token);
+            get = get.header("x-core-product-token", &token);
+        }
+        for request in [post, get] {
+            assert_eq!(
+                request
+                    .header("x-core-token", RPC_TOKEN)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
     let conflict = client
-        .post(format!("http://{rpc}/core/v1/movements"))
+        .post(&endpoint)
+        .header(
+            "x-core-product-token",
+            bank::core_rpc::product_token(RPC_TOKEN, domain, caller),
+        )
         .header("x-core-token", RPC_TOKEN)
         .json(&json!({"command": &credit}))
         .send()
@@ -452,6 +481,26 @@ async fn product_movements(
             .unwrap();
         assert_eq!(serde_json::to_value(stored).unwrap(), expected);
     }
+    let mut foreign_command = insufficient.clone();
+    foreign_command.ctx.request_id = common::new_id();
+    foreign_command.idempotency_key = common::new_id();
+    foreign_command.product_domain = "extended_loan".into();
+    foreign_command.caller_id = "loan-svc".into();
+    core.post_movement(&foreign_command.ctx.request_id, &stats, &foreign_command)
+        .await
+        .unwrap();
+    assert!(
+        core.get_movement(
+            &common::new_id(),
+            &stats,
+            domain,
+            caller,
+            &foreign_command.idempotency_key
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
     for (domain, caller) in [("other", caller), (domain, "other")] {
         assert!(
             core.get_movement(

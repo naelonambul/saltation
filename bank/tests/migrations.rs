@@ -317,7 +317,7 @@ async fn populated_admin_upgrade() {
     assert_eq!(before.4, 20);
     assert!(before.0 > 0 && before.1 > 0 && before.3 > 0);
 
-    assert_eq!(db.migrate().await.unwrap(), 2);
+    assert_eq!(db.migrate().await.unwrap(), 3);
     let after: Snapshot = db.run(|s| s.query_row(&ADMIN_SNAPSHOT, &[])).await.unwrap();
     assert_eq!(after, (before.0, before.1, before.2, before.3, 23));
     let current: Vec<Token> = db.run(|s| s.query_all(&ADMIN_TOKENS, &[])).await.unwrap();
