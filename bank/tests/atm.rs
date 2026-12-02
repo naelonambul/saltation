@@ -2008,9 +2008,12 @@ async fn terminal_auth_precedes_pin_verification() {
     let mut row = terminal(&other);
     let supplied = auth::new_token().0;
     row["credential"] = json!(supplied);
-    let (status, seeded) = seed_terminal(&api, vec![row]).await;
+    let (status, seeded) = seed_terminal(&api, vec![row.clone()]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(seeded["credentials"][&other], supplied);
+    let (retry_status, retry_seeded) = seed_terminal(&api, vec![row]).await;
+    assert_eq!(retry_status, StatusCode::OK);
+    assert_eq!(retry_seeded["credentials"][&other], supplied);
     let mut duplicate = terminal(&id);
     duplicate["credential"] = json!(supplied);
     assert_eq!(

@@ -50,7 +50,7 @@ classic_e2e() {
 classic_rejected_login() {
   "${compose[@]}" exec -T bank curl -sS -w '%{http_code}' -o /dev/null \
     -H 'content-type: application/json' -d '{"phone":"01800000000","password":"e2e-invalid"}' \
-    http://localhost:8081/v2.0/ext/auth/login
+    http://localhost:8080/v2.0/ext/auth/login
 }
 
 classic_kafka() {

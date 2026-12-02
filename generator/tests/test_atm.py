@@ -320,6 +320,34 @@ async def test_generator_preflight(monkeypatch, status):
         await bank.close()
 
 
+async def test_seed_command_aborts_when_preflight_fails(monkeypatch):
+    from saltation_gen import cli
+
+    monkeypatch.setenv("MONGO_TRUTH_URI", "mongodb://unused/truth")
+    called = []
+
+    class FakeBank:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def preflight(self):
+            called.append("preflight")
+            raise RuntimeError("preflight failed with HTTP 403")
+
+        async def close(self):
+            called.append("close")
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("should not run after preflight failure")
+
+    monkeypatch.setattr(cli, "BankClient", FakeBank)
+    monkeypatch.setattr(cli, "TruthStore", forbidden)
+    monkeypatch.setattr(cli.seeding, "seed", forbidden)
+    with pytest.raises(RuntimeError, match="preflight failed with HTTP 403"):
+        await cli._main(cli.build_parser().parse_args(["seed", "--customers", "1"]))
+    assert called == ["preflight", "close"]
+
+
 async def test_terminal_credential_on_session_and_cash_operations(monkeypatch):
     monkeypatch.setenv("SALTATION_SIM_TOKEN", "sim")
     monkeypatch.setenv("SALTATION_INTERNAL_TOKEN", "internal")

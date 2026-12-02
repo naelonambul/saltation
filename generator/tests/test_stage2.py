@@ -308,6 +308,9 @@ async def test_new_commands_without_truth(argv, monkeypatch, capsys):
         async def close(self):
             pass
 
+        async def preflight(self):
+            pass
+
         async def clock(self):
             calls.append(("show",))
             return {"mode": "BACKFILL", "business_time": DT, "rolled_through": None}

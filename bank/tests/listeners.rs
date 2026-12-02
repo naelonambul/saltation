@@ -75,6 +75,29 @@ async fn listeners_expose_only_their_routes() {
 
     let (status, _, _) = get(&public, "/internal/v1/clock", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let options_id = ulid::Ulid::new().to_string();
+    let options_res = public
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(axum::http::Method::OPTIONS)
+                .uri("/internal/v1/clock")
+                .header("origin", "http://localhost:5173")
+                .header("access-control-request-method", "GET")
+                .header("x-request-id", &options_id)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(options_res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        options_res
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok()),
+        Some(options_id.as_str())
+    );
     for router in [&public, &generator] {
         let response = router
             .clone()

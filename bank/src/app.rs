@@ -187,9 +187,9 @@ fn with_layers(router: Router<AppState>, state: AppState) -> Router {
             },
         )
         .layer(from_fn_with_state(state.clone(), operation_routes))
+        .layer(cors())
         .layer(from_fn(internal_guard))
         .layer(from_fn(telemetry::request_log))
-        .layer(cors())
         .layer(from_fn_with_state(state.ingress.clone(), ingress))
         .with_state(state)
 }

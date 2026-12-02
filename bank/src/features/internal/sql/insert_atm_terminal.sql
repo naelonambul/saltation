@@ -8,6 +8,8 @@ USING (SELECT :terminal_id terminal_id, :region region, :location location,
 ON (t.terminal_id = src.terminal_id)
 WHEN MATCHED THEN UPDATE SET t.credential_hash = src.credential_hash,
     t.status = 'ACTIVE', t.revoked_at = NULL
-    WHERE t.credential_hash IS NULL OR t.credential_hash <> src.credential_hash
+    WHERE t.credential_hash IS NULL
+       OR t.credential_hash <> src.credential_hash
+       OR t.status = 'ACTIVE'
 WHEN NOT MATCHED THEN INSERT (terminal_id, region, location, latitude, longitude, credential_hash)
     VALUES (src.terminal_id, src.region, src.location, src.latitude, src.longitude, src.credential_hash)

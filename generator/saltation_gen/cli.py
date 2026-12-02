@@ -88,8 +88,7 @@ async def _main(args: argparse.Namespace) -> None:
     bank = BankClient(settings.bank_url, terminals=ATM_TERMINALS)
     truth = None
     try:
-        if args.command in TRUTH_COMMANDS and args.command != "seed":
-            await bank.preflight()
+        await bank.preflight()
         if args.command in TRUTH_COMMANDS:
             truth = TruthStore(settings.truth_uri)
             if args.command != "atm-smoke":
