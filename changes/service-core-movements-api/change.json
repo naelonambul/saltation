@@ -18,15 +18,18 @@
     "bank/src/core_rpc/**",
     "bank/src/features/daily_close/sql/transfers.sql",
     "bank/tests/listeners.rs",
-    "bank/tests/migrations.rs"
+    "bank/tests/migrations.rs",
+    "contracts/codes/event-types.json",
+    "contracts/schemas/event-payloads.schema.json",
+    "scripts/ops/test_event_contracts.py"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:2828e75e109e4587eb5ccf28ccda9e29d7c507beeafed86e3b80547e561db3ad",
+      "sha256": "sha256:47a3fbe9488ab8b6697e3ef3d972b4f2099b116deb088882cdf2dc32a2eebaa5",
       "by": "naelonambul",
-      "at": "2026-12-02T02:51:01Z",
-      "write_scope_sha256": "sha256:7b6ef6290822a254dcce39f48cefd5dc14e2fbfa628fbf2e0cde3a4c5ee5b2ae"
+      "at": "2026-12-02T03:33:37Z",
+      "write_scope_sha256": "sha256:2ad7cfb38fd8077fa0857af8641d689cc7f32e8dfad65cf0e169d9a56a74618e"
     }
   ]
 }

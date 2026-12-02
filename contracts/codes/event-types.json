@@ -21,6 +21,7 @@
     "atm.session_ended": "ATM session ended; payload: terminal_id, region, latitude, longitude, account_no, request_id, reason, session_id, start_request_id, ended_at",
     "atm.operation": "ATM operation; payload: terminal_id, region, latitude, longitude, account_no, request_id, operation (withdraw, deposit, balance), outcome (approved, rejected), amount, rsp_code, bank_rsp_code",
     "card.authorized": "debit card payment authorized; payload: client_id, idempotency_key, card_no, krw_amount, amount, currency, merchant_name, mcc, country, entry_mode, latitude, longitude, decline_reason (null)",
-    "card.declined": "debit card payment declined; same payload keys as card.authorized, with a non-null decline_reason"
+    "card.declined": "debit card payment declined; same payload keys as card.authorized, with a non-null decline_reason",
+    "product.movement": "external product domain money movement executed or rejected through Core RPC; payload: version, status, rejection_reason, transfer_id, kind, reason, amount, source_account_no, target_account_no, balances_after, product_domain, product_ref, idempotency_key, occurred_at"
   }
 }

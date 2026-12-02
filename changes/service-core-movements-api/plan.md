@@ -21,6 +21,8 @@ Rejected alternative: reusing `/core/v1/transfers/execute` for external product 
 - `bank/src/core_rpc/movements.rs`, `bank/src/core_rpc/sql/*`, `bank/src/core_rpc/mod.rs`:
   - Implements typed movement request/response/record structs, reason-to-kind authorization rules, canonical SHA-256 idempotency hashing, Oracle account lookup/lock/ledger/outbox execution, `POST /core/v1/movements`, `GET /core/v1/movements/{key}`, and `CoreClient` methods.
   - Adds unit tests for kind/reason validation, caller authorization, scope derivation, and canonical hash determinism.
+- `contracts/codes/event-types.json`, `contracts/schemas/event-payloads.schema.json`, & `scripts/ops/test_event_contracts.py`:
+  - Catalogs the `product.movement` outbox event type, defines its JSON Schema payload contract, and adds contract fixtures so `ops-event-contracts` passes.
 - `bank/tests/listeners.rs`:
   - Extends the real two-OS-process (`core` + `service`) integration proof to exercise `POST /core/v1/movements` (`credit`, `debit`, `transfer`), idempotent replay, conflict (`409`), insufficient-balance rejection, `GET /core/v1/movements/{key}` lookup, and cross-scope isolation (`404`).
 

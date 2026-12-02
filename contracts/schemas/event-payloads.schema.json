@@ -850,6 +850,138 @@
           }
         }
       ]
+    },
+    "product.movement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "status",
+        "rejection_reason",
+        "transfer_id",
+        "kind",
+        "reason",
+        "amount",
+        "source_account_no",
+        "target_account_no",
+        "balances_after",
+        "product_domain",
+        "product_ref",
+        "idempotency_key",
+        "occurred_at"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "status": {
+          "enum": [
+            "DONE",
+            "REJECTED"
+          ]
+        },
+        "rejection_reason": {
+          "enum": [
+            "ACCOUNT_NOT_FOUND",
+            "ACCOUNT_NOT_ACTIVE",
+            "INSUFFICIENT_BALANCE",
+            null
+          ]
+        },
+        "transfer_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "kind": {
+          "enum": [
+            "debit",
+            "credit",
+            "transfer"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "LOAN_DISBURSEMENT",
+            "LOAN_REPAYMENT",
+            "INSURANCE_PREMIUM",
+            "INSURANCE_CLAIM_PAYOUT",
+            "PRODUCT_FEE",
+            "PRODUCT_REFUND"
+          ]
+        },
+        "amount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999999
+        },
+        "source_account_no": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_account_no": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "balances_after": {
+          "type": "object"
+        },
+        "product_domain": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,32}$"
+        },
+        "product_ref": {
+          "type": "string",
+          "pattern": "^[ -~]{1,64}$"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "pattern": "^[ -~]{1,64}$"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "DONE"
+            },
+            "rejection_reason": {
+              "const": null
+            },
+            "transfer_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "REJECTED"
+            },
+            "rejection_reason": {
+              "enum": [
+                "ACCOUNT_NOT_FOUND",
+                "ACCOUNT_NOT_ACTIVE",
+                "INSUFFICIENT_BALANCE"
+              ]
+            },
+            "transfer_id": {
+              "const": null
+            }
+          }
+        }
+      ]
     }
   }
 }
