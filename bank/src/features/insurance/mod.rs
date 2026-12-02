@@ -157,7 +157,7 @@ struct Enrollment {
 #[serde(deny_unknown_fields)]
 struct Payment {
     idempotency_key: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     billing_seq: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]

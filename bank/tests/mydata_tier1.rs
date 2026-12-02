@@ -284,12 +284,28 @@ async fn mydata_installment_and_insurance_tier1_end_to_end() {
 
 #[tokio::test]
 async fn mydata_tier1_split_service_and_core_http_movements() {
+    if std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
+        .ok()
+        .is_none_or(|v| v.trim().is_empty())
+    {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(
+                "SALTATION_CORE_PRODUCT_SIGNING_KEY",
+                "tier1-product-signing-key",
+            )
+            .args([
+                "--exact",
+                "mydata_tier1_split_service_and_core_http_movements",
+                "--nocapture",
+            ])
+            .status()
+            .expect("spawn isolated split-core test");
+        assert!(status.success(), "isolated split-core test failed");
+        return;
+    }
     let base = api().await;
     let a = customer(&base, 300_000).await;
     let rpc_token = "tier1-core-rpc-token";
-    let has_signing_key = std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty());
     let mut core_state = base.state.clone();
     core_state.core_rpc_token = Some(rpc_token.into());
     let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -322,11 +338,6 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
         })),
     )
     .await;
-    if !has_signing_key {
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{opened}");
-        core_task.abort();
-        return;
-    }
     assert_eq!(status, StatusCode::OK, "{opened}");
 
     let (status, enrolled) = call(
