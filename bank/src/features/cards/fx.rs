@@ -19,9 +19,25 @@ pub(super) fn krw_amount(currency: &str, amount: u64) -> Option<u64> {
     (1..=MAX_KRW).contains(&converted).then_some(converted)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(super) struct CardFields {
+    pub idempotency_key: String,
+    pub card_no: String,
+    pub amount: String,
+    pub currency: String,
+    pub merchant_name: String,
+    pub mcc: String,
+    pub country: String,
+    pub entry_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<String>,
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(super) struct Validated {
-    pub message: Value,
+    pub message: CardFields,
     pub amount: u64,
     pub krw_amount: u64,
     /// Millionths of a degree, preserving exact decimal precision.
@@ -125,7 +141,18 @@ pub(super) fn validate(message: &Value) -> Result<Validated, &'static str> {
         _ => return Err("entry_mode"),
     };
     Ok(Validated {
-        message: message.clone(),
+        message: CardFields {
+            idempotency_key: text(message, "idempotency_key")?.to_owned(),
+            card_no: text(message, "card_no")?.to_owned(),
+            amount: text(message, "amount")?.to_owned(),
+            currency: text(message, "currency")?.to_owned(),
+            merchant_name: text(message, "merchant_name")?.to_owned(),
+            mcc: text(message, "mcc")?.to_owned(),
+            country: text(message, "country")?.to_owned(),
+            entry_mode: text(message, "entry_mode")?.to_owned(),
+            latitude: message["latitude"].as_str().map(str::to_owned),
+            longitude: message["longitude"].as_str().map(str::to_owned),
+        },
         amount,
         krw_amount,
         latitude,
@@ -169,8 +196,10 @@ mod tests {
     #[test]
     fn preserves_text_and_accepts_unissued_synthetic_number() {
         let msg = message();
-        let valid = validate(&msg).unwrap();
-        assert_eq!(valid.message, msg);
+        let mut with_extra = msg.clone();
+        with_extra["ignored"] = json!({"arbitrary": [1, 2, 3]});
+        let valid = validate(&with_extra).unwrap();
+        assert_eq!(serde_json::to_value(&valid.message).unwrap(), msg);
         assert_eq!(
             (
                 valid.amount,
@@ -254,7 +283,7 @@ mod tests {
             (valid.latitude, valid.longitude),
             (Some(-90_000_000), Some(180_000_000))
         );
-        assert_eq!(valid.message, msg);
+        assert_eq!(serde_json::to_value(&valid.message).unwrap(), msg);
         for (field, value) in [
             ("latitude", json!("90.000001")),
             ("latitude", json!("-90.000001")),

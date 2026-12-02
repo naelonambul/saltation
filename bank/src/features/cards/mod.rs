@@ -16,6 +16,7 @@ use crate::shared::db::{DbError, SqlStmt};
 use crate::shared::telemetry::RequestStats;
 use crate::sql_stmt;
 
+pub(crate) mod core;
 mod fx;
 mod payment;
 
