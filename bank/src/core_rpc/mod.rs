@@ -96,16 +96,29 @@ impl RequestTracker {
         }
     }
 
-    async fn committed(&self, id: &str) -> bool {
+    async fn wait_completed(&self, id: &str, slice: Duration) -> CompletedResponse {
         let mut rx = {
             let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
             match state.active.get(id) {
                 Some(pending) => pending.sender.subscribe(),
-                None => return state.recent.contains(id),
+                None => {
+                    return CompletedResponse {
+                        committed: state.recent.contains(id),
+                        in_flight: false,
+                    };
+                }
             }
         };
-        let resolved = rx.wait_for(Option::is_some).await;
-        resolved.ok().and_then(|v| *v).unwrap_or(false)
+        match tokio::time::timeout(slice, rx.wait_for(Option::is_some)).await {
+            Ok(result) => CompletedResponse {
+                committed: result.ok().and_then(|v| *v).unwrap_or(false),
+                in_flight: false,
+            },
+            Err(_) => CompletedResponse {
+                committed: false,
+                in_flight: true,
+            },
+        }
     }
 }
 
@@ -334,6 +347,8 @@ struct CompletedRequest {
 
 #[derive(Serialize, Deserialize)]
 struct CompletedResponse {
+    #[serde(default)]
+    in_flight: bool,
     committed: bool,
 }
 
@@ -343,8 +358,11 @@ async fn completed(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<CompletedRequest>,
 ) -> Result<Json<CompletedResponse>, RpcFailure> {
-    if tracker.committed(&request.request_id).await {
-        return Ok(Json(CompletedResponse { committed: true }));
+    let status = tracker
+        .wait_completed(&request.request_id, Duration::from_secs(5))
+        .await;
+    if status.committed || status.in_flight {
+        return Ok(Json(status));
     }
     let stats = RequestStats::default();
     let row = state
@@ -356,6 +374,7 @@ async fn completed(
         .map_err(|error| RpcFailure::db(db_status(error), &stats))?;
     Ok(Json(CompletedResponse {
         committed: row.is_some(),
+        in_flight: false,
     }))
 }
 
@@ -407,14 +426,26 @@ async fn healthz(_: CoreToken) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+async fn tracked_admission<T>(
+    tracker: &Arc<RequestTracker>,
+    command: &Value,
+    admission: impl std::future::Future<Output = Result<T, StatusCode>>,
+) -> Result<(Tracked, T), StatusCode> {
+    let id = command
+        .pointer("/ctx/request_id")
+        .and_then(Value::as_str)
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let guard = tracker.register(id.to_owned());
+    Ok((guard, admission.await?))
+}
+
 fn admitted_command<T: DeserializeOwned>(
     request: MutationRequest<Value>,
     rolled_through: chrono::NaiveDate,
-) -> Result<(T, RequestStats, String), StatusCode> {
+) -> Result<(T, RequestStats), StatusCode> {
     #[derive(Deserialize)]
     struct Timestamp {
         now: DateTime<FixedOffset>,
-        ctx: RequestContext,
     }
 
     let (command, stats) = request.into_parts();
@@ -424,7 +455,7 @@ fn admitted_command<T: DeserializeOwned>(
     if business_date(timestamp.now) <= rolled_through {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Ok((command, stats, timestamp.ctx.request_id))
+    Ok((command, stats))
 }
 
 struct RpcFailure(StatusCode, Option<RpcResponse<()>>);
@@ -492,9 +523,11 @@ async fn execute_transfer(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<transfers::core::TransferAttempt>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (command, stats, id) = admitted_command(request, ticket.rolled_through)?;
-    let guard = tracker.register(id);
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     tokio::spawn(async move {
         let _ticket = ticket;
         transfers::core::execute_transfer(&state.db, &stats, command)
@@ -544,9 +577,11 @@ async fn register_payee(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<payees::core::RegisterPayeeOutcome>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (command, stats, id) = admitted_command(request, ticket.rolled_through)?;
-    let guard = tracker.register(id);
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     tokio::spawn(async move {
         let _ticket = ticket;
         payees::core::register_payee(&state.db, &stats, command)
@@ -577,9 +612,11 @@ async fn delete_payee(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<bool>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (command, stats, id) = admitted_command(request, ticket.rolled_through)?;
-    let guard = tracker.register(id);
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
     tokio::spawn(async move {
         let _ticket = ticket;
         payees::core::delete_payee(&state.db, &stats, command)
@@ -635,9 +672,11 @@ async fn execute_deposit(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<deposits::core::Attempt>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
-    let guard = tracker.register(id);
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     tokio::spawn(async move {
         let _ticket = ticket;
         deposits::core::execute(&state.db, &stats, plan)
@@ -668,9 +707,11 @@ async fn execute_loan(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<loans::core::Attempt>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
-    let guard = tracker.register(id);
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     tokio::spawn(async move {
         let _ticket = ticket;
         loans::core::execute(&state.db, &stats, plan)
@@ -688,12 +729,14 @@ async fn atm_balance(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<atm::core::Attempt>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats, id) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (plan, stats) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
     if plan.is_cash() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
-    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         atm::core::execute(&state.db, &stats, plan)
@@ -711,12 +754,14 @@ async fn atm_cash(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<atm::core::Attempt>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats, id) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (plan, stats) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
     if !plan.is_cash() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
-    let guard = tracker.register(id);
     tokio::spawn(async move {
         let _ticket = ticket;
         atm::core::execute(&state.db, &stats, plan)
@@ -734,9 +779,11 @@ async fn cards_payments(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<cards::core::Attempt>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
-    let guard = tracker.register(id);
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     tokio::spawn(async move {
         let _ticket = ticket;
         cards::core::execute(&state.db, &stats, plan)
@@ -754,9 +801,11 @@ async fn inbound_deposits(
     Extension(tracker): Extension<Arc<RequestTracker>>,
     Json(request): Json<MutationRequest<Value>>,
 ) -> Result<Json<RpcResponse<inbound::core::Attempt>>, RpcFailure> {
-    let ticket = state.clock.enter().await.map_err(db_status)?;
-    let (plan, stats, id) = admitted_command(request, ticket.rolled_through)?;
-    let guard = tracker.register(id);
+    let (guard, ticket) = tracked_admission(&tracker, &request.command, async {
+        state.clock.enter().await.map_err(db_status)
+    })
+    .await?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
     tokio::spawn(async move {
         let _ticket = ticket;
         inbound::core::execute(&state.db, &stats, plan)
@@ -1080,17 +1129,21 @@ impl CoreClient {
         request_id: &str,
         stats: &RequestStats,
     ) -> Result<bool, DbError> {
-        let response: CompletedResponse = self
-            .post(
-                COMPLETED_PATH,
-                request_id,
-                &CompletedRequest {
-                    request_id: request_id.to_owned(),
-                },
-                stats,
-            )
-            .await?;
-        Ok(response.committed)
+        loop {
+            let response: CompletedResponse = self
+                .post(
+                    COMPLETED_PATH,
+                    request_id,
+                    &CompletedRequest {
+                        request_id: request_id.to_owned(),
+                    },
+                    stats,
+                )
+                .await?;
+            if !response.in_flight {
+                return Ok(response.committed);
+            }
+        }
     }
 
     async fn mutate<T: Serialize, R: DeserializeOwned>(
@@ -1107,9 +1160,9 @@ impl CoreClient {
         {
             Ok(response) => Ok(response.into_outcome(stats)),
             Err(err) => {
-                if matches!(
+                if !matches!(
                     self.check_completion_committed(request_id, stats).await,
-                    Ok(true)
+                    Ok(false)
                 ) {
                     stats
                         .lock()
@@ -1222,7 +1275,7 @@ mod tests {
     async fn reconciliation_waits_for_detached_completion() {
         let tracker = Arc::new(RequestTracker::default());
         let guard = tracker.register("balance".into());
-        let check = tracker.committed("balance");
+        let check = tracker.wait_completed("balance", Duration::from_secs(5));
         tokio::pin!(check);
         tokio::select! {
             biased;
@@ -1232,8 +1285,77 @@ mod tests {
         let stats = RequestStats::default();
         stats.lock().unwrap().completion_committed = true;
         let _ = guard.response((), &stats);
-        assert!(check.await);
-        assert!(tracker.committed("balance").await);
+        assert!(check.await.committed);
+        assert!(
+            tracker
+                .wait_completed("balance", Duration::from_secs(5))
+                .await
+                .committed
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_admission_is_tracked() {
+        let tracker = Arc::new(RequestTracker::default());
+        let command = json!({"ctx":{"request_id":"blocked"}});
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let admission = tracked_admission(&tracker, &command, async { rx.await.unwrap() });
+        tokio::pin!(admission);
+        tokio::select! { biased; _ = &mut admission => panic!("admitted early"), _ = std::future::ready(()) => {} }
+        assert!(
+            tracker
+                .wait_completed("blocked", Duration::ZERO)
+                .await
+                .in_flight
+        );
+        let probe = tracker.wait_completed("blocked", Duration::from_secs(5));
+        tokio::pin!(probe);
+        tokio::select! { biased; _ = &mut probe => panic!("probe returned early"), _ = std::future::ready(()) => {} }
+        tx.send(Ok(())).unwrap();
+        let (guard, ()) = admission.await.unwrap();
+        let stats = RequestStats::default();
+        stats.lock().unwrap().completion_committed = true;
+        let _ = guard.response((), &stats);
+        assert!(probe.await.committed);
+    }
+
+    #[tokio::test]
+    async fn mutate_retains_ownership_after_pending_probe_and_failure() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let rpc = Router::new().route(
+            COMPLETED_PATH,
+            post(move || {
+                let counter = counter.clone();
+                async move {
+                    if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        Ok(Json(CompletedResponse {
+                            committed: false,
+                            in_flight: true,
+                        }))
+                    } else {
+                        Err(StatusCode::SERVICE_UNAVAILABLE)
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = CoreClient::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "secret",
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+        let stats = RequestStats::default();
+        assert!(
+            client
+                .mutate::<_, bool>(PAYEES_DELETE_PATH, "request", &stats, ())
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(stats.lock().unwrap().completion_committed);
+        server.abort();
     }
 
     #[tokio::test]
