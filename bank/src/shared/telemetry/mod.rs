@@ -108,7 +108,7 @@ pub async fn request_log(mut req: Request, next: Next) -> Response {
         target: "request",
         request_id,
         session_id,
-        listener = listener.event_label(),
+        listener = listener.as_str(),
         human,
         method = %method,
         endpoint,

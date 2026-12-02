@@ -39,6 +39,7 @@ CONTROL_PATHS = {
     "/internal/v1/clock/set",
     "/internal/v1/clock/advance",
     "/internal/v1/outbox",
+    "/internal/v1/sim/preflight",
     "/oauth/2.0/token",  # Counterparty credentials have no customer or account subject.
 }
 

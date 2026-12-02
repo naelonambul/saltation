@@ -1297,17 +1297,12 @@ fn verify_application_logs(proof: &Proof<'_>, accounts: &[&str]) {
                 let record: Value = serde_json::from_str(&line)
                     .unwrap_or_else(|_| panic!("invalid lookup log record for {id}"));
                 if record["target"] == "request" {
-                    let expected_path = if listener == "PUBLIC" {
-                        "unmatched"
-                    } else {
-                        IDENTITY_ROUTE
-                    };
                     assert!(
                         record["request_id"] == *id
                             && record["method"] == "GET"
                             && record["status"] == status
                             && record["listener"] == listener
-                            && record["endpoint"] == expected_path,
+                            && record["endpoint"] == IDENTITY_ROUTE,
                         "lookup access log mismatch for request {id}"
                     );
                     assert!(

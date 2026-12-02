@@ -70,9 +70,10 @@ impl IngressAuth {
     }
 }
 
+#[derive(Clone, Copy)]
+struct InternalAuthorized;
+
 async fn ingress(State(auth): State<IngressAuth>, mut req: Request, next: Next) -> Response {
-    use axum::response::IntoResponse;
-    let control = req.uri().path().starts_with("/internal/v1/");
     let mut values = req.headers().get_all("x-atm-terminal-token").iter();
     let terminal_hash = values
         .next()
@@ -90,8 +91,8 @@ async fn ingress(State(auth): State<IngressAuth>, mut req: Request, next: Next) 
         "x-internal-token",
         auth.internal.as_ref(),
     );
-    if control && !internal {
-        return StatusCode::FORBIDDEN.into_response();
+    if internal {
+        req.extensions_mut().insert(InternalAuthorized);
     }
     let listener = if sim {
         Listener::Generator
@@ -107,6 +108,16 @@ async fn ingress(State(auth): State<IngressAuth>, mut req: Request, next: Next) 
         req.extensions_mut().insert(context::TrustedProxy);
     }
     context::attach(listener, req, next).await
+}
+
+async fn internal_guard(req: Request, next: Next) -> Response {
+    use axum::response::IntoResponse;
+    if req.uri().path().starts_with("/internal/v1/")
+        && req.extensions().get::<InternalAuthorized>().is_none()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
 }
 
 #[derive(Clone)]
@@ -176,6 +187,7 @@ fn with_layers(router: Router<AppState>, state: AppState) -> Router {
             },
         )
         .layer(from_fn_with_state(state.clone(), operation_routes))
+        .layer(from_fn(internal_guard))
         .layer(from_fn(telemetry::request_log))
         .layer(cors())
         .layer(from_fn_with_state(state.ingress.clone(), ingress))
