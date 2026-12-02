@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "id": "mydata-tier2-services",
+  "kind": "behavior",
+  "title": "MyData Tier 2: savings schedule, investment sub-ledger, auto/guarantee insurance with insured parties, and pension accounts",
+  "base": {
+    "ref": "main",
+    "commit": "41f06c067c283ae2f7d66517f6bea5c0523a1546"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:d15a3371d7f6c2ac08c914bb9a85d63b9c98a82c549cef380e280cc42f7c92fa"
+  },
+  "write_scope": [
+    "spec.md",
+    "bank/migrations/0027_savings.sql",
+    "bank/migrations/0028_investment.sql",
+    "bank/migrations/0029_insurance_auto_insured.sql",
+    "bank/migrations/0030_pension.sql",
+    "bank/src/core_rpc/movements.rs",
+    "bank/src/shared/db/migrations.rs",
+    "bank/src/features/mod.rs",
+    "bank/src/app.rs",
+    "bank/src/main.rs",
+    "bank/src/features/savings/**",
+    "bank/src/features/investment/**",
+    "bank/src/features/insurance/**",
+    "bank/src/features/pension/**",
+    "bank/src/features/mydata/**",
+    "bank/tests/migrations.rs",
+    "bank/tests/mydata_tier2.rs",
+    "contracts/openapi/savings.yaml",
+    "contracts/openapi/investment.yaml",
+    "contracts/openapi/insurance.yaml",
+    "contracts/openapi/pension.yaml",
+    "contracts/openapi/mydata.yaml",
+    "contracts/schemas/event-payloads.schema.json",
+    "scripts/ops/test_event_contracts.py"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:70f6a238c32817042a0038f7531af9b35a9710da73867086a787963eb20a27c0",
+      "by": "naelonambul",
+      "at": "2026-12-02T14:00:38Z",
+      "note": "\uc2b9\uc778"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:ac38da22f436abc022057c1f79b58671c06ea253224ab9d7450eeb48fa626fb8",
+      "by": "naelonambul",
+      "at": "2026-12-02T14:00:38Z",
+      "write_scope_sha256": "sha256:bdbdd3ab724c11a8a726d2b1e8a9e9a5aff9b4e635d23e49781bfd19d00b5764",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

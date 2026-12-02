@@ -168,6 +168,9 @@ fn public_routes() -> Router<AppState> {
         .merge(features::mydata::router())
         .merge(features::installment::router())
         .merge(features::insurance::router())
+        .merge(features::savings::router())
+        .merge(features::investment::router())
+        .merge(features::pension::router())
         .merge(features::transfers::router())
         .merge(features::payees::router())
 }

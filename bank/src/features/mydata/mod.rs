@@ -93,6 +93,12 @@ type InstallmentRow = (String, String, String, i64, i64, i64, String);
 
 type InsuranceRow = (String, String, String, String, i64, i64, i64, String);
 
+type SavingsRow = (String, String, String, i64, i64, i64, String);
+
+type InvestmentRow = (String, String, String, i64, i64, String);
+
+type PensionRow = (String, String, String, String, i64, i64, i64, i64, String);
+
 type TransactionRow = (
     i64,
     i64,
@@ -111,6 +117,9 @@ const ACCOUNTS: SqlStmt = sql_stmt!("mydata.select_accounts", "sql/select_accoun
 const INSTALLMENTS: SqlStmt =
     sql_stmt!("mydata.select_installments", "sql/select_installments.sql");
 const INSURANCES: SqlStmt = sql_stmt!("mydata.select_insurances", "sql/select_insurances.sql");
+const SAVINGS: SqlStmt = sql_stmt!("mydata.select_savings", "sql/select_savings.sql");
+const INVESTMENTS: SqlStmt = sql_stmt!("mydata.select_investments", "sql/select_investments.sql");
+const PENSIONS: SqlStmt = sql_stmt!("mydata.select_pensions", "sql/select_pensions.sql");
 const TRANSACTIONS: SqlStmt =
     sql_stmt!("mydata.select_transactions", "sql/select_transactions.sql");
 const ACCOUNT_OWNER: SqlStmt = sql_stmt!(
@@ -161,7 +170,7 @@ async fn institutions(
             "institution_name": BANK_NAME,
             "products": products,
             "institution_type": "SALTATION",
-            "services": ["DEMAND","TERM","LOAN","INSTALLMENT","INSURANCE"]
+            "services": ["DEMAND","TERM","LOAN","INSTALLMENT","INSURANCE","SAVINGS","INVESTMENT","PENSION"]
             }))
         })
         .await
@@ -248,12 +257,97 @@ async fn accounts(
                     },
                 )
                 .collect();
+            let rows: Vec<SavingsRow> = s.query_all(&SAVINGS, &[&who.customer_id])?;
+            let savings: Vec<Value> = rows
+                .into_iter()
+                .map(
+                    |(
+                        plan_no,
+                        linked_account_no,
+                        status,
+                        monthly_amount,
+                        term_months,
+                        total_paid_amount,
+                        opened_at,
+                    )| {
+                        json!({
+                        "plan_no": plan_no,
+                        "linked_account_no": linked_account_no,
+                        "status": status,
+                        "monthly_amount": monthly_amount,
+                        "term_months": term_months,
+                        "total_paid_amount": total_paid_amount,
+                        "opened_at": opened_at,
+                        "balance_amt": if status == "CLOSED" { 0i64 } else { total_paid_amount },
+                        "withdrawable_amt": 0i64
+                        })
+                    },
+                )
+                .collect();
+            let rows: Vec<InvestmentRow> = s.query_all(&INVESTMENTS, &[&who.customer_id])?;
+            let investments: Vec<Value> = rows
+                .into_iter()
+                .map(
+                    |(
+                        inv_account_no,
+                        linked_account_no,
+                        status,
+                        cash_balance,
+                        holdings_value,
+                        opened_at,
+                    )| {
+                        json!({
+                        "inv_account_no": inv_account_no,
+                        "linked_account_no": linked_account_no,
+                        "status": status,
+                        "cash_balance": cash_balance,
+                        "holdings_value": holdings_value,
+                        "opened_at": opened_at,
+                        "balance_amt": cash_balance.saturating_add(holdings_value),
+                        "withdrawable_amt": 0i64
+                        })
+                    },
+                )
+                .collect();
+            let rows: Vec<PensionRow> = s.query_all(&PENSIONS, &[&who.customer_id])?;
+            let pensions: Vec<Value> = rows
+                .into_iter()
+                .map(
+                    |(
+                        pension_no,
+                        linked_account_no,
+                        pension_type,
+                        status,
+                        total_contributed,
+                        total_withdrawn,
+                        total_received,
+                        balance,
+                        opened_at,
+                    )| {
+                        json!({
+                        "pension_no": pension_no,
+                        "linked_account_no": linked_account_no,
+                        "pension_type": pension_type,
+                        "status": status,
+                        "total_contributed": total_contributed,
+                        "total_withdrawn": total_withdrawn,
+                        "total_received": total_received,
+                        "opened_at": opened_at,
+                        "balance_amt": balance,
+                        "withdrawable_amt": 0i64
+                        })
+                    },
+                )
+                .collect();
             Ok(json!({
             "institution_code": BANK_CODE,
             "institution_name": BANK_NAME,
             "accounts": accounts,
             "installments": installments,
-            "insurances": insurances
+            "insurances": insurances,
+            "savings": savings,
+            "investments": investments,
+            "pensions": pensions
             }))
         })
         .await

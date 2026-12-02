@@ -20,6 +20,12 @@ const CLAIM: SqlStmt = crate::sql_stmt!("insurance.claim", "sql/claim.sql");
 const CLAIMS: SqlStmt = crate::sql_stmt!("insurance.claims", "sql/claims.sql");
 const DUE: SqlStmt = crate::sql_stmt!("insurance.due", "sql/due.sql");
 const FINISH: SqlStmt = crate::sql_stmt!("insurance.finish", "sql/finish.sql");
+const INSURED_PARTIES: SqlStmt =
+    crate::sql_stmt!("insurance.insured_parties", "sql/insured_parties.sql");
+const INSERT_INSURED_PARTY: SqlStmt = crate::sql_stmt!(
+    "insurance.insert_insured_party",
+    "sql/insert_insured_party.sql"
+);
 const INSERT_POLICY: SqlStmt = crate::sql_stmt!("insurance.insert_policy", "sql/insert_policy.sql");
 const LOCK_POLICY: SqlStmt = crate::sql_stmt!("insurance.lock_policy", "sql/lock_policy.sql");
 const NEXT: SqlStmt = crate::sql_stmt!("insurance.next", "sql/next.sql");
@@ -135,7 +141,7 @@ async fn detail(
                 return Ok(None);
             };
             Ok(Some(
-                json!({"policy":policy,"bills":rows(s,&BILLS,p)?,"claims":rows(s,&CLAIMS,p)?}),
+                json!({"policy":policy,"insured_parties":rows(s,&INSURED_PARTIES,p)?,"bills":rows(s,&BILLS,p)?,"claims":rows(s,&CLAIMS,p)?}),
             ))
         })
         .await
@@ -152,6 +158,28 @@ struct Enrollment {
     monthly_premium: i64,
     coverage_limit: i64,
     term_months: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    insured_parties: Vec<InsuredPartyRequest>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InsuredPartyRequest {
+    insured_name: String,
+    relation_code: String,
+    vehicle_no: Option<String>,
+}
+impl InsuredPartyRequest {
+    fn valid(&self) -> bool {
+        (1..=64).contains(&self.insured_name.trim().chars().count())
+            && matches!(
+                self.relation_code.as_str(),
+                "SELF" | "SPOUSE" | "CHILD" | "PARENT" | "OTHER"
+            )
+            && self
+                .vehicle_no
+                .as_ref()
+                .is_none_or(|v| (1..=20).contains(&v.trim().chars().count()))
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -215,7 +243,14 @@ impl Action {
                 Self::Enroll(x) => {
                     (1..=16).contains(&x.linked_account_no.len())
                         && x.linked_account_no.bytes().all(|b| b.is_ascii_digit())
-                        && matches!(x.product_code.as_str(), "LIFE" | "HEALTH" | "PROPERTY")
+                        && matches!(
+                            x.product_code.as_str(),
+                            "LIFE" | "HEALTH" | "PROPERTY" | "AUTO" | "GUARANTEE"
+                        )
+                        && x.insured_parties.len() <= 5
+                        && x.insured_parties.iter().all(InsuredPartyRequest::valid)
+                        && (x.product_code != "AUTO"
+                            || x.insured_parties.iter().any(|p| p.vehicle_no.is_some()))
                         && (10000..=5000000).contains(&x.monthly_premium)
                         && (1000000..=500000000).contains(&x.coverage_limit)
                         && (12..=120).contains(&x.term_months)
@@ -284,6 +319,11 @@ impl Action {
             }
         };
         let body = json!(self).to_string();
+        let body = if matches!(self, Self::Enroll(x) if !x.insured_parties.is_empty()) {
+            hex(&Sha256::digest(body.as_bytes()))
+        } else {
+            body
+        };
         let saved = s.query_opt::<(String, Time, Option<String>)>(&OPERATION, &[&p.key])?;
         if let Some((prior, ts, result)) = &saved {
             if prior != &body {
@@ -431,6 +471,18 @@ fn finish(
                         &later(x.term_months)?,
                     ],
                 )?;
+                for (seq, party) in (1_i64..).zip(&x.insured_parties) {
+                    s.execute(
+                        &INSERT_INSURED_PARTY,
+                        &[
+                            &seq,
+                            &party.insured_name.trim(),
+                            &party.relation_code,
+                            &party.vehicle_no.as_deref().map(str::trim),
+                            &p.no,
+                        ],
+                    )?;
+                }
                 s.execute(
                     &BILL,
                     &[

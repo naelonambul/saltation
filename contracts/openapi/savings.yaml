@@ -1,0 +1,406 @@
+---
+openapi: 3.1.0
+info:
+  title: Saltation installment savings
+  version: '1.0'
+security:
+- bearerAuth: []
+paths:
+  "/savings/v1/plans":
+    get:
+      summary: List savings plans (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/List"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+    post:
+      summary: Open a savings plan (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Opened"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Open"
+  "/savings/v1/plans/{plan_no}":
+    parameters:
+    - in: path
+      name: plan_no
+      required: true
+      schema:
+        type: string
+        maxLength: 24
+    get:
+      summary: Read a plan and its schedules (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Detail"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+  "/savings/v1/plans/{plan_no}/contribute":
+    parameters:
+    - in: path
+      name: plan_no
+      required: true
+      schema:
+        type: string
+        maxLength: 24
+    post:
+      summary: Pay the next installment (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Contribution"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Operation"
+  "/savings/v1/plans/{plan_no}/close":
+    parameters:
+    - in: path
+      name: plan_no
+      required: true
+      schema:
+        type: string
+        maxLength: 24
+    post:
+      summary: Close a savings plan (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Closed"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Operation"
+components:
+  schemas:
+    Plan:
+      type: object
+      properties:
+        plan_no:
+          type: string
+          maxLength: 24
+        institution_code:
+          type: string
+          const: '998'
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        monthly_amount:
+          type: integer
+          format: int64
+          minimum: 10000
+          maximum: 5000000
+        total_paid_amount:
+          type: integer
+          format: int64
+        term_months:
+          type: integer
+          format: int64
+          minimum: 3
+          maximum: 60
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - MATURED
+          - CLOSED
+        opened_at:
+          type: string
+          format: date-time
+        maturity_date:
+          type: string
+          format: date
+        closed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - plan_no
+      - institution_code
+      - linked_account_no
+      - monthly_amount
+      - total_paid_amount
+      - term_months
+      - status
+      - opened_at
+      - maturity_date
+      - closed_at
+    Detail:
+      type: object
+      properties:
+        plan_no:
+          type: string
+          maxLength: 24
+        institution_code:
+          type: string
+          const: '998'
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        monthly_amount:
+          type: integer
+          format: int64
+          minimum: 10000
+          maximum: 5000000
+        total_paid_amount:
+          type: integer
+          format: int64
+        term_months:
+          type: integer
+          format: int64
+          minimum: 3
+          maximum: 60
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - MATURED
+          - CLOSED
+        opened_at:
+          type: string
+          format: date-time
+        maturity_date:
+          type: string
+          format: date
+        closed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        schedules:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Schedule"
+      required:
+      - plan_no
+      - institution_code
+      - linked_account_no
+      - monthly_amount
+      - total_paid_amount
+      - term_months
+      - status
+      - opened_at
+      - maturity_date
+      - closed_at
+      - schedules
+    List:
+      type: object
+      properties:
+        plans:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Plan"
+      required:
+      - plans
+    Schedule:
+      type: object
+      properties:
+        seq:
+          type: integer
+          format: int64
+        due_date:
+          type: string
+          format: date
+        scheduled_amt:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+          - SCHEDULED
+          - PAID
+          - MISSED
+        transfer_id:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        paid_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - seq
+      - due_date
+      - scheduled_amt
+      - status
+      - transfer_id
+      - paid_at
+    Open:
+      type: object
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        monthly_amount:
+          type: integer
+          format: int64
+          minimum: 10000
+          maximum: 5000000
+        term_months:
+          type: integer
+          format: int64
+          minimum: 3
+          maximum: 60
+      required:
+      - idempotency_key
+      - linked_account_no
+      - monthly_amount
+      - term_months
+    Operation:
+      type: object
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+      required:
+      - idempotency_key
+    Opened:
+      type: object
+      properties:
+        plan_no:
+          type: string
+          maxLength: 24
+        institution_code:
+          type: string
+          const: '998'
+        opened_at:
+          type: string
+          format: date-time
+      required:
+      - plan_no
+      - institution_code
+      - opened_at
+    Contribution:
+      type: object
+      properties:
+        plan_no:
+          type: string
+          maxLength: 24
+        seq:
+          type: integer
+          format: int64
+        amount:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - MATURED
+          - CLOSED
+        total_paid_amount:
+          type: integer
+          format: int64
+        transfer_id:
+          type: integer
+          format: int64
+        paid_at:
+          type: string
+          format: date-time
+      required:
+      - plan_no
+      - seq
+      - amount
+      - status
+      - total_paid_amount
+      - transfer_id
+      - paid_at
+    Closed:
+      type: object
+      properties:
+        plan_no:
+          type: string
+          maxLength: 24
+        status:
+          type: string
+          const: CLOSED
+        payout_amount:
+          type: integer
+          format: int64
+        transfer_id:
+          type: integer
+          format: int64
+        closed_at:
+          type: string
+          format: date-time
+      required:
+      - plan_no
+      - status
+      - payout_amount
+      - transfer_id
+      - closed_at
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

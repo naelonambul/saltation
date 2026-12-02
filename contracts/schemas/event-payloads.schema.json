@@ -349,7 +349,8 @@
             "daily_close",
             "atm_session_expiry",
             "auth_session_expiry",
-            "installment_overdue"
+            "installment_overdue",
+            "savings_missed"
           ]
         }
       }
@@ -909,6 +910,12 @@
             "LOAN_REPAYMENT",
             "INSURANCE_PREMIUM",
             "INSURANCE_CLAIM_PAYOUT",
+            "SAVINGS_CONTRIBUTION",
+            "SAVINGS_PAYOUT",
+            "INVESTMENT_DEPOSIT",
+            "INVESTMENT_WITHDRAWAL",
+            "PENSION_CONTRIBUTION",
+            "PENSION_PAYOUT",
             "PRODUCT_FEE",
             "PRODUCT_REFUND"
           ]

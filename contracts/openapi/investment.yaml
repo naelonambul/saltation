@@ -1,0 +1,489 @@
+---
+openapi: 3.1.0
+info:
+  title: Saltation investment sub-ledger
+  version: '1.0'
+security:
+- bearerAuth: []
+paths:
+  "/investment/v1/accounts":
+    get:
+      summary: List investment accounts (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/List"
+        '400':
+          description: Invalid input or insufficient balance or holdings
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '503':
+          description: Service unavailable
+    post:
+      summary: Open investment account (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CashResult"
+        '400':
+          description: Invalid input or insufficient balance or holdings
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '503':
+          description: Service unavailable
+        '409':
+          description: Conflicting operation or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Open"
+  "/investment/v1/accounts/{inv_account_no}":
+    parameters:
+    - name: inv_account_no
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^INV[A-F0-9]{16}$"
+    get:
+      summary: Read investment account (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Detail"
+        '400':
+          description: Invalid input or insufficient balance or holdings
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '503':
+          description: Service unavailable
+  "/investment/v1/accounts/{inv_account_no}/deposit":
+    parameters:
+    - name: inv_account_no
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^INV[A-F0-9]{16}$"
+    post:
+      summary: Deposit cash (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CashResult"
+        '400':
+          description: Invalid input or insufficient balance or holdings
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '503':
+          description: Service unavailable
+        '409':
+          description: Conflicting operation or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Cash"
+  "/investment/v1/accounts/{inv_account_no}/withdraw":
+    parameters:
+    - name: inv_account_no
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^INV[A-F0-9]{16}$"
+    post:
+      summary: Withdraw cash (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CashResult"
+        '400':
+          description: Invalid input or insufficient balance or holdings
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '503':
+          description: Service unavailable
+        '409':
+          description: Conflicting operation or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Cash"
+  "/investment/v1/accounts/{inv_account_no}/trades":
+    parameters:
+    - name: inv_account_no
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^INV[A-F0-9]{16}$"
+    post:
+      summary: Execute trade (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TradeResult"
+        '400':
+          description: Invalid input or insufficient balance or holdings
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '503':
+          description: Service unavailable
+        '409':
+          description: Conflicting operation or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Trade"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Open:
+      type: object
+      required:
+      - idempotency_key
+      - linked_account_no
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        initial_deposit:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 500000000
+          default: 0
+      additionalProperties: false
+    Cash:
+      type: object
+      required:
+      - idempotency_key
+      - amount
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 500000000
+      additionalProperties: false
+    Trade:
+      type: object
+      required:
+      - idempotency_key
+      - side
+      - symbol_code
+      - symbol_name
+      - quantity
+      - unit_price
+      properties:
+        idempotency_key:
+          type: string
+          pattern: "^[ -~]{1,64}$"
+        side:
+          type: string
+          enum:
+          - BUY
+          - SELL
+        symbol_code:
+          type: string
+          pattern: "^[A-Z0-9]{1,12}$"
+        symbol_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        quantity:
+          type: integer
+          format: int64
+          minimum: 1
+        unit_price:
+          type: integer
+          format: int64
+          minimum: 1
+      additionalProperties: false
+    CashResult:
+      type: object
+      required:
+      - inv_account_no
+      - institution_code
+      - cash_balance
+      properties:
+        inv_account_no:
+          type: string
+          pattern: "^INV[A-F0-9]{16}$"
+        institution_code:
+          type: string
+          const: '998'
+        cash_balance:
+          type: integer
+          format: int64
+          minimum: 0
+    TradeResult:
+      type: object
+      required:
+      - trade_no
+      - gross_amount
+      - cash_balance_after
+      - traded_at
+      properties:
+        trade_no:
+          type: string
+          pattern: "^TRD[A-F0-9]{16}$"
+        gross_amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+        cash_balance_after:
+          type: integer
+          format: int64
+          minimum: 0
+        traded_at:
+          type: string
+          format: date-time
+    Account:
+      type: object
+      required:
+      - inv_account_no
+      - institution_code
+      - cash_balance
+      - linked_account_no
+      - status
+      - opened_at
+      - holdings_value
+      - total_valuation
+      properties:
+        inv_account_no:
+          type: string
+          pattern: "^INV[A-F0-9]{16}$"
+        institution_code:
+          type: string
+          const: '998'
+        cash_balance:
+          type: integer
+          format: int64
+          minimum: 0
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - CLOSED
+        opened_at:
+          type: string
+          format: date-time
+        holdings_value:
+          type: integer
+          format: int64
+          minimum: 0
+        total_valuation:
+          type: integer
+          format: int64
+          minimum: 0
+    Holding:
+      type: object
+      required:
+      - symbol_code
+      - symbol_name
+      - quantity
+      - avg_unit_price
+      - cost_basis
+      - last_unit_price
+      - market_value
+      properties:
+        symbol_code:
+          type: string
+          pattern: "^[A-Z0-9]{1,12}$"
+        symbol_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        quantity:
+          type: integer
+          format: int64
+          minimum: 0
+        avg_unit_price:
+          type: integer
+          format: int64
+          minimum: 0
+        cost_basis:
+          type: integer
+          format: int64
+          minimum: 0
+        last_unit_price:
+          type: integer
+          format: int64
+          minimum: 1
+        market_value:
+          type: integer
+          format: int64
+          minimum: 0
+    History:
+      type: object
+      required:
+      - side
+      - symbol_code
+      - symbol_name
+      - quantity
+      - unit_price
+      - trade_no
+      - gross_amount
+      - cash_balance_after
+      - traded_at
+      properties:
+        side:
+          type: string
+          enum:
+          - BUY
+          - SELL
+        symbol_code:
+          type: string
+          pattern: "^[A-Z0-9]{1,12}$"
+        symbol_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        quantity:
+          type: integer
+          format: int64
+          minimum: 1
+        unit_price:
+          type: integer
+          format: int64
+          minimum: 1
+        trade_no:
+          type: string
+          pattern: "^TRD[A-F0-9]{16}$"
+        gross_amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+        cash_balance_after:
+          type: integer
+          format: int64
+          minimum: 0
+        traded_at:
+          type: string
+          format: date-time
+    List:
+      type: object
+      required:
+      - accounts
+      properties:
+        accounts:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Account"
+    Detail:
+      type: object
+      required:
+      - inv_account_no
+      - institution_code
+      - cash_balance
+      - linked_account_no
+      - status
+      - opened_at
+      - holdings_value
+      - total_valuation
+      - holdings
+      - trades
+      properties:
+        inv_account_no:
+          type: string
+          pattern: "^INV[A-F0-9]{16}$"
+        institution_code:
+          type: string
+          const: '998'
+        cash_balance:
+          type: integer
+          format: int64
+          minimum: 0
+        linked_account_no:
+          type: string
+          pattern: "^[0-9]{1,16}$"
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - CLOSED
+        opened_at:
+          type: string
+          format: date-time
+        holdings_value:
+          type: integer
+          format: int64
+          minimum: 0
+        total_valuation:
+          type: integer
+          format: int64
+          minimum: 0
+        holdings:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Holding"
+        trades:
+          type: array
+          items:
+            "$ref": "#/components/schemas/History"
+          maxItems: 50

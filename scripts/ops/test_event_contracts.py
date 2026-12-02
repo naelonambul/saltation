@@ -582,6 +582,7 @@ FIXTURES = [
     envelope("rollover.job_completed", {"business_date": "2026-11-26", "job": "atm_session_expiry"}, "SYSTEM"),
     envelope("rollover.job_completed", {"business_date": "2026-11-26", "job": "auth_session_expiry"}, "SYSTEM"),
     envelope("rollover.job_completed", {"business_date": "2026-11-26", "job": "installment_overdue"}, "SYSTEM"),
+    envelope("rollover.job_completed", {"business_date": "2026-11-26", "job": "savings_missed"}, "SYSTEM"),
     envelope("atm.session_started", {**TERMINAL, "session_id": SESSION}, "ATM", session_id=SESSION),
     envelope("atm.session_rejected", {
         **TERMINAL, "bank_rsp_code": "403", "locked": False,
