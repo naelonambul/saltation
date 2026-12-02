@@ -303,7 +303,7 @@ cargo_test() {
     extra_env+=(-e GENERATOR_LIFECYCLE_FIXTURE -e MONGO_TRUTH_URI -e SALTATION_LOG_DIR=/var/log/saltation
       -v "${project}_applogs:/var/log/saltation:ro")
   fi
-  [ -z "${CARGO_BUILD_JOBS:-}" ] || extra_env+=(-e "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS")
+  extra_env+=(-e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-1}")
   [ -z "${ORA_SDTZ:-}" ] || extra_env+=(-e ORA_SDTZ)
   [ -z "${TUNE_SEED_AT:-}" ] || extra_env+=(-e TUNE_SEED_AT)
   [ "${SALTATION_TEST_EXPECT_LIVE:-}" = 1 ] && extra_env+=(-e SALTATION_TEST_EXPECT_LIVE=1)
