@@ -353,8 +353,12 @@ pub async fn sequence(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = call(
+    let atm_router = common::with_terminal_tokens(
         &api.generator,
+        &[body["credentials"][&terminal].as_str().unwrap()],
+    );
+    let (status, body) = call(
+        &atm_router,
         "POST",
         "/atm/v1/session",
         &new_id(),
@@ -366,7 +370,7 @@ pub async fn sequence(
     let token = body["atm_session_token"].as_str().unwrap();
     let withdrawal_request_id = new_id();
     let (status, body) = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/cash/withdraw",
         &withdrawal_request_id,
@@ -385,7 +389,7 @@ pub async fn sequence(
     assert_eq!(atm_rows.len(), 1, "one withdrawal ledger row");
     let atm_id = atm_rows[0];
     let (status, body) = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/cash/deposit",
         &new_id(),
@@ -395,7 +399,7 @@ pub async fn sequence(
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/session/end",
         &new_id(),
