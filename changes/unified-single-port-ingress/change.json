@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "unified-single-port-ingress",
+  "kind": "architecture",
+  "title": "Unify bank onto single :8080 ingress with separated sim/internal tokens and ATM terminal auth",
+  "base": {
+    "ref": "main",
+    "commit": "5210cf46732ec6b02cc859295df50f79f715c121"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:26d254c93e28c823a3c2107904ca405ada73c84f3b625922af4ba7c5b873271d"
+  },
+  "write_scope": [
+    "spec.md",
+    "bank/migrations/0024_atm_terminal_auth.sql",
+    "bank/src/**",
+    "bank/tests/**",
+    "generator/**",
+    "loadtest/**",
+    "infra/compose/**",
+    "infra/lab/**",
+    "infra/nginx/**",
+    "scripts/dev/**",
+    "scripts/ops/**",
+    "infra/cloudflare/**",
+    "contracts/openapi/atm.yaml",
+    "contracts/openapi/card.yaml",
+    "contracts/openapi/inbound.yaml",
+    "contracts/openapi/internal.yaml",
+    "README.md",
+    "README.ko.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:567e550f81942caa24037a256985ad077452056a5593326aeaf3be783b9dc4c4",
+      "by": "naelonambul",
+      "at": "2026-12-02T06:35:46Z"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:30a16ad1e46fe2bc018a1d650d1c7ad87bed06fb9e8d85b2c3dbe927ae92126f",
+      "by": "naelonambul",
+      "at": "2026-12-02T06:35:47Z",
+      "write_scope_sha256": "sha256:6b414b6e5fd7a0fe9b35b092616a38728417764da74823505b351cd73860a2c7"
+    }
+  ]
+}

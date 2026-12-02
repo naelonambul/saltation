@@ -220,7 +220,7 @@ async fn accounts_work_over_core_rpc() {
     let mut service_state = api.state;
     service_state.core_client =
         Some(CoreClient::new(format!("http://{core_addr}"), "test-core-secret").unwrap());
-    let service = app::public_router(service_state);
+    let service = app::service_router(service_state);
     let service_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let service_addr = service_listener.local_addr().unwrap();
     let service_server =

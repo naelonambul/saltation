@@ -1,10 +1,3 @@
-//! Step 4 proof: listener separation and the response envelope.
-//! - `/internal` exists on the generator listener and is 404 on the public one
-//! - `/metrics` exists only on the metrics listener
-//! - every response echoes the request ID; envelopes carry it too
-//!
-//! Simulated-context trust per listener is unit-tested in `shared::context`.
-
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -28,6 +21,7 @@ async fn state() -> AppState {
         limits: Default::default(),
         core_client: None,
         core_rpc_token: None,
+        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
     }
 }
@@ -62,8 +56,8 @@ async fn listeners_expose_only_their_routes() {
     let state = state().await;
     let expected_mode =
         serde_json::to_value(state.clock.state().await.expect("clock").mode).expect("mode");
-    let public = app::public_router(state.clone());
-    let generator = app::generator_router(state);
+    let public = app::service_router(state.clone());
+    let generator = common::generator_router(state);
     let metrics = app::metrics_router(telemetry::metrics_handle());
     let id = ulid::Ulid::new().to_string();
 
@@ -79,48 +73,19 @@ async fn listeners_expose_only_their_routes() {
         "api_tran_dtm is N(17)"
     );
 
-    let (status, header, _) = get(&public, "/internal/v1/clock", None).await;
-    assert_eq!(
-        status,
-        StatusCode::NOT_FOUND,
-        "internal routes are absent on the public listener"
-    );
-    assert!(
-        header.is_some(),
-        "a generated request ID is echoed even on 404"
-    );
-
-    let (status, _, _) = get(&public, "/internal/v1/sms/01000000000", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    for path in ["/oauth/2.0/token", "/v2.0/transfer/deposit/fin_num"] {
-        let res = public
-            .clone()
-            .oneshot(Request::post(path).body(Body::empty()).expect("request"))
-            .await
-            .expect("response");
-        assert_eq!(
-            res.status(),
-            StatusCode::NOT_FOUND,
-            "{path} is generator only"
-        );
-    }
-
-    for (router, expected) in [
-        (&public, StatusCode::NOT_FOUND),
-        (&generator, StatusCode::BAD_REQUEST),
-    ] {
-        let res = router
+    let (status, _, _) = get(&public, "/internal/v1/clock", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for router in [&public, &generator] {
+        let response = router
             .clone()
             .oneshot(
                 Request::post("/atm/v1/session")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{} "))
-                    .expect("request"),
+                    .body(Body::empty())
+                    .unwrap(),
             )
             .await
-            .expect("response");
-        assert_eq!(res.status(), expected, "ATM listener separation");
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     for router in [&public, &generator] {
@@ -160,6 +125,125 @@ async fn listeners_expose_only_their_routes() {
         text.contains("bank_db_statement_duration_seconds"),
         "statement latency histogram exported"
     );
+}
+
+#[tokio::test]
+async fn control_credentials() {
+    let mut state = state().await;
+    assert!(app::IngressAuth::new(Some("same"), Some("same")).is_err());
+    for (sim, internal, expected) in [
+        (Some(" "), Some(""), None),
+        (None, Some("internal-test"), Some("public")),
+        (Some("sim-test"), None, None),
+        (Some("sim-test"), Some("internal-test"), Some("generator")),
+    ] {
+        state.ingress = app::IngressAuth::new(sim, internal).unwrap();
+        let router = common::generator_router(state.clone());
+        let (status, _, body) = get(&router, "/internal/v1/sim/preflight", None).await;
+        if let Some(listener) = expected {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                body,
+                json!({"listener":listener,"human":listener=="public"})
+            );
+        } else {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+    let core = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = core.local_addr().unwrap();
+    let clock_rpc = Router::new().route(
+        "/core/v1/clock/live",
+        axum::routing::post(|| async { axum::Json(json!({"rsp_code":"A0000"})) }),
+    );
+    let server = tokio::spawn(async move { axum::serve(core, clock_rpc).await.unwrap() });
+    let router = app::service_router(state.clone());
+    state.core_client =
+        Some(bank::core_rpc::CoreClient::new(format!("http://{address}"), "test-core").unwrap());
+    let clock_router = app::service_router(state);
+    for path in [
+        "clock",
+        "clock/set",
+        "clock/advance",
+        "clock/live",
+        "mode/live",
+        "outbox",
+        "seed/customers",
+        "seed/accounts",
+        "seed/atm_terminals",
+        "seed/counterparties",
+        "seed/counterparty_clients",
+        "seed/cards",
+        "seed/analysts",
+        "sms/01000000000",
+        "deposits/1/identity",
+        "sim/preflight",
+    ] {
+        for (sim, internal, allowed) in [
+            (vec![], vec![], false),
+            (vec![" "], vec![""], false),
+            (vec!["wrong"], vec!["wrong"], false),
+            (vec![], vec!["internal-test", "internal-test"], false),
+            (vec!["internal-test"], vec!["sim-test"], false),
+            (vec!["sim-test"], vec![], false),
+            (vec![], vec!["internal-test"], true),
+            (vec!["sim-test", "sim-test"], vec!["internal-test"], true),
+            (vec!["sim-test"], vec!["internal-test"], true),
+        ] {
+            let preflight = path == "sim/preflight";
+            let mut req = Request::builder()
+                .method(
+                    if preflight
+                        || matches!(
+                            path,
+                            "clock" | "outbox" | "sms/01000000000" | "deposits/1/identity"
+                        )
+                    {
+                        "GET"
+                    } else {
+                        "POST"
+                    },
+                )
+                .uri(format!("/internal/v1/{path}"));
+            let generator = sim == ["sim-test"];
+            for value in sim {
+                req = req.header("x-sim-token", value);
+            }
+            for value in internal {
+                req = req.header("x-internal-token", value);
+            }
+            let target = if matches!(path, "mode/live" | "clock/live") {
+                &clock_router
+            } else {
+                &router
+            };
+            let res = target
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let expected = if !allowed {
+                StatusCode::FORBIDDEN
+            } else {
+                match path {
+                    "sim/preflight" | "clock" | "outbox" => StatusCode::OK,
+                    "clock/live" | "mode/live" => StatusCode::OK,
+                    "sms/01000000000" => StatusCode::NOT_FOUND,
+                    "deposits/1/identity" => StatusCode::UNAUTHORIZED,
+                    _ => StatusCode::BAD_REQUEST,
+                }
+            };
+            assert_eq!(res.status(), expected, "{path}");
+            if allowed && preflight {
+                let bytes = res.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&bytes).unwrap(),
+                    json!({"listener":if generator {"generator"} else {"public"},"human":!generator})
+                );
+            }
+        }
+    }
+    server.abort();
 }
 
 mod common;
@@ -251,8 +335,8 @@ async fn seed(client: &reqwest::Client, generator: &str) -> (String, String, Str
     let phone = format!("010{n}");
     let no = format!("C{n}");
     let account = format!("97{n}01");
-    success(client.post(format!("{generator}/internal/v1/seed/customers")).json(&json!({"customers":[{"customer_no":no,"phone":phone,"name":"김수취","customer_type":"INDIVIDUAL","password":"pw-payees"}]}))).await;
-    let seeded = success(client.post(format!("{generator}/internal/v1/seed/accounts")).json(&json!({"accounts":[{"customer_no":no,"atm_pin":common::TEST_ATM_PIN,"account_no":account,"opening_balance":2000000}]}))).await;
+    success(client.post(format!("{generator}/internal/v1/seed/customers")).header("x-sim-token","sim-test").header("x-internal-token","internal-test").json(&json!({"customers":[{"customer_no":no,"phone":phone,"name":"김수취","customer_type":"INDIVIDUAL","password":"pw-payees"}]}))).await;
+    let seeded = success(client.post(format!("{generator}/internal/v1/seed/accounts")).header("x-sim-token","sim-test").header("x-internal-token","internal-test").json(&json!({"accounts":[{"customer_no":no,"atm_pin":common::TEST_ATM_PIN,"account_no":account,"opening_balance":2000000}]}))).await;
     (
         phone,
         account,
@@ -568,6 +652,8 @@ async fn channel_token(client: &reqwest::Client, generator: &str, scope: &str) -
     success(
         client
             .post(format!("{generator}/internal/v1/seed/counterparty_clients"))
+            .header("x-sim-token", "sim-test")
+            .header("x-internal-token", "internal-test")
             .json(
                 &json!({"counterparty_clients": [{"client_id": id, "client_secret": secret,
             "institution_code": "901", "scope": scope}]}),
@@ -577,6 +663,8 @@ async fn channel_token(client: &reqwest::Client, generator: &str, scope: &str) -
     let response = success(
         client
             .post(format!("{generator}/oauth/2.0/token"))
+            .header("x-sim-token", "sim-test")
+            .header("x-internal-token", "internal-test")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(format!(
                 "client_id={id}&client_secret={secret}&scope={scope}&grant_type=client_credentials"
@@ -603,6 +691,8 @@ async fn recording_proxy(
         let record = record.clone();
         async move {
             let (parts, body) = request.into_parts();
+            assert!(!parts.headers.contains_key("x-sim-token"));
+            assert!(!parts.headers.contains_key("x-internal-token"));
             let body = body.collect().await.unwrap().to_bytes();
             let response = client
                 .request(parts.method, url)
@@ -630,8 +720,8 @@ async fn recording_proxy(
 #[tokio::test]
 async fn core_and_service_processes_run_end_to_end() {
     let listeners =
-        std::array::from_fn::<_, 5, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-    let [rpc, core_metrics, public, generator, service_metrics] = listeners
+        std::array::from_fn::<_, 4, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [rpc, core_metrics, public, service_metrics] = listeners
         .each_ref()
         .map(|l| l.local_addr().unwrap().to_string());
     drop(listeners);
@@ -661,13 +751,14 @@ async fn core_and_service_processes_run_end_to_end() {
         bank_command("service", &service_logs)
             .env("SALTATION_CORE_RPC_URL", format!("http://{proxy_addr}"))
             .env("SALTATION_PUBLIC_ADDR", &public)
-            .env("SALTATION_GENERATOR_ADDR", &generator)
+            .env("SALTATION_SIM_TOKEN", "sim-test")
+            .env("SALTATION_INTERNAL_TOKEN", "internal-test")
             .env("SALTATION_METRICS_ADDR", service_metrics)
             .spawn()
             .unwrap(),
     );
     let public = format!("http://{public}");
-    let generator = format!("http://{generator}");
+    let generator = public.clone();
     let ready = format!("{public}/readyz");
     wait_for_ok(client.get(&ready)).await;
     let (phone, account, fin) = seed(&client, &generator).await;
@@ -686,7 +777,13 @@ async fn core_and_service_processes_run_end_to_end() {
             .bearer_auth(token)
             .json(&body)
     };
-    let clock = success(client.get(format!("{generator}/internal/v1/clock"))).await;
+    let clock = success(
+        client
+            .get(format!("{generator}/internal/v1/clock"))
+            .header("x-sim-token", "sim-test")
+            .header("x-internal-token", "internal-test"),
+    )
+    .await;
     let now =
         chrono::DateTime::parse_from_rfc3339(clock["business_time"].as_str().unwrap()).unwrap();
     let dt = now.format("%Y%m%d%H%M%S").to_string();
@@ -704,64 +801,13 @@ async fn core_and_service_processes_run_end_to_end() {
             common::bank_tran_id()
         )
     };
-    let generator_post =
-        |path: &str, body: Value| client.post(format!("{generator}{path}")).json(&body);
-    let terminal = format!("T{}", common::unique_digits(15));
-    success(generator_post(
-        "/internal/v1/seed/atm_terminals",
-        json!({"atm_terminals": [{"terminal_id": terminal, "region": "KR-11", "location": "서울",
-            "latitude": "37.566500", "longitude": "126.978000"}]}),
-    ))
-    .await;
-    let session = success(generator_post(
-        "/atm/v1/session",
-        json!({"terminal_id": terminal, "account_no": account, "pin": common::TEST_ATM_PIN}),
-    ))
-    .await;
-    let atm = session["atm_session_token"].as_str().unwrap();
-    let balance = || {
+    let generator_post = |path: &str, body: Value| {
         client
-            .get(format!("{generator}/atm/v1/balance"))
-            .bearer_auth(atm)
+            .post(format!("{generator}{path}"))
+            .header("x-sim-token", "sim-test")
+            .header("x-internal-token", "internal-test")
+            .json(&body)
     };
-    let request_id = common::new_id();
-    let response = balance()
-        .header("x-request-id", &request_id)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["balance"],
-        "2000000"
-    );
-    let completion = client
-        .post(format!("http://{rpc}/core/v1/requests/completed"))
-        .header("x-core-token", RPC_TOKEN)
-        .json(&json!({"request_id": request_id}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(completion["committed"], true);
-    for (op, amount, expected) in [
-        ("deposit", "500", "2000500"),
-        ("withdraw", "200", "2000300"),
-    ] {
-        let cash = success(
-            generator_post(
-                &format!("/atm/v1/cash/{op}"),
-                json!({"idempotency_key": common::unique_digits(20), "amount": amount}),
-            )
-            .bearer_auth(atm),
-        )
-        .await;
-        assert_eq!(cash["balance_after"], expected);
-    }
     let card = success(generator_post(
         "/internal/v1/seed/cards",
         json!({"cards": [{"account_no": account, "status": "ACTIVE"}]}),
@@ -804,7 +850,7 @@ async fn core_and_service_processes_run_end_to_end() {
     assert_eq!(inbound["res_list"][0]["bank_rsp_code"], "000");
     assert_eq!(
         success(get(&format!("/v2.0/account/balance/fin_num?{}", query()))).await["balance_amt"],
-        "2000323"
+        "2000023"
     );
     let mut channel_paths = Vec::new();
     while let Ok(path) = recorded.try_recv() {
@@ -817,13 +863,7 @@ async fn core_and_service_processes_run_end_to_end() {
     }
     assert_eq!(
         channel_paths,
-        [
-            "/core/v1/atm/balance",
-            "/core/v1/atm/cash",
-            "/core/v1/atm/cash",
-            "/core/v1/cards/payments",
-            "/core/v1/inbound/deposits"
-        ]
+        ["/core/v1/cards/payments", "/core/v1/inbound/deposits"]
     );
     success(post(
         "/v2.0/ext/payees",
@@ -880,7 +920,13 @@ async fn core_and_service_processes_run_end_to_end() {
             .find_map(|line| line.strip_prefix(prefix))
             .map(|value| value.parse::<u64>().unwrap())
     };
-    let clock_state = success(client.get(format!("{generator}/internal/v1/clock"))).await;
+    let clock_state = success(
+        client
+            .get(format!("{generator}/internal/v1/clock"))
+            .header("x-sim-token", "sim-test")
+            .header("x-internal-token", "internal-test"),
+    )
+    .await;
     if clock_state["mode"] == "BACKFILL" {
         let before = metric("bank_daily_close_runs_total ")
             .await
@@ -906,6 +952,8 @@ async fn core_and_service_processes_run_end_to_end() {
             success(
                 client
                     .post(format!("{generator}/internal/v1/clock/advance"))
+                    .header("x-sim-token", "sim-test")
+                    .header("x-internal-token", "internal-test")
                     .json(&json!({"seconds":86400})),
             )
         );
@@ -914,7 +962,13 @@ async fn core_and_service_processes_run_end_to_end() {
             transfer_status,
             StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
         ));
-        let updated = success(client.get(format!("{generator}/internal/v1/clock"))).await;
+        let updated = success(
+            client
+                .get(format!("{generator}/internal/v1/clock"))
+                .header("x-sim-token", "sim-test")
+                .header("x-internal-token", "internal-test"),
+        )
+        .await;
         let updated =
             chrono::DateTime::parse_from_rfc3339(updated["business_time"].as_str().unwrap())
                 .unwrap();
@@ -970,6 +1024,8 @@ async fn core_and_service_processes_run_end_to_end() {
     } else {
         let response = client
             .post(format!("{generator}/internal/v1/clock/advance"))
+            .header("x-sim-token", "sim-test")
+            .header("x-internal-token", "internal-test")
             .header("x-request-id", common::new_id())
             .json(&json!({"seconds":86400}))
             .send()

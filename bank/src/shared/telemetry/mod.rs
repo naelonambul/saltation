@@ -13,7 +13,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::EnvFilter;
 
-use crate::shared::context::{Listener, RequestContext};
+use crate::shared::context::RequestContext;
 use crate::shared::db::StatementStats;
 use crate::shared::outcome::IdentitySlot;
 
@@ -60,7 +60,13 @@ pub fn metrics_handle() -> PrometheusHandle {
 }
 
 /// Middleware: one `app.log` line and one latency observation per request.
-pub async fn request_log(listener: Listener, mut req: Request, next: Next) -> Response {
+pub async fn request_log(mut req: Request, next: Next) -> Response {
+    let ctx = req
+        .extensions()
+        .get::<RequestContext>()
+        .expect("ingress context");
+    let listener = ctx.listener;
+    let human = ctx.human;
     let started = Instant::now();
     let method = req.method().clone();
     let endpoint = req
@@ -102,7 +108,8 @@ pub async fn request_log(listener: Listener, mut req: Request, next: Next) -> Re
         target: "request",
         request_id,
         session_id,
-        listener = listener.as_str(),
+        listener = listener.event_label(),
+        human,
         method = %method,
         endpoint,
         status,

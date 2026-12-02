@@ -1,5 +1,3 @@
-//! Saltation bank server: three HTTP listeners over one Oracle pool.
-
 use std::net::SocketAddr;
 
 use anyhow::Context;
@@ -89,6 +87,16 @@ fn required(name: &str) -> anyhow::Result<String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let mut ingress = app::IngressAuth::new(
+        std::env::var("SALTATION_SIM_TOKEN").ok().as_deref(),
+        std::env::var("SALTATION_INTERNAL_TOKEN").ok().as_deref(),
+    )?;
+    ingress.trusted_proxy = std::env::var("SALTATION_TRUSTED_PROXY_IP")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.parse())
+        .transpose()
+        .context("invalid trusted proxy IP")?;
     let role = match std::env::var("SALTATION_ROLE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("all") => Role::All,
         Ok("core") => Role::Core,
@@ -191,6 +199,7 @@ async fn main() -> anyhow::Result<()> {
     };
     tracing::info!(maintenance_minutes, "daily maintenance window configured");
     let state = AppState {
+        ingress,
         db: db.clone(),
         clock,
         limits,
@@ -243,13 +252,8 @@ async fn main() -> anyhow::Result<()> {
     let public = serve(
         "public",
         addr("SALTATION_PUBLIC_ADDR", "0.0.0.0:8080")?,
-        app::public_router(state.clone()),
+        app::service_router(state),
     );
-    let generator = serve(
-        "generator",
-        addr("SALTATION_GENERATOR_ADDR", "0.0.0.0:8081")?,
-        app::generator_router(state.clone()),
-    );
-    tokio::try_join!(public, generator, metrics)?;
+    tokio::try_join!(public, metrics)?;
     Ok(())
 }

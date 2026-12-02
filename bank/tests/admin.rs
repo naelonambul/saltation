@@ -176,7 +176,7 @@ async fn seed_login_and_auth_boundaries() {
     let api = api().await;
     let analyst = format!("analyst_{}", new_id());
     let half = format!("rollback_{}", new_id());
-    assert_eq!(seed(&api.public, &analyst).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(seed(&api.public, &analyst).await.0, StatusCode::FORBIDDEN);
     assert_eq!(seed(&api.generator, &analyst).await.0, StatusCode::OK);
     let duplicate = call(
         &api.generator,

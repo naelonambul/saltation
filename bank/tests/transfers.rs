@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use bank::app;
+
 use bank::core_rpc::{self, CoreClient};
 use bank::shared::db::SqlStmt;
 use bank::sql_stmt;
@@ -158,7 +158,7 @@ async fn customer_mutations_work_over_core_rpc() {
     let mut service_state = api.state.clone();
     service_state.core_client =
         Some(CoreClient::new(format!("http://{core_addr}"), "test-core-secret").unwrap());
-    let service = app::generator_router(service_state);
+    let service = common::generator_router(service_state);
     let service_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let service_addr = service_listener.local_addr().unwrap();
     let service_server =
@@ -794,8 +794,8 @@ async fn external_transfers_payee_flags_and_configured_limit() {
     let mut state = common::state().await;
     state.limits.transfer_daily = 100;
     let api = Api {
-        public: bank::app::public_router(state.clone()),
-        generator: bank::app::generator_router(state.clone()),
+        public: bank::app::service_router(state.clone()),
+        generator: common::generator_router(state.clone()),
         state,
     };
     let sender = common::customer(&api, 1000).await;
@@ -881,8 +881,8 @@ async fn large_configured_limit_keeps_response_contract_valid() {
     let mut state = common::state().await;
     state.limits.transfer_daily = i64::MAX;
     let api = Api {
-        public: bank::app::public_router(state.clone()),
-        generator: bank::app::generator_router(state.clone()),
+        public: bank::app::service_router(state.clone()),
+        generator: common::generator_router(state.clone()),
         state,
     };
     let sender = common::customer(&api, 100).await;

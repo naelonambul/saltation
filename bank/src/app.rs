@@ -1,8 +1,3 @@
-//! Router composition per listener (spec: Bank listeners).
-//! - public: customer and admin routes, reached through the tunnel
-//! - generator: everything public plus internal (and later ATM, inbound)
-//! - metrics: `/metrics` only
-
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
@@ -24,8 +19,88 @@ const READY_PING: SqlStmt = SqlStmt {
     sql: "SELECT 1 FROM DUAL",
 };
 
+use argon2::password_hash::Output;
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Default)]
+pub struct IngressAuth {
+    sim: Option<Output>,
+    internal: Option<Output>,
+    pub trusted_proxy: Option<std::net::IpAddr>,
+}
+
+impl IngressAuth {
+    pub fn new(sim: Option<&str>, internal: Option<&str>) -> anyhow::Result<Self> {
+        let digest = |value: Option<&str>| {
+            value
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| Self::digest(v.as_bytes()))
+        };
+        let sim = digest(sim);
+        let internal = digest(internal);
+        anyhow::ensure!(
+            sim.is_none() || sim != internal,
+            "ingress credentials must differ"
+        );
+        Ok(Self {
+            sim,
+            internal,
+            trusted_proxy: None,
+        })
+    }
+
+    fn digest(value: &[u8]) -> Output {
+        Output::new(&Sha256::digest(value)).expect("SHA-256 digest length")
+    }
+
+    fn verify(
+        headers: &mut axum::http::HeaderMap,
+        name: &'static str,
+        expected: Option<&Output>,
+    ) -> bool {
+        let all = headers.get_all(name);
+        let mut values = all.iter();
+        let valid = values
+            .next()
+            .zip(expected)
+            .is_some_and(|(v, digest)| Self::digest(v.as_bytes()).eq(digest))
+            && values.next().is_none();
+        headers.remove(name);
+        valid
+    }
+}
+
+async fn ingress(State(auth): State<IngressAuth>, mut req: Request, next: Next) -> Response {
+    use axum::response::IntoResponse;
+    let control = req.uri().path().starts_with("/internal/v1/");
+    let sim = IngressAuth::verify(req.headers_mut(), "x-sim-token", auth.sim.as_ref());
+    let internal = IngressAuth::verify(
+        req.headers_mut(),
+        "x-internal-token",
+        auth.internal.as_ref(),
+    );
+    if control && !internal {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let listener = if sim {
+        Listener::Generator
+    } else {
+        Listener::Public
+    };
+    if let Some(proxy) = auth.trusted_proxy
+        && req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .is_some_and(|peer| peer.0.ip() == proxy)
+    {
+        req.extensions_mut().insert(context::TrustedProxy);
+    }
+    context::attach(listener, req, next).await
+}
+
 #[derive(Clone)]
 pub struct AppState {
+    pub ingress: IngressAuth,
     pub db: Db,
     pub clock: Clock,
     pub limits: crate::shared::limits::Limits,
@@ -72,7 +147,7 @@ fn public_routes() -> Router<AppState> {
         .merge(features::payees::router())
 }
 
-fn with_layers(router: Router<AppState>, listener: Listener, state: AppState) -> Router {
+fn with_layers(router: Router<AppState>, state: AppState) -> Router {
     router
         .fallback(
             |ctx: context::RequestContext, uri: axum::http::Uri| async move {
@@ -90,12 +165,9 @@ fn with_layers(router: Router<AppState>, listener: Listener, state: AppState) ->
             },
         )
         .layer(from_fn_with_state(state.clone(), operation_routes))
-        .layer(from_fn(move |req, next| {
-            telemetry::request_log(listener, req, next)
-        }))
-        .layer(from_fn(move |req, next| {
-            context::attach(listener, req, next)
-        }))
+        .layer(from_fn(telemetry::request_log))
+        .layer(cors())
+        .layer(from_fn_with_state(state.ingress.clone(), ingress))
         .with_state(state)
 }
 
@@ -145,22 +217,17 @@ fn cors() -> CorsLayer {
         .expose_headers([HeaderName::from_static("x-request-id")])
 }
 
-pub fn public_router(state: AppState) -> Router {
-    with_layers(public_routes(), Listener::Public, state).layer(cors())
-}
-
-pub fn generator_router(state: AppState) -> Router {
+pub fn service_router(state: AppState) -> Router {
+    let control = features::internal::router()
+        .merge(features::deposits::identity_router())
+        .merge(features::admin::seed_router())
+        .merge(features::cards::seed_router(features::cards::random_number))
+        .merge(features::password_reset::sms_router());
     with_layers(
         public_routes()
-            .merge(features::internal::router())
-            .merge(features::deposits::identity_router())
-            .merge(features::admin::seed_router())
-            .merge(features::cards::seed_router(features::cards::random_number))
             .merge(features::cards::payment_router())
-            .merge(features::password_reset::sms_router())
             .merge(features::inbound::router())
-            .merge(features::atm::router()),
-        Listener::Generator,
+            .merge(control),
         state,
     )
 }
@@ -192,5 +259,79 @@ async fn operation_routes(State(state): State<AppState>, req: Request, next: Nex
         next.run(req).await
     } else {
         context::operation(State(state), req, next).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn business_context_resolves_both_credentials_independently() {
+        let mut auth = IngressAuth::new(Some("sim"), Some("internal")).unwrap();
+        auth.trusted_proxy = Some("127.0.0.2".parse().unwrap());
+        let router = Router::new()
+            .route(
+                "/business",
+                get(
+                    |ctx: context::RequestContext, headers: axum::http::HeaderMap| async move {
+                        assert!(!headers.contains_key("x-sim-token"));
+                        assert!(!headers.contains_key("x-internal-token"));
+                        axum::Json(json!([
+                            ctx.listener.event_label(),
+                            ctx.human,
+                            ctx.ip,
+                            ctx.region,
+                            ctx.device_id
+                        ]))
+                    },
+                ),
+            )
+            .layer(from_fn_with_state(auth, ingress));
+        for peer in ["127.0.0.1", "127.0.0.2"] {
+            for sim in [false, true] {
+                for internal in [false, true] {
+                    let mut req = Request::builder()
+                        .uri("/business")
+                        .extension(ConnectInfo(
+                            format!("{peer}:1234")
+                                .parse::<std::net::SocketAddr>()
+                                .unwrap(),
+                        ))
+                        .header("cf-connecting-ip", "192.0.2.2")
+                        .header("cf-ipcountry", "KR")
+                        .header("x-sim-ip", "192.0.2.1")
+                        .header("x-sim-region", "US")
+                        .header("x-sim-device", "phone");
+                    if sim {
+                        req = req.header("x-sim-token", "sim");
+                    }
+                    if internal {
+                        req = req.header("x-internal-token", "internal");
+                    }
+                    let res = router
+                        .clone()
+                        .oneshot(req.body(Body::empty()).unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(res.status(), StatusCode::OK);
+                    let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+                    let expected = if sim {
+                        json!(["generator", false, "192.0.2.1", "US", "phone"])
+                    } else if peer == "127.0.0.2" {
+                        json!(["public", true, "192.0.2.2", "KR", null])
+                    } else {
+                        json!(["public", true, peer, null, null])
+                    };
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                        expected
+                    );
+                }
+            }
+        }
     }
 }

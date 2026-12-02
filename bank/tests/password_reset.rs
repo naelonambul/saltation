@@ -52,7 +52,7 @@ async fn code(api: &Api, phone: &str) -> String {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::FORBIDDEN);
     chrono::DateTime::parse_from_rfc3339(body["occurred_at"].as_str().unwrap()).unwrap();
     let code = body["code"].as_str().unwrap();
     assert_eq!(body["phone"], phone);

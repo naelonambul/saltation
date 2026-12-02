@@ -69,8 +69,21 @@ pub async fn state() -> AppState {
         limits: Default::default(),
         core_client: None,
         core_rpc_token: None,
+        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
     }
+}
+
+pub fn generator_router(state: AppState) -> Router {
+    app::service_router(state).layer(axum::middleware::from_fn(
+        |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+            req.headers_mut()
+                .insert("x-sim-token", "sim-test".parse().unwrap());
+            req.headers_mut()
+                .insert("x-internal-token", "internal-test".parse().unwrap());
+            next.run(req).await
+        },
+    ))
 }
 
 pub struct Api {
@@ -82,8 +95,8 @@ pub struct Api {
 pub async fn api() -> Api {
     let state = state().await;
     Api {
-        public: app::public_router(state.clone()),
-        generator: app::generator_router(state.clone()),
+        public: app::service_router(state.clone()),
+        generator: generator_router(state.clone()),
         state,
     }
 }

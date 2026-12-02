@@ -1009,8 +1009,8 @@ async fn daily_maintenance_window(api: &Api) {
 
     let mut maint_state = api.state.clone();
     maint_state.maintenance_minutes = 30;
-    let maint_public = app::public_router(maint_state.clone());
-    let maint_gen = app::generator_router(maint_state);
+    let maint_public = app::service_router(maint_state.clone());
+    let maint_gen = common::generator_router(maint_state);
 
     let now = api.state.clock.state().await.expect("clock").business_time;
     let next_day = business_date(now).succ_opt().expect("next day");
@@ -1297,11 +1297,12 @@ async fn backfill_sequence() {
         limits: Default::default(),
         core_client: None,
         core_rpc_token: None,
+        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
     };
     let api = Api {
-        public: app::public_router(state.clone()),
-        generator: app::generator_router(state.clone()),
+        public: app::service_router(state.clone()),
+        generator: common::generator_router(state.clone()),
         state,
     };
     starts_in_backfill(&api).await;

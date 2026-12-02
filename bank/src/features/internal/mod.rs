@@ -41,6 +41,12 @@ const MAX_BATCH: usize = 500;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
+            "/internal/v1/sim/preflight",
+            get(|ctx: RequestContext| async move {
+                Json(json!({"listener":ctx.listener.event_label(),"human":ctx.human}))
+            }),
+        )
+        .route(
             "/internal/v1/seed/counterparty_clients",
             post(seed_counterparty_clients),
         )

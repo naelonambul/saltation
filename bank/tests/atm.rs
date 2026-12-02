@@ -91,8 +91,26 @@ async fn event_watermark() -> String {
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+fn atm_fixture(state: bank::app::AppState) -> axum::Router {
+    use bank::shared::context;
+    let atm = bank::features::atm::router()
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            context::operation,
+        ))
+        .layer(axum::middleware::from_fn(
+            bank::shared::telemetry::request_log,
+        ))
+        .layer(axum::middleware::from_fn(|req, next| {
+            context::attach(context::Listener::Generator, req, next)
+        }))
+        .with_state(state.clone());
+    common::generator_router(state).merge(atm)
+}
+
 async fn live() -> Api {
-    let api = common::api().await;
+    let mut api = common::api().await;
+    api.generator = atm_fixture(api.state.clone());
     if std::env::var("SALTATION_TEST_EXPECT_LIVE").as_deref() == Ok("1") {
         assert_eq!(
             api.state.clock.state().await.expect("clock state").mode,
@@ -1041,8 +1059,8 @@ fn custom_limits(api: &Api, per: i64, daily: i64) -> Api {
     state.limits.atm_withdraw = per;
     state.limits.atm_withdraw_daily = daily;
     Api {
-        generator: bank::app::generator_router(state.clone()),
-        public: bank::app::public_router(state.clone()),
+        generator: atm_fixture(state.clone()),
+        public: bank::app::service_router(state.clone()),
         state,
     }
 }

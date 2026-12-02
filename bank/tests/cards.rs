@@ -77,9 +77,7 @@ fn fixed(api: &Api, sequence: Vec<String>) -> (Router, Arc<AtomicUsize>) {
             .expect("number sequence exhausted"))
     })
     .layer(from_fn_with_state(api.state.clone(), context::operation))
-    .layer(from_fn(|req, next| {
-        telemetry::request_log(Listener::Generator, req, next)
-    }))
+    .layer(from_fn(telemetry::request_log))
     .layer(from_fn(|req, next| {
         context::attach(Listener::Generator, req, next)
     }))
@@ -163,7 +161,7 @@ async fn thousand_unique_cards_blocked_status_order_and_no_events() {
     assert_eq!(count(&api, &b.account).await, 500);
     assert_eq!(
         seed(&api.public, vec![row(&a.account, "ACTIVE")]).await.0,
-        StatusCode::NOT_FOUND
+        StatusCode::FORBIDDEN
     );
 }
 #[tokio::test]
