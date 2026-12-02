@@ -1,0 +1,132 @@
+openapi: 3.0.3
+info: {title: Saltation MyData, version: "1.0"}
+security: [{bearerAuth: []}]
+paths:
+  /mydata/v1/institutions:
+    get:
+      summary: Read institutions with inquiry scope
+      responses:
+        "200":
+          description: Successful inquiry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  institution_code: {type: string, enum: ["998"]}
+                  institution_name: {type: string, enum: [살테이션은행]}
+                  institution_type: {type: string, enum: [SALTATION]}
+                  services: {type: array, items: {type: string, enum: [DEMAND, TERM, LOAN, INSTALLMENT, INSURANCE]}}
+                  products:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        product_id: {type: integer, format: int64}
+                        product_type: {type: string}
+                        name: {type: string}
+                        terms_id: {type: integer, format: int64}
+                        version: {type: integer, format: int64}
+                        term_months: {type: integer, format: int64, nullable: true}
+                        min_amount: {type: integer, format: int64}
+                        max_amount: {type: integer, format: int64}
+                        early_close_ok: {type: boolean}
+        "401": {description: Authentication required}
+        "403": {description: Inquiry scope required}
+  /mydata/v1/accounts:
+    get:
+      summary: Read accounts with inquiry scope
+      responses:
+        "200":
+          description: Successful inquiry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  institution_code: {type: string, enum: ["998"]}
+                  institution_name: {type: string, enum: [살테이션은행]}
+                  accounts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        account_no: {type: string}
+                        subtype: {type: string}
+                        status: {type: string}
+                        product_name: {type: string}
+                        balance_amt: {type: integer, format: int64}
+                        withdrawable_amt: {type: integer, format: int64}
+                  installments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        contract_no: {type: string}
+                        linked_account_no: {type: string}
+                        status: {type: string}
+                        principal: {type: integer, format: int64}
+                        remaining_principal: {type: integer, format: int64}
+                        installment_count: {type: integer, format: int64}
+                        opened_at: {type: string}
+                        balance_amt: {type: integer, format: int64}
+                        withdrawable_amt: {type: integer, format: int64}
+                  insurances:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        policy_no: {type: string}
+                        linked_account_no: {type: string}
+                        product_code: {type: string}
+                        status: {type: string}
+                        monthly_premium: {type: integer, format: int64}
+                        coverage_limit: {type: integer, format: int64}
+                        total_paid_claims: {type: integer, format: int64}
+                        opened_at: {type: string}
+                        balance_amt: {type: integer, format: int64}
+                        withdrawable_amt: {type: integer, format: int64}
+        "401": {description: Authentication required}
+        "403": {description: Inquiry scope required}
+  /mydata/v1/accounts/{account_no}/transactions:
+    get:
+      summary: Read transactions with inquiry scope
+      parameters:
+        - {name: account_no, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 16, pattern: "^[0-9]{1,16}$"}}
+        - {name: from_date, in: query, schema: {type: string, format: date}}
+        - {name: to_date, in: query, schema: {type: string, format: date}}
+        - {name: before_seq, in: query, schema: {type: integer, format: int64}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, minimum: 1, maximum: 100}}
+      responses:
+        "200":
+          description: Successful inquiry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  institution_code: {type: string, enum: ["998"]}
+                  account_no: {type: string}
+                  next_before_seq: {type: integer, format: int64, nullable: true}
+                  transactions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        seq: {type: integer, format: int64}
+                        transfer_id: {type: integer, format: int64}
+                        transfer_kind: {type: string}
+                        channel: {type: string}
+                        inout_type: {type: string}
+                        tran_type: {type: string}
+                        tran_amt: {type: integer, format: int64}
+                        balance_after_amt: {type: integer, format: int64}
+                        print_content: {type: string, nullable: true}
+                        occurred_at: {type: string}
+        "401": {description: Authentication required}
+        "403": {description: Inquiry scope required}
+        "400": {description: Invalid query (A0002)}
+        "404": {description: Owned account not found}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}

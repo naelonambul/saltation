@@ -1,0 +1,462 @@
+---
+openapi: 3.0.3
+info:
+  title: Saltation Insurance
+  version: '1.0'
+security:
+- bearerAuth: []
+paths:
+  "/insurance/v1/policies":
+    post:
+      summary: Enroll a policy
+      description: Requires transfer scope.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Issued"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource not found
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting operation or rejected movement
+        '422':
+          description: Malformed request fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Enroll"
+    get:
+      summary: List owned policies
+      description: Requires inquiry scope.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Policies"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+  "/insurance/v1/policies/{policy_no}":
+    parameters:
+    - name: policy_no
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      summary: Read policy, bills and claims
+      description: Requires inquiry scope.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Detail"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource not found
+  "/insurance/v1/policies/{policy_no}/premiums/pay":
+    parameters:
+    - name: policy_no
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      summary: Pay earliest due premium
+      description: Requires transfer scope.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Paid"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource not found
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting operation or rejected movement
+        '422':
+          description: Malformed request fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Pay"
+  "/insurance/v1/policies/{policy_no}/claims":
+    parameters:
+    - name: policy_no
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      summary: Decide claim and settle approved amount
+      description: Requires transfer scope.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Decision"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource not found
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting operation or rejected movement
+        '422':
+          description: Malformed request fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ClaimRequest"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Enroll:
+      type: object
+      required:
+      - idempotency_key
+      - linked_account_no
+      - product_code
+      - monthly_premium
+      - coverage_limit
+      - term_months
+      properties:
+        idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[ -~]+$"
+        linked_account_no:
+          type: string
+          minLength: 1
+          maxLength: 16
+          pattern: "^[0-9]{1,16}$"
+        product_code:
+          type: string
+          enum:
+          - LIFE
+          - HEALTH
+          - PROPERTY
+        monthly_premium:
+          type: integer
+          format: int64
+          minimum: 10000
+          maximum: 5000000
+        coverage_limit:
+          type: integer
+          format: int64
+          minimum: 1000000
+          maximum: 500000000
+        term_months:
+          type: integer
+          format: int64
+          minimum: 12
+          maximum: 120
+    Pay:
+      type: object
+      required:
+      - idempotency_key
+      properties:
+        idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[ -~]+$"
+        billing_seq:
+          type: integer
+          format: int64
+          minimum: 1
+    ClaimRequest:
+      type: object
+      required:
+      - idempotency_key
+      - claim_type
+      - incident_date
+      - claim_amount
+      properties:
+        idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[ -~]+$"
+        claim_type:
+          type: string
+          minLength: 1
+          maxLength: 24
+        incident_date:
+          type: string
+          format: date
+        claim_amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 500000000
+    Issued:
+      type: object
+      required:
+      - policy_no
+      - opened_at
+      - institution_code
+      properties:
+        policy_no:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+        institution_code:
+          type: string
+          enum:
+          - '998'
+    Policy:
+      type: object
+      required:
+      - policy_no
+      - opened_at
+      - institution_code
+      - linked_account_no
+      - product_code
+      - monthly_premium
+      - coverage_limit
+      - term_months
+      - status
+      - total_paid_claims
+      - maturity_date
+      properties:
+        policy_no:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+        institution_code:
+          type: string
+          enum:
+          - '998'
+        linked_account_no:
+          type: string
+          minLength: 1
+          maxLength: 16
+          pattern: "^[0-9]{1,16}$"
+        product_code:
+          type: string
+          enum:
+          - LIFE
+          - HEALTH
+          - PROPERTY
+        monthly_premium:
+          type: integer
+          format: int64
+          minimum: 10000
+          maximum: 5000000
+        coverage_limit:
+          type: integer
+          format: int64
+          minimum: 1000000
+          maximum: 500000000
+        term_months:
+          type: integer
+          format: int64
+          minimum: 12
+          maximum: 120
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - CLOSED
+        total_paid_claims:
+          type: integer
+          format: int64
+        maturity_date:
+          type: string
+          format: date
+    Bill:
+      type: object
+      required:
+      - billing_seq
+      - status
+      - amount
+      - due_date
+      - paid_at
+      - transfer_id
+      properties:
+        billing_seq:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+          - DUE
+          - PAID
+        amount:
+          type: integer
+          format: int64
+          minimum: 10000
+          maximum: 5000000
+        due_date:
+          type: string
+          format: date
+        paid_at:
+          type: string
+          format: date-time
+          nullable: true
+        transfer_id:
+          type: integer
+          format: int64
+          nullable: true
+    Paid:
+      type: object
+      required:
+      - policy_no
+      - billing_seq
+      - paid_at
+      properties:
+        policy_no:
+          type: string
+        billing_seq:
+          type: integer
+          format: int64
+        paid_at:
+          type: string
+          format: date-time
+    Decision:
+      type: object
+      required:
+      - claim_no
+      - status
+      - approved_amount
+      - rejection_reason
+      - claim_decided_at
+      - bank_settled_at
+      properties:
+        claim_no:
+          type: string
+        status:
+          type: string
+          enum:
+          - APPROVED
+          - REJECTED
+        approved_amount:
+          type: integer
+          format: int64
+        rejection_reason:
+          type: string
+          nullable: true
+        claim_decided_at:
+          type: string
+          format: date-time
+        bank_settled_at:
+          type: string
+          format: date-time
+          nullable: true
+    Claim:
+      type: object
+      required:
+      - claim_no
+      - status
+      - approved_amount
+      - rejection_reason
+      - claim_decided_at
+      - bank_settled_at
+      - claim_type
+      - incident_date
+      - claim_amount
+      - transfer_id
+      properties:
+        claim_no:
+          type: string
+        status:
+          type: string
+          enum:
+          - APPROVED
+          - REJECTED
+        approved_amount:
+          type: integer
+          format: int64
+        rejection_reason:
+          type: string
+          nullable: true
+        claim_decided_at:
+          type: string
+          format: date-time
+        bank_settled_at:
+          type: string
+          format: date-time
+          nullable: true
+        claim_type:
+          type: string
+          minLength: 1
+          maxLength: 24
+        incident_date:
+          type: string
+          format: date
+        claim_amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 500000000
+        transfer_id:
+          type: integer
+          format: int64
+          nullable: true
+    Policies:
+      type: object
+      required:
+      - policies
+      properties:
+        policies:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Policy"
+    Detail:
+      type: object
+      required:
+      - policy
+      - bills
+      - claims
+      properties:
+        policy:
+          "$ref": "#/components/schemas/Policy"
+        bills:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Bill"
+        claims:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Claim"

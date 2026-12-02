@@ -163,6 +163,9 @@ async fn main() -> anyhow::Result<()> {
             bank::features::atm::AtmSessionExpiryJob,
         ));
         registry.register(std::sync::Arc::new(bank::features::deposits::MaturityJob));
+        registry.register(std::sync::Arc::new(
+            bank::features::installment::InstallmentOverdueJob,
+        ));
         for job in bank::features::accounts_lifecycle::jobs() {
             registry.register(job);
         }
