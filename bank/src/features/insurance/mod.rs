@@ -1,0 +1,587 @@
+pub(crate) fn decide_claim(
+    policy_status: &str,
+    coverage_limit: i64,
+    total_paid_claims: i64,
+    claim_amount: i64,
+) -> (bool, i64, Option<&'static str>) {
+    if policy_status != "ACTIVE" {
+        return (false, 0, Some("POLICY_NOT_ACTIVE"));
+    }
+    if claim_amount <= 0 || total_paid_claims.saturating_add(claim_amount) > coverage_limit {
+        return (false, 0, Some("COVERAGE_LIMIT_EXCEEDED"));
+    }
+    (true, claim_amount, None)
+}
+
+const ACCOUNT: SqlStmt = crate::sql_stmt!("insurance.account", "sql/account.sql");
+const BILL: SqlStmt = crate::sql_stmt!("insurance.bill", "sql/bill.sql");
+const BILLS: SqlStmt = crate::sql_stmt!("insurance.bills", "sql/bills.sql");
+const CLAIM: SqlStmt = crate::sql_stmt!("insurance.claim", "sql/claim.sql");
+const CLAIMS: SqlStmt = crate::sql_stmt!("insurance.claims", "sql/claims.sql");
+const DUE: SqlStmt = crate::sql_stmt!("insurance.due", "sql/due.sql");
+const FINISH: SqlStmt = crate::sql_stmt!("insurance.finish", "sql/finish.sql");
+const INSERT_POLICY: SqlStmt = crate::sql_stmt!("insurance.insert_policy", "sql/insert_policy.sql");
+const LOCK_POLICY: SqlStmt = crate::sql_stmt!("insurance.lock_policy", "sql/lock_policy.sql");
+const NEXT: SqlStmt = crate::sql_stmt!("insurance.next", "sql/next.sql");
+const OPERATION: SqlStmt = crate::sql_stmt!("insurance.operation", "sql/operation.sql");
+const PAY: SqlStmt = crate::sql_stmt!("insurance.pay", "sql/pay.sql");
+const PENDING: SqlStmt = crate::sql_stmt!("insurance.pending", "sql/pending.sql");
+const POLICIES: SqlStmt = crate::sql_stmt!("insurance.policies", "sql/policies.sql");
+const POLICY: SqlStmt = crate::sql_stmt!("insurance.policy", "sql/policy.sql");
+const RESERVE: SqlStmt = crate::sql_stmt!("insurance.reserve", "sql/reserve.sql");
+const TOTAL: SqlStmt = crate::sql_stmt!("insurance.total", "sql/total.sql");
+use crate::{
+    app::AppState,
+    core_rpc::movements::{
+        CallerKind, MovementCommand, MovementError, MovementKind, MovementReason, MovementStatus,
+    },
+    shared::{
+        api::{self, ApiError, codes, fields::BANK_CODE},
+        auth::{AuthCustomer, hex},
+        context::{BusinessTime, RequestContext},
+        db::{DbError, Session, SqlStmt, ToSql},
+        product_movement,
+        telemetry::RequestStats,
+    },
+};
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+use chrono::{DateTime, FixedOffset, Months, NaiveDate};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+type Time = DateTime<FixedOffset>;
+type Reply = Result<Response, ApiError>;
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/insurance/v1/policies", get(list).post(enroll))
+        .route("/insurance/v1/policies/{policy_no}", get(detail))
+        .route("/insurance/v1/policies/{policy_no}/premiums/pay", post(pay))
+        .route("/insurance/v1/policies/{policy_no}/claims", post(claim))
+}
+fn require(ctx: &RequestContext, who: &AuthCustomer, scope: &str) -> Result<(), ApiError> {
+    if who.has_scope(scope) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            ctx,
+            StatusCode::FORBIDDEN,
+            codes::UNAUTHORIZED,
+            "Insufficient scope",
+        ))
+    }
+}
+fn problem(ctx: &RequestContext, status: StatusCode) -> ApiError {
+    ApiError::new(
+        ctx,
+        status,
+        if status == StatusCode::NOT_FOUND {
+            codes::NOT_FOUND
+        } else {
+            codes::INVALID_PARAMETER
+        },
+        status.canonical_reason().unwrap_or("Insurance error"),
+    )
+}
+fn database(ctx: &RequestContext, e: DbError) -> ApiError {
+    tracing::error!(request_id=%ctx.request_id,error=%e,"insurance database error");
+    if matches!(e, DbError::Busy) {
+        ApiError::busy(ctx)
+    } else {
+        ApiError::internal(ctx)
+    }
+}
+fn parse(s: String) -> Result<Value, DbError> {
+    serde_json::from_str(&s).map_err(|e| DbError::Config(e.to_string()))
+}
+fn rows(s: &mut Session, q: &SqlStmt, p: &[&dyn ToSql]) -> Result<Vec<Value>, DbError> {
+    s.query_all::<String>(q, p)?
+        .into_iter()
+        .map(parse)
+        .collect()
+}
+async fn list(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Extension(stats): Extension<RequestStats>,
+    who: AuthCustomer,
+) -> Reply {
+    require(&ctx, &who, "inquiry")?;
+    let policies = state
+        .db
+        .run_in(&stats, move |s| rows(s, &POLICIES, &[&who.customer_id]))
+        .await
+        .map_err(|e| database(&ctx, e))?;
+    Ok(api::ok(&ctx, json!({"policies":policies})))
+}
+async fn detail(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Extension(stats): Extension<RequestStats>,
+    who: AuthCustomer,
+    Path(no): Path<String>,
+) -> Reply {
+    require(&ctx, &who, "inquiry")?;
+    let body = state
+        .db
+        .run_in(&stats, move |s| {
+            let p: &[&dyn ToSql] = &[&who.customer_id, &no];
+            let Some(policy) = rows(s, &POLICY, p)?.pop() else {
+                return Ok(None);
+            };
+            Ok(Some(
+                json!({"policy":policy,"bills":rows(s,&BILLS,p)?,"claims":rows(s,&CLAIMS,p)?}),
+            ))
+        })
+        .await
+        .map_err(|e| database(&ctx, e))?
+        .ok_or_else(|| problem(&ctx, StatusCode::NOT_FOUND))?;
+    Ok(api::ok(&ctx, body))
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Enrollment {
+    idempotency_key: String,
+    linked_account_no: String,
+    product_code: String,
+    monthly_premium: i64,
+    coverage_limit: i64,
+    term_months: u32,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Payment {
+    idempotency_key: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    idempotency_key: String,
+    claim_type: String,
+    incident_date: NaiveDate,
+    claim_amount: i64,
+}
+#[derive(Clone, Serialize)]
+enum Action {
+    Enroll(Enrollment),
+    Premium(Payment),
+    Claim(Claim),
+}
+fn digest(op: &str, customer: i64, policy: Option<i64>, key: &str) -> String {
+    let tuple = match policy {
+        Some(id) => json!(["insurance", op, customer, id, key]),
+        None => json!(["insurance", op, customer, key]),
+    };
+    hex(&Sha256::digest(tuple.to_string()))
+}
+struct Prepared {
+    key: String,
+    no: String,
+    reference: String,
+    account: String,
+    id: i64,
+    seq: i64,
+    term: i64,
+    amount: i64,
+    reason: Option<&'static str>,
+    decided: Time,
+}
+enum Start {
+    Run(Prepared),
+    Replay(Value),
+    Error(StatusCode),
+}
+type PolicyRow = (i64, String, String, i64, i64, i64, i64);
+impl Action {
+    fn key(&self) -> &str {
+        match self {
+            Self::Enroll(x) => &x.idempotency_key,
+            Self::Premium(x) => &x.idempotency_key,
+            Self::Claim(x) => &x.idempotency_key,
+        }
+    }
+    fn valid(&self) -> bool {
+        let key = self.key();
+        (1..=64).contains(&key.len())
+            && key.bytes().all(|b| (32..=126).contains(&b))
+            && match self {
+                Self::Enroll(x) => {
+                    (1..=16).contains(&x.linked_account_no.len())
+                        && x.linked_account_no.bytes().all(|b| b.is_ascii_digit())
+                        && matches!(x.product_code.as_str(), "LIFE" | "HEALTH" | "PROPERTY")
+                        && (10000..=5000000).contains(&x.monthly_premium)
+                        && (1000000..=500000000).contains(&x.coverage_limit)
+                        && (12..=120).contains(&x.term_months)
+                }
+                Self::Claim(x) => {
+                    !x.claim_type.trim().is_empty()
+                        && x.claim_type.chars().count() <= 24
+                        && (1..=500000000).contains(&x.claim_amount)
+                }
+                Self::Premium(_) => true,
+            }
+    }
+    fn prepare(&self, s: &mut Session, c: i64, no: String, now: Time) -> Result<Start, DbError> {
+        let mut p = match self {
+            Self::Enroll(x) => {
+                let Some(id) = s.query_opt(&ACCOUNT, &[&c, &x.linked_account_no])? else {
+                    return Ok(Start::Error(StatusCode::NOT_FOUND));
+                };
+                let key = digest("enroll", c, None, self.key());
+                let no = format!("POL{}", &key[..16]);
+                Prepared {
+                    key,
+                    reference: no.clone(),
+                    no,
+                    account: x.linked_account_no.clone(),
+                    id,
+                    seq: 1,
+                    term: x.term_months.into(),
+                    amount: x.monthly_premium,
+                    reason: None,
+                    decided: now,
+                }
+            }
+            _ => {
+                let Some((id, account, status, limit, total, premium, term)) =
+                    s.query_opt::<PolicyRow>(&LOCK_POLICY, &[&c, &no])?
+                else {
+                    return Ok(Start::Error(StatusCode::NOT_FOUND));
+                };
+                let (op, amount, reason) = match self {
+                    Self::Claim(x) => {
+                        let (_, amount, reason) =
+                            decide_claim(&status, limit, total, x.claim_amount);
+                        ("claim", amount, reason)
+                    }
+                    _ => ("premium", premium, None),
+                };
+                let key = digest(op, c, Some(id), self.key());
+                let reference = if op == "claim" {
+                    format!("CLM{}", &key[..16])
+                } else {
+                    no.clone()
+                };
+                Prepared {
+                    key,
+                    no,
+                    reference,
+                    account,
+                    id,
+                    seq: 0,
+                    term,
+                    amount,
+                    reason,
+                    decided: now,
+                }
+            }
+        };
+        let body = json!(self).to_string();
+        let saved = s.query_opt::<(String, Time, Option<String>)>(&OPERATION, &[&p.key])?;
+        if let Some((prior, ts, result)) = &saved {
+            if prior != &body {
+                return Ok(Start::Error(StatusCode::CONFLICT));
+            }
+            if let Some(result) = result {
+                return Ok(Start::Replay(parse(result.clone())?));
+            }
+            p.decided = *ts;
+        }
+        if matches!(self, Self::Premium(_)) {
+            let Some(seq) = s.query_row::<Option<i64>>(&DUE, &[&p.id])? else {
+                return Ok(Start::Error(StatusCode::CONFLICT));
+            };
+            p.seq = seq;
+        }
+        if saved.is_none() {
+            if s.query_opt::<String>(&PENDING, &[&p.no])?.is_some() {
+                return Ok(Start::Error(StatusCode::CONFLICT));
+            }
+            s.execute(&RESERVE, &[&p.key, &p.no, &body, &now])?;
+        }
+        s.commit()?;
+        Ok(Start::Run(p))
+    }
+}
+async fn process(
+    state: AppState,
+    ctx: RequestContext,
+    stats: RequestStats,
+    who: AuthCustomer,
+    now: Time,
+    no: String,
+    action: Action,
+) -> Reply {
+    require(&ctx, &who, "transfer")?;
+    if !action.valid() {
+        return Err(problem(&ctx, StatusCode::BAD_REQUEST));
+    }
+    let c = who.customer_id;
+    let request = action.clone();
+    let start = state
+        .db
+        .run_in(&stats, move |s| request.prepare(s, c, no, now))
+        .await
+        .map_err(|e| database(&ctx, e))?;
+    let p = match start {
+        Start::Run(p) => p,
+        Start::Error(code) => return Err(problem(&ctx, code)),
+        Start::Replay(value) => return respond(&ctx, value),
+    };
+    let credit = matches!(action, Action::Claim(_));
+    let movement = if p.amount > 0 {
+        let command = MovementCommand {
+            ctx: ctx.clone(),
+            now: p.decided,
+            amount: p.amount,
+            kind: if credit {
+                MovementKind::Credit
+            } else {
+                MovementKind::Debit
+            },
+            reason: if credit {
+                MovementReason::InsuranceClaimPayout
+            } else {
+                MovementReason::InsurancePremium
+            },
+            source_account_no: (!credit).then(|| p.account.clone()),
+            target_account_no: credit.then(|| p.account.clone()),
+            product_domain: "insurance".into(),
+            product_ref: p.reference.clone(),
+            idempotency_key: p.key.clone(),
+            caller_kind: CallerKind::ProductService,
+            caller_id: "insurance-service".into(),
+            print_content: None,
+        };
+        Some(
+            product_movement::execute(&state, &stats, command)
+                .await
+                .map_err(|e| match e {
+                    MovementError::Db(e) => database(&ctx, e),
+                    MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
+                    MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
+                })?
+                .record,
+        )
+    } else {
+        None
+    };
+    let body = state
+        .db
+        .run_in(&stats, move |s| finish(s, c, &action, &p, movement))
+        .await
+        .map_err(|e| database(&ctx, e))?;
+    respond(&ctx, body)
+}
+fn finish(
+    s: &mut Session,
+    c: i64,
+    action: &Action,
+    p: &Prepared,
+    movement: Option<crate::core_rpc::movements::MovementRecord>,
+) -> Result<Value, DbError> {
+    if matches!(action, Action::Enroll(_)) {
+        s.query_row::<i64>(&ACCOUNT, &[&c, &p.account])?;
+    } else {
+        s.query_row::<PolicyRow>(&LOCK_POLICY, &[&c, &p.no])?;
+    }
+    let (_, _, saved): (String, Time, Option<String>) = s.query_row(&OPERATION, &[&p.key])?;
+    if let Some(saved) = saved {
+        return parse(saved);
+    }
+    let settled = movement.as_ref().map(|r| r.occurred_at);
+    let transfer = movement.as_ref().and_then(|r| r.transfer_id);
+    let body = if movement
+        .as_ref()
+        .is_some_and(|r| r.status == MovementStatus::Rejected)
+    {
+        json!({"movement_rejected":true})
+    } else {
+        match action {
+            Action::Enroll(x) => {
+                let opened =
+                    settled.ok_or_else(|| DbError::Config("missing premium settlement".into()))?;
+                let date = opened.date_naive();
+                let later = |months| {
+                    date.checked_add_months(Months::new(months))
+                        .map(|d| d.to_string())
+                        .ok_or_else(|| DbError::Config("unsupported policy date".into()))
+                };
+                s.execute(
+                    &INSERT_POLICY,
+                    &[
+                        &p.no,
+                        &BANK_CODE,
+                        &c,
+                        &p.id,
+                        &p.account,
+                        &x.product_code,
+                        &p.amount,
+                        &x.coverage_limit,
+                        &p.term,
+                        &x.idempotency_key,
+                        &opened,
+                        &later(x.term_months)?,
+                    ],
+                )?;
+                s.execute(
+                    &BILL,
+                    &[
+                        &1_i64,
+                        &date.to_string(),
+                        &"PAID",
+                        &Some(x.idempotency_key.as_str()),
+                        &transfer,
+                        &settled,
+                        &p.no,
+                    ],
+                )?;
+                s.execute(
+                    &BILL,
+                    &[
+                        &2_i64,
+                        &later(1)?,
+                        &"DUE",
+                        &None::<String>,
+                        &None::<i64>,
+                        &None::<Time>,
+                        &p.no,
+                    ],
+                )?;
+                json!({"policy_no":p.no,"institution_code":BANK_CODE,"opened_at":opened})
+            }
+            Action::Premium(x) => {
+                s.execute(
+                    &PAY,
+                    &[&x.idempotency_key, &transfer, &settled, &p.id, &p.seq],
+                )?;
+                if p.seq < p.term {
+                    s.execute(&NEXT, &[&p.id, &p.seq])?;
+                }
+                json!({"policy_no":p.no,"billing_seq":p.seq,"paid_at":settled})
+            }
+            Action::Claim(x) => {
+                let status = if p.reason.is_none() {
+                    "APPROVED"
+                } else {
+                    "REJECTED"
+                };
+                s.execute(
+                    &CLAIM,
+                    &[
+                        &p.reference,
+                        &p.id,
+                        &c,
+                        &x.claim_type,
+                        &x.incident_date.to_string(),
+                        &x.claim_amount,
+                        &p.amount,
+                        &status,
+                        &p.reason,
+                        &x.idempotency_key,
+                        &transfer,
+                        &p.decided,
+                        &settled,
+                    ],
+                )?;
+                if p.amount > 0 {
+                    s.execute(&TOTAL, &[&p.amount, &p.id])?;
+                }
+                json!({"claim_no":p.reference,"status":status,"approved_amount":p.amount,"rejection_reason":p.reason,"claim_decided_at":p.decided,"bank_settled_at":settled})
+            }
+        }
+    };
+    s.execute(&FINISH, &[&body.to_string(), &p.key])?;
+    s.commit()?;
+    Ok(body)
+}
+fn respond(ctx: &RequestContext, body: Value) -> Reply {
+    if body.get("movement_rejected").is_some() {
+        Err(problem(ctx, StatusCode::CONFLICT))
+    } else {
+        Ok(api::ok(ctx, body))
+    }
+}
+async fn enroll(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Extension(stats): Extension<RequestStats>,
+    who: AuthCustomer,
+    BusinessTime(now): BusinessTime,
+    Json(x): Json<Enrollment>,
+) -> Reply {
+    process(
+        state,
+        ctx,
+        stats,
+        who,
+        now,
+        String::new(),
+        Action::Enroll(x),
+    )
+    .await
+}
+async fn pay(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Extension(stats): Extension<RequestStats>,
+    who: AuthCustomer,
+    BusinessTime(now): BusinessTime,
+    Path(no): Path<String>,
+    Json(x): Json<Payment>,
+) -> Reply {
+    process(state, ctx, stats, who, now, no, Action::Premium(x)).await
+}
+async fn claim(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Extension(stats): Extension<RequestStats>,
+    who: AuthCustomer,
+    BusinessTime(now): BusinessTime,
+    Path(no): Path<String>,
+    Json(x): Json<Claim>,
+) -> Reply {
+    process(state, ctx, stats, who, now, no, Action::Claim(x)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decide_claim, digest};
+    #[test]
+    fn movement_keys_scope_customer_policy_and_operation() {
+        let key = digest("premium", 1, Some(2), "abc");
+        assert_eq!(key, digest("premium", 1, Some(2), "abc"));
+        assert_eq!(key.len(), 64);
+        for other in [
+            digest("premium", 2, Some(2), "abc"),
+            digest("premium", 1, Some(1), "abc"),
+            digest("claim", 1, Some(2), "abc"),
+            digest("enroll", 1, None, "abc"),
+        ] {
+            assert_ne!(key, other);
+        }
+    }
+
+    #[test]
+    fn active_policy_uses_remaining_coverage() {
+        assert_eq!(decide_claim("ACTIVE", 100, 20, 60), (true, 60, None));
+        assert_eq!(decide_claim("ACTIVE", 100, 20, 80), (true, 80, None));
+        assert_eq!(
+            decide_claim("ACTIVE", 100, 20, 81),
+            (false, 0, Some("COVERAGE_LIMIT_EXCEEDED"))
+        );
+    }
+
+    #[test]
+    fn closed_policy_rejects_claim() {
+        assert_eq!(
+            decide_claim("CLOSED", 100, 20, 10),
+            (false, 0, Some("POLICY_NOT_ACTIVE"))
+        );
+    }
+}

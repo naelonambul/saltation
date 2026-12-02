@@ -1,0 +1,312 @@
+---
+openapi: 3.0.3
+info:
+  title: Saltation installment finance
+  version: '1.0'
+security:
+- bearerAuth: []
+paths:
+  "/installment/v1/contracts":
+    get:
+      summary: List contracts (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/List"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+    post:
+      summary: Open a contract (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Opened"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Open"
+  "/installment/v1/contracts/{contract_no}":
+    parameters:
+    - in: path
+      name: contract_no
+      required: true
+      schema:
+        type: string
+        maxLength: 24
+    get:
+      summary: Read contract and schedules (inquiry scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Detail"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+  "/installment/v1/contracts/{contract_no}/repay":
+    parameters:
+    - in: path
+      name: contract_no
+      required: true
+      schema:
+        type: string
+        maxLength: 24
+    post:
+      summary: Repay principal (transfer scope)
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Repaid"
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient scope
+        '404':
+          description: Owned resource unavailable
+        '400':
+          description: Invalid parameters
+        '409':
+          description: Conflicting request or rejected movement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Repay"
+components:
+  schemas:
+    Open:
+      type: object
+      properties:
+        idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[ -~]+$"
+        linked_account_no:
+          type: string
+          minLength: 1
+          maxLength: 16
+          pattern: "^[0-9]{1,16}$"
+        principal:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 50000000
+          description: Must be at least installment_count.
+        installment_count:
+          type: integer
+          format: int64
+          minimum: 2
+          maximum: 60
+      required:
+      - idempotency_key
+      - linked_account_no
+      - principal
+      - installment_count
+    Repay:
+      type: object
+      properties:
+        idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[ -~]+$"
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: At most remaining_principal.
+      required:
+      - idempotency_key
+      - amount
+    Opened:
+      type: object
+      properties:
+        contract_no:
+          type: string
+          maxLength: 24
+        institution_code:
+          type: string
+          enum:
+          - '998'
+      required:
+      - contract_no
+      - institution_code
+    Contract:
+      type: object
+      properties:
+        contract_no:
+          type: string
+          maxLength: 24
+        institution_code:
+          type: string
+          enum:
+          - '998'
+        linked_account_no:
+          type: string
+          minLength: 1
+          maxLength: 16
+          pattern: "^[0-9]{1,16}$"
+        principal:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 50000000
+          description: Must be at least installment_count.
+        remaining_principal:
+          type: integer
+          format: int64
+          minimum: 0
+        installment_count:
+          type: integer
+          format: int64
+          minimum: 2
+          maximum: 60
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - CLOSED
+      required:
+      - contract_no
+      - institution_code
+      - linked_account_no
+      - principal
+      - remaining_principal
+      - installment_count
+      - status
+    List:
+      type: object
+      properties:
+        contracts:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Contract"
+      required:
+      - contracts
+    Detail:
+      type: object
+      properties:
+        contract_no:
+          type: string
+          maxLength: 24
+        institution_code:
+          type: string
+          enum:
+          - '998'
+        linked_account_no:
+          type: string
+          minLength: 1
+          maxLength: 16
+          pattern: "^[0-9]{1,16}$"
+        principal:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 50000000
+          description: Must be at least installment_count.
+        remaining_principal:
+          type: integer
+          format: int64
+          minimum: 0
+        installment_count:
+          type: integer
+          format: int64
+          minimum: 2
+          maximum: 60
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - CLOSED
+        schedules:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Schedule"
+      required:
+      - contract_no
+      - institution_code
+      - linked_account_no
+      - principal
+      - remaining_principal
+      - installment_count
+      - status
+      - schedules
+    Schedule:
+      type: object
+      properties:
+        installment_no:
+          type: integer
+          format: int64
+        due_date:
+          type: string
+          format: date
+        scheduled_amt:
+          type: integer
+          format: int64
+        paid_amt:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+          - SCHEDULED
+          - OVERDUE
+          - PAID
+      required:
+      - installment_no
+      - due_date
+      - scheduled_amt
+      - paid_amt
+      - status
+    Repaid:
+      type: object
+      properties:
+        contract_no:
+          type: string
+          maxLength: 24
+        amount:
+          type: integer
+          format: int64
+        transfer_id:
+          type: integer
+          format: int64
+      required:
+      - contract_no
+      - amount
+      - transfer_id
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

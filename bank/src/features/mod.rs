@@ -23,3 +23,7 @@ pub mod daily_close;
 pub mod atm;
 
 pub mod cards;
+
+pub mod installment;
+pub mod insurance;
+pub mod mydata;

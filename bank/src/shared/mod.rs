@@ -8,6 +8,7 @@ pub mod db;
 pub mod ledger;
 pub mod limits;
 pub mod outbox;
+pub mod product_movement;
 pub mod rollover;
 pub mod telemetry;
 

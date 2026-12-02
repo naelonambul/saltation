@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "id": "mydata-tier1-services",
+  "kind": "behavior",
+  "title": "Add Tier 1 MyData read projection, integer-only installment finance, and insurance services",
+  "base": {
+    "ref": "main",
+    "commit": "bb0091a5b9e94e0c0231d6dd151cd29bb0e84c1c"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:567e550f81942caa24037a256985ad077452056a5593326aeaf3be783b9dc4c4"
+  },
+  "write_scope": [
+    "bank/migrations/0025_installment.sql",
+    "bank/migrations/0026_insurance.sql",
+    "bank/src/app.rs",
+    "bank/src/main.rs",
+    "bank/src/features/mod.rs",
+    "bank/src/features/mydata/**",
+    "bank/src/features/installment/**",
+    "bank/src/features/insurance/**",
+    "bank/src/shared/mod.rs",
+    "bank/src/shared/db/migrations.rs",
+    "bank/src/shared/product_movement.rs",
+    "bank/tests/migrations.rs",
+    "bank/tests/mydata_tier1.rs",
+    "contracts/openapi/mydata.yaml",
+    "contracts/openapi/installment.yaml",
+    "contracts/openapi/insurance.yaml",
+    "contracts/schemas/event-payloads.schema.json",
+    "scripts/ops/test_event_contracts.py",
+    "infra/compose/compose.yml",
+    "infra/compose/.env.example",
+    "infra/lab/secrets.yml.example",
+    "infra/lab/ansible/wire-and-smoke.yml",
+    "spec.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:d15a3371d7f6c2ac08c914bb9a85d63b9c98a82c549cef380e280cc42f7c92fa",
+      "by": "naelonambul",
+      "at": "2026-12-02T10:23:35Z",
+      "note": "\uc2b9\uc778"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:94571f8728bbce4fe645e127db655879d064497b30dfb90ad864b8ad46a2e505",
+      "by": "naelonambul",
+      "at": "2026-12-02T10:38:55Z",
+      "write_scope_sha256": "sha256:ae766f527c3403351d486288c6e5f64f69a8cef43980c40c53864517ebc571c1",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

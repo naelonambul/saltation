@@ -348,7 +348,8 @@
             "dormancy",
             "daily_close",
             "atm_session_expiry",
-            "auth_session_expiry"
+            "auth_session_expiry",
+            "installment_overdue"
           ]
         }
       }
