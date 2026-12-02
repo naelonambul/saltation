@@ -261,6 +261,71 @@ async fn seed(client: &reqwest::Client, generator: &str) -> (String, String, Str
     )
 }
 
+async fn channel_token(client: &reqwest::Client, generator: &str, scope: &str) -> String {
+    let id = format!("process_{}", common::new_id());
+    let secret = "synthetic-channel-test-secret";
+    success(
+        client
+            .post(format!("{generator}/internal/v1/seed/counterparty_clients"))
+            .json(
+                &json!({"counterparty_clients": [{"client_id": id, "client_secret": secret,
+            "institution_code": "901", "scope": scope}]}),
+            ),
+    )
+    .await;
+    let response = success(
+        client
+            .post(format!("{generator}/oauth/2.0/token"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(format!(
+                "client_id={id}&client_secret={secret}&scope={scope}&grant_type=client_credentials"
+            )),
+    )
+    .await;
+    response["access_token"].as_str().unwrap().to_owned()
+}
+
+async fn recording_proxy(
+    client: reqwest::Client,
+    upstream: String,
+) -> (
+    std::net::SocketAddr,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+    tokio::task::JoinHandle<()>,
+) {
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    let (record, recorded) = tokio::sync::mpsc::unbounded_channel();
+    let proxy_app = Router::new().fallback(move |request: Request<Body>| {
+        let client = client.clone();
+        let url = format!("{upstream}{}", request.uri());
+        let record = record.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            let body = body.collect().await.unwrap().to_bytes();
+            let response = client
+                .request(parts.method, url)
+                .headers(parts.headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+            if response.status().is_success() {
+                record.send(parts.uri.path().to_owned()).unwrap();
+            }
+            Ok::<_, StatusCode>((
+                response.status(),
+                response
+                    .bytes()
+                    .await
+                    .map_err(|_| StatusCode::BAD_GATEWAY)?,
+            ))
+        }
+    });
+    let proxy_task = tokio::spawn(async move { axum::serve(proxy, proxy_app).await.unwrap() });
+    (proxy_addr, recorded, proxy_task)
+}
+
 #[tokio::test]
 async fn core_and_service_processes_run_end_to_end() {
     let listeners =
@@ -288,9 +353,11 @@ async fn core_and_service_processes_run_end_to_end() {
         client.get(&health).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
+    let (proxy_addr, mut recorded, proxy_task) =
+        recording_proxy(client.clone(), format!("http://{rpc}")).await;
     let service = ChildGuard(
         bank_command("service", &service_logs)
-            .env("SALTATION_CORE_RPC_URL", format!("http://{rpc}"))
+            .env("SALTATION_CORE_RPC_URL", format!("http://{proxy_addr}"))
             .env("SALTATION_PUBLIC_ADDR", &public)
             .env("SALTATION_GENERATOR_ADDR", &generator)
             .env("SALTATION_METRICS_ADDR", service_metrics)
@@ -301,7 +368,7 @@ async fn core_and_service_processes_run_end_to_end() {
     let generator = format!("http://{generator}");
     let ready = format!("{public}/readyz");
     wait_for_ok(client.get(&ready)).await;
-    let (phone, _, fin) = seed(&client, &generator).await;
+    let (phone, account, fin) = seed(&client, &generator).await;
     let (_, recipient, _) = seed(&client, &generator).await;
     let login = success(
         client
@@ -334,7 +401,104 @@ async fn core_and_service_processes_run_end_to_end() {
             common::bank_tran_id()
         )
     };
-    success(get(&format!("/v2.0/account/balance/fin_num?{}", query()))).await;
+    let generator_post =
+        |path: &str, body: Value| client.post(format!("{generator}{path}")).json(&body);
+    let terminal = format!("T{}", common::unique_digits(15));
+    success(generator_post(
+        "/internal/v1/seed/atm_terminals",
+        json!({"atm_terminals": [{"terminal_id": terminal, "region": "KR-11", "location": "서울",
+            "latitude": "37.566500", "longitude": "126.978000"}]}),
+    ))
+    .await;
+    let session = success(generator_post(
+        "/atm/v1/session",
+        json!({"terminal_id": terminal, "account_no": account, "pin": common::TEST_ATM_PIN}),
+    ))
+    .await;
+    let atm = session["atm_session_token"].as_str().unwrap();
+    let balance = || {
+        client
+            .get(format!("{generator}/atm/v1/balance"))
+            .bearer_auth(atm)
+    };
+    assert_eq!(success(balance()).await["balance"], "2000000");
+    for (op, amount, expected) in [
+        ("deposit", "500", "2000500"),
+        ("withdraw", "200", "2000300"),
+    ] {
+        let cash = success(
+            generator_post(
+                &format!("/atm/v1/cash/{op}"),
+                json!({"idempotency_key": common::unique_digits(20), "amount": amount}),
+            )
+            .bearer_auth(atm),
+        )
+        .await;
+        assert_eq!(cash["balance_after"], expected);
+    }
+    let card = success(generator_post(
+        "/internal/v1/seed/cards",
+        json!({"cards": [{"account_no": account, "status": "ACTIVE"}]}),
+    ))
+    .await;
+    let card_token = channel_token(&client, &generator, "card").await;
+    let payment = success(
+        generator_post(
+            common::card_network::ENDPOINT,
+            common::card_network::message(
+                card["cards"][0]["card_no"].as_str().unwrap(),
+                &common::new_id(),
+                "100",
+            ),
+        )
+        .bearer_auth(card_token),
+    )
+    .await;
+    assert_eq!(payment["approved"], true);
+    let sender = format!("94{}", common::unique_digits(10));
+    success(generator_post(
+        "/internal/v1/seed/counterparties",
+        json!({"counterparties": [{"counterparty_type": "INDIVIDUAL", "institution_code": "901",
+            "account_no": sender, "name": "외부수취인"}]}),
+    ))
+    .await;
+    let inbound_token = channel_token(&client, &generator, "oob").await;
+    let inbound = success(
+        generator_post(
+            "/v2.0/transfer/deposit/fin_num",
+            json!({"cntr_account_type": "N", "cntr_account_num": sender, "wd_print_content": "송금",
+            "name_check_option": "off", "tran_dtime": dt, "req_cnt": "1", "req_list": [{
+                "tran_no": "1", "bank_tran_id": common::bank_tran_id(), "fintech_use_num": fin,
+                "print_content": "입금", "tran_amt": "123", "req_client_name": "외부수취인",
+                "transfer_purpose": "TR"}]}),
+        )
+        .bearer_auth(inbound_token),
+    )
+    .await;
+    assert_eq!(inbound["res_list"][0]["bank_rsp_code"], "000");
+    assert_eq!(
+        success(get(&format!("/v2.0/account/balance/fin_num?{}", query()))).await["balance_amt"],
+        "2000323"
+    );
+    let mut channel_paths = Vec::new();
+    while let Ok(path) = recorded.try_recv() {
+        if path.starts_with("/core/v1/atm/")
+            || path.starts_with("/core/v1/cards/")
+            || path.starts_with("/core/v1/inbound/")
+        {
+            channel_paths.push(path);
+        }
+    }
+    assert_eq!(
+        channel_paths,
+        [
+            "/core/v1/atm/balance",
+            "/core/v1/atm/cash",
+            "/core/v1/atm/cash",
+            "/core/v1/cards/payments",
+            "/core/v1/inbound/deposits"
+        ]
+    );
     success(post(
         "/v2.0/ext/payees",
         json!({"bank_code_std":"998","account_num":recipient}),
@@ -497,4 +661,5 @@ async fn core_and_service_processes_run_end_to_end() {
         json!({"status":"not_ready","oracle":"ok","core":"unavailable"})
     );
     drop(service);
+    proxy_task.abort();
 }

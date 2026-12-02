@@ -19,7 +19,7 @@ pub(super) fn krw_amount(currency: &str, amount: u64) -> Option<u64> {
     (1..=MAX_KRW).contains(&converted).then_some(converted)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(super) struct Validated {
     pub message: Value,
     pub amount: u64,

@@ -14,7 +14,7 @@ use crate::features::accounts::core::{
     self, AccountBalance, CustomerAccounts, HistoryPage, HistoryRead,
 };
 use crate::features::internal::{ClockAdvance, ClockSet, clock_error};
-use crate::features::{deposits, loans, payees, transfers};
+use crate::features::{atm, cards, deposits, inbound, loans, payees, transfers};
 use crate::shared::api::{self, ApiError};
 use crate::shared::auth::PendingTouch;
 use crate::shared::clock::business_date;
@@ -47,12 +47,24 @@ const DEPOSITS_EXECUTE_PATH: &str = "/core/v1/deposits/execute";
 const LOANS_DETAIL_PATH: &str = "/core/v1/loans/detail";
 const LOANS_EXECUTE_PATH: &str = "/core/v1/loans/execute";
 
+const ATM_BALANCE_PATH: &str = "/core/v1/atm/balance";
+
+const ATM_CASH_PATH: &str = "/core/v1/atm/cash";
+
+const CARDS_PAYMENTS_PATH: &str = "/core/v1/cards/payments";
+
+const INBOUND_DEPOSITS_PATH: &str = "/core/v1/inbound/deposits";
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/core/v1/healthz", get(healthz))
         .route("/core/v1/clock/set", post(clock_set))
         .route("/core/v1/clock/advance", post(clock_advance))
         .route("/core/v1/clock/live", post(clock_go_live))
+        .route(ATM_BALANCE_PATH, post(atm_balance))
+        .route(ATM_CASH_PATH, post(atm_cash))
+        .route(CARDS_PAYMENTS_PATH, post(cards_payments))
+        .route(INBOUND_DEPOSITS_PATH, post(inbound_deposits))
         .route(COMPLETED_PATH, post(completed))
         .route(LIST_PATH, post(list))
         .route(BALANCE_PATH, post(balance))
@@ -546,6 +558,84 @@ async fn execute_loan(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
+async fn atm_balance(
+    _: CoreToken,
+    State(state): State<AppState>,
+    Json(request): Json<MutationRequest<Value>>,
+) -> Result<Json<RpcResponse<atm::core::Attempt>>, StatusCode> {
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
+    if plan.is_cash() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        atm::core::execute(&state.db, &stats, plan)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(money_db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn atm_cash(
+    _: CoreToken,
+    State(state): State<AppState>,
+    Json(request): Json<MutationRequest<Value>>,
+) -> Result<Json<RpcResponse<atm::core::Attempt>>, StatusCode> {
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command::<atm::core::Plan>(request, ticket.rolled_through)?;
+    if !plan.is_cash() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        atm::core::execute(&state.db, &stats, plan)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(money_db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn cards_payments(
+    _: CoreToken,
+    State(state): State<AppState>,
+    Json(request): Json<MutationRequest<Value>>,
+) -> Result<Json<RpcResponse<cards::core::Attempt>>, StatusCode> {
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        cards::core::execute(&state.db, &stats, plan)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(money_db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn inbound_deposits(
+    _: CoreToken,
+    State(state): State<AppState>,
+    Json(request): Json<MutationRequest<Value>>,
+) -> Result<Json<RpcResponse<inbound::core::Attempt>>, StatusCode> {
+    let ticket = state.clock.enter().await.map_err(db_status)?;
+    let (plan, stats) = admitted_command(request, ticket.rolled_through)?;
+    tokio::spawn(async move {
+        let _ticket = ticket;
+        inbound::core::execute(&state.db, &stats, plan)
+            .await
+            .map(|outcome| Json(RpcResponse::new(outcome, &stats)))
+            .map_err(money_db_status)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
 #[derive(Clone)]
 pub struct CoreClient {
     client: reqwest::Client,
@@ -801,6 +891,44 @@ impl CoreClient {
         plan: loans::core::Plan,
     ) -> Result<loans::core::Attempt, DbError> {
         self.mutate(LOANS_EXECUTE_PATH, request_id, stats, plan)
+            .await
+    }
+
+    pub(crate) async fn atm_balance(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        plan: &atm::core::Plan,
+    ) -> Result<atm::core::Attempt, DbError> {
+        self.mutate(ATM_BALANCE_PATH, request_id, stats, plan).await
+    }
+
+    pub(crate) async fn atm_cash(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        plan: &atm::core::Plan,
+    ) -> Result<atm::core::Attempt, DbError> {
+        self.mutate(ATM_CASH_PATH, request_id, stats, plan).await
+    }
+
+    pub(crate) async fn cards_payments(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        plan: &cards::core::Plan,
+    ) -> Result<cards::core::Attempt, DbError> {
+        self.mutate(CARDS_PAYMENTS_PATH, request_id, stats, plan)
+            .await
+    }
+
+    pub(crate) async fn inbound_deposits(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        plan: &inbound::core::Plan,
+    ) -> Result<inbound::core::Attempt, DbError> {
+        self.mutate(INBOUND_DEPOSITS_PATH, request_id, stats, plan)
             .await
     }
 
