@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 
 from saltation_gen.client import BankClient, new_ulid
-from saltation_gen.config import Settings
+from saltation_gen.config import ATM_TERMINALS, Settings
 from saltation_gen.config.stage6 import ScheduleConfig
 from saltation_gen.drivers import atm, bc, behavior, cards, live_normal, stage6
 from saltation_gen.drivers import seed as seeding
@@ -80,14 +80,16 @@ async def _main(args: argparse.Namespace) -> None:
         Settings.from_env()
         if args.command in TRUTH_COMMANDS
         else Settings(
-            bank_url=os.environ.get("SALTATION_BANK_URL", "http://bank:8081"),
+            bank_url=os.environ.get("SALTATION_BANK_URL", "http://bank:8080"),
             truth_uri="",
             seed=int(os.environ.get("SALTATION_GEN_SEED", "20261112")),
         )
     )
-    bank = BankClient(settings.bank_url)
+    bank = BankClient(settings.bank_url, terminals=ATM_TERMINALS)
     truth = None
     try:
+        if args.command in TRUTH_COMMANDS and args.command != "seed":
+            await bank.preflight()
         if args.command in TRUTH_COMMANDS:
             truth = TruthStore(settings.truth_uri)
             if args.command != "atm-smoke":

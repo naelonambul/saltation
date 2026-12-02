@@ -135,11 +135,6 @@ ENV
 elif ! grep -q '^SALTATION_CORE_RPC_TOKEN=' "$env_file"; then
   printf '\nSALTATION_CORE_RPC_TOKEN=%s\n' "$(gen)" >>"$env_file"
 fi
-for credential in SALTATION_SIM_TOKEN SALTATION_INTERNAL_TOKEN; do
-  grep -q "^${credential}=." "$env_file" || printf '%s=%s\n' "$credential" "$(gen)" >>"$env_file"
-done
-set -a; . "$env_file"; set +a
-
 # set_env NAME VALUE: replaces one line of the env file.
 set_env() {
   python3 - "$env_file" "$1" "$2" <<'PY'
@@ -149,6 +144,13 @@ lines = [l for l in p.read_text().splitlines() if not l.startswith(name + "=")]
 p.write_text("\n".join(lines + [f"{name}={value}"]) + "\n")
 PY
 }
+
+for credential in SALTATION_SIM_TOKEN SALTATION_INTERNAL_TOKEN; do
+  if ! grep -q "^${credential}=." "$env_file"; then
+    set_env "$credential" "$(gen)"
+  fi
+done
+set -a; . "$env_file"; set +a
 
 # Keep clock-independent wall-clock CI suites immune to 00:00-00:30 KST; F-27a is proven
 # explicitly with maintenance_minutes=30 in bank/tests/backfill.rs.

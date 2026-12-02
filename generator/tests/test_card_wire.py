@@ -26,7 +26,7 @@ async def bank_for():
     clients = []
 
     def make(handler):
-        client = BankClient("http://generator.test:8081", transport=httpx.MockTransport(handler))
+        client = BankClient("http://generator.test:8080", transport=httpx.MockTransport(handler))
         clients.append(client)
         return client
 
@@ -92,7 +92,7 @@ async def test_client_token_wire(bank_for, scope):
             assert_context(request, request_id)
         else:
             assert re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", request.headers["X-Request-Id"])
-            assert all(not name.startswith("x-sim-") for name in request.headers)
+            assert all(name not in request.headers for name in ("X-Sim-Ip", "X-Sim-Region", "X-Sim-Device"))
         form = parse_qs(request.content.decode())
         secret_matches = form.pop("client_secret", None) == [secret]
         assert secret_matches
@@ -179,7 +179,13 @@ async def test_card_fixture_wire_and_roster(bank_for, failure):
             return httpx.Response(200, json={"cards": rows[1:] + rows[:1]})
         if name == "atm_terminals":
             assert items == ATM_TERMINALS
-            return httpx.Response(200, json={"atm_terminals": items})
+            return httpx.Response(
+                200,
+                json={
+                    "atm_terminals": len(items),
+                    "credentials": {t["terminal_id"]: "credential" for t in items},
+                },
+            )
         assert len(items) == 1
         seeded = items[0]
         client_id = seeded["client_id"]

@@ -32,7 +32,7 @@ const DATA: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 const HASH: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const IMAGE: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REV: &str = "ffffffffffffffffffffffffffffffffffffffff";
-const BANK_URL: &str = "http://127.0.0.1:18081";
+const BANK_URL: &str = "http://127.0.0.1:18080";
 const METRICS_URL: &str = "http://127.0.0.1:19100";
 const DSN: &str = "127.0.0.1:11521/ORCLPDB1";
 
@@ -137,7 +137,7 @@ impl Engine {
                 json!("SALTATION_DB_USER=saltation"),
             ]);
         self.inspect.get_mut(&bank).unwrap()["NetworkSettings"] = json!({
-            "Ports": { "8080/tcp": [published(18080)], "8081/tcp": [published(18081)], "9100/tcp": [published(19100)] },
+            "Ports": { "8080/tcp": [published(18080)], "9100/tcp": [published(19100)] },
             "Networks": { "target_data": { "NetworkID": DATA, "Aliases": ["bank"] } },
         });
         self.inspect.get_mut(&oracle).unwrap()["NetworkSettings"] = json!({
@@ -695,10 +695,10 @@ async fn daemon_identity_and_linux_limit_support_are_checked() {
 #[tokio::test]
 async fn rejects_mismatched_and_noncanonical_targets() {
     for (bank, metrics, dsn, user, revision) in [
-        ("http://127.0.0.1:18080", METRICS_URL, DSN, "saltation", REV),
-        ("http://localhost:18081", METRICS_URL, DSN, "saltation", REV),
+        ("http://127.0.0.1:18079", METRICS_URL, DSN, "saltation", REV),
+        ("http://localhost:18080", METRICS_URL, DSN, "saltation", REV),
         (
-            "http://127.0.0.1:018081",
+            "http://127.0.0.1:018080",
             METRICS_URL,
             DSN,
             "saltation",
@@ -798,7 +798,7 @@ async fn a_bound_target_cannot_be_rebound() {
     assert!(!verifier.bind_targets(BANK_URL, METRICS_URL, DSN, "other_user", REV));
     let result = verifier.finish().await;
     check(&result, "incomplete", "targets cannot be rebound");
-    assert_eq!(result["target_binding"]["bank_host_port"], 18081);
+    assert_eq!(result["target_binding"]["bank_host_port"], 18080);
 }
 
 #[test]

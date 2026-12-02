@@ -1,17 +1,22 @@
 openapi: 3.1.0
 info:
-  title: Saltation internal interface (generator only)
+  title: Saltation internal interface
   version: 0.1.0
   description: >
-    Served on the generator listener only. Seeding, the simulated SMS outbox,
-    the simulated clock and the outbox backlog are unauthenticated. Deposit
-    identity lookup requires a customer session with the inquiry scope.
-    Every response carries the common envelope of public.yaml. Amounts here
+    All control requests require X-Internal-Token.
+    Deposit identity lookup also requires a customer session with the inquiry scope.
+    Business responses carry the common envelope of public.yaml. Amounts here
     are JSON integers.
 servers:
-  - url: http://localhost:8081
+  - url: http://localhost:8080
+security:
+  - InternalToken: []
 components:
   securitySchemes:
+    InternalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
     CustomerSession:
       type: http
       scheme: bearer
@@ -207,15 +212,13 @@ components:
       allOf:
         - $ref: "#/components/schemas/Envelope"
         - type: object
-          required: [atm_terminals]
+          required: [atm_terminals, credentials]
           properties:
-            atm_terminals:
-              type: array
-              items:
-                type: object
-                required: [terminal_id]
-                properties:
-                  terminal_id: { type: string, maxLength: 20 }
+            atm_terminals: { type: integer, minimum: 0 }
+            credentials:
+              type: object
+              description: Terminal authentication tokens keyed by terminal ID.
+              additionalProperties: { type: string }
     SeedAnalystsRequest:
       type: object
       required: [analysts]
@@ -239,13 +242,32 @@ components:
           properties:
             created: { type: integer, minimum: 0 }
 paths:
+  /internal/v1/sim/preflight:
+    get:
+      operationId: simulationPreflight
+      parameters:
+        - name: X-Sim-Token
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: Resolved caller context.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listener, human]
+                properties:
+                  listener: { enum: [public, generator] }
+                  human: { type: boolean }
   /internal/v1/deposits/{deposit_id}/identity:
     get:
       operationId: internalDepositIdentity
       summary: Resolve the exact accounts for an owned term deposit
       description: The authenticated owner can resolve an owned term deposit in any state.
       security:
-        - CustomerSession: []
+        - InternalToken: []
+          CustomerSession: []
       parameters:
         - name: deposit_id
           in: path

@@ -80,8 +80,8 @@ flowchart LR
   end
 
   subgraph Core["Rust 은행 서버 (axum / tokio)"]
-    PubL["퍼블릭 리스너 :8080\n(/oauth, /v2.0, /admin/v1)"]:::duneRust
-    GenL["생성기 리스너 :8081\n(+ /atm/v1, /card/v1, /internal/v1)"]:::duneRust
+    PubL["bank :8080"]:::duneRust
+    BankCore["bank-core RPC :8082"]:::duneRust
     MetL["메트릭 리스너 :9100\n(/metrics)"]:::duneRust
     Relay["트랜잭셔널 아웃박스 릴레이"]:::duneRust
   end
@@ -104,10 +104,10 @@ flowchart LR
   Browser -.->|Stage 8 HTTPS| CF
   CF -.-> Web
   CF -.-> PubL
-  Gen -->|HTTP + X-Request-Id / X-Sim-*| GenL
+  Gen -->|HTTP + X-Sim-Token| PubL
   Gen -->|HTTP 전송 전 저널 및 라벨 기록| MongoTruth
   PubL --> Oracle
-  GenL --> Oracle
+  PubL --> BankCore --> Oracle
   Oracle -->|500건 단위 배치| Relay
   Relay -->|배치 삽입| MongoLogs
   Core -->|JSON 라인 로그| Alloy --> Loki --> Grafana
@@ -116,12 +116,12 @@ flowchart LR
 
 ### 리스너 및 네트워크 경계
 
-은행 컨테이너는 `edge`, `internal`, `data`, `obs`에 연결되며, 세 리스너는 컨테이너 안의 모든 인터페이스에서 수신합니다. 아래 표는 포트별 호출 용도의 네트워크를 보여줍니다. Compose는 은행 포트 중 퍼블릭 리스너만 호스트에 공개합니다.
+은행과 생성기는 하나의 서비스 포트를 공유합니다. bank-core는 내부 RPC로 원장 작업을 처리합니다.
 
 | 리스너 | 포트 / 호출 용도 네트워크 | 라우트 | 컨텍스트 처리 |
 |---|---|---|---|
-| **Public** | `:8080` (`edge`) | `/oauth/2.0/revoke`, 고객용 `/v2.0/**` (외부 타행 입금 제외), `/admin/v1/**` | `X-Sim-*` 헤더를 무시하고 (Stage 8 Cloudflare 연동 시) `CF-Connecting-IP` / `CF-IPCountry`에서 클라이언트 IP와 국가를 읽으며, 세션을 `human = true`로 기록합니다. |
-| **Generator** | `:8081` (`internal`) | 퍼블릭 라우트 + `/v2.0/transfer/deposit/fin_num`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | 호스트에 공개하지 않는 포트이며, `X-Request-Id`(ULID), `X-Sim-Ip`, `X-Sim-Region`, `X-Sim-Device` 헤더를 신뢰하고 `human = false`로 기록합니다. |
+| **bank** | `:8080` | /oauth, /v2.0, /admin/v1, /atm/v1, /card/v1, /internal/v1 | 유효한 `X-Sim-Token`이 있는 요청만 생성기 트래픽으로 기록합니다. 내부 제어에는 `X-Internal-Token`이 필요합니다. |
+| **bank-core** | `:8082` | Core RPC | 내부망 전용 |
 | **Metrics** | `:9100` (`obs`) | `/metrics` | `obs` 네트워크의 Prometheus가 요청 지연시간, SQL 구문별 실행 시간, 행 잠금 대기, 세션 풀 사용량, 아웃박스 지연, 일마감 불일치 지표를 수집합니다. |
 
 ---
@@ -206,7 +206,7 @@ sequenceDiagram
 
 ### 6. API 요청 결과 및 거절된 거래 시도 기록
 
-- **`request.completed` 이벤트**: 퍼블릭 및 생성기 리스너의 결과 기록 대상 API 요청은 라우트 템플릿, HTTP 상태, 응답 코드, 소요 시간을 담은 `request.completed` 아웃박스 이벤트를 1건 남깁니다(상태 변경 시 핸들러 트랜잭션 내부에서, 조회 및 사전 거절 시 미들웨어에서 기록). `OPTIONS`, `/healthz`, `/metrics`, `/internal/**`는 기록 대상에서 제외됩니다.
+- **`request.completed` 이벤트**: 서비스 리스너의 결과 기록 대상 API 요청은 라우트 템플릿, HTTP 상태, 응답 코드, 소요 시간을 담은 `request.completed` 아웃박스 이벤트를 1건 남깁니다(상태 변경 시 핸들러 트랜잭션 내부에서, 조회 및 사전 거절 시 미들웨어에서 기록). `OPTIONS`, `/healthz`, `/metrics`, `/internal/**`는 기록 대상에서 제외됩니다.
 - **거절된 자금 이동 시도**: `401`, `403`, 인증 잠금, 잘못된 PIN, 잔액 부족, 한도 초과, 정지/미등록 카드, 멱등 충돌, 중복 요청 ID로 거절된 자금 이동 요청은 `TRANSACTION_REQUEST`에 거절 시도로 기록됩니다. 잔액 부족처럼 이체 요청이 멱등 키를 확보한 뒤 거절된 경우, 재요청에 같은 결과를 반환하도록 키와 응답을 보존합니다.
 
 ---
@@ -304,14 +304,16 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 | 서비스 | 호스트 루프백 주소 | 비고 |
 |---|---|---|
 | **모바일 웹 앱** | `http://localhost:8088` | 고객용 모바일 웹 SPA |
-| **은행 퍼블릭 리스너** | `http://127.0.0.1:8080/healthz` | 오픈뱅킹(`/v2.0/**`) 및 어드민(`/admin/v1/**`) API |
+| **은행 서비스 리스너** | `http://127.0.0.1:8080/healthz` | 오픈뱅킹(`/v2.0/**`) 및 어드민(`/admin/v1/**`) API |
 | **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` 대시보드, Loki 로그, Prometheus 메트릭 |
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | `ORACLE_PUBLISH`로 설정 (기본값 `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | `MONGO_PUBLISH`로 설정 (기본값 `127.0.0.1:27017`) |
 
-은행의 생성기 리스너(`:8081`)와 메트릭 리스너(`:9100`), Alloy, Loki, Prometheus는 호스트로 포트를 게시하지 않습니다.
+메트릭 포트와 bank-core RPC는 내부망에서만 접근할 수 있습니다.
 
 ### 3. 데이터 시딩 및 생성기 실행
+
+생성기를 실행하기 전에 Compose 환경 파일의 `SALTATION_SIM_TOKEN`과 `SALTATION_INTERNAL_TOKEN`에 서로 다른 비밀값을 설정합니다.
 
 새 데이터베이스는 `backfill` 모드로 시작합니다. `generator` 서비스(`tools` 프로파일)로 고객과 외부 거래처를 시딩하고 시계를 `live`로 전환한 뒤 거래를 실행할 수 있습니다.
 

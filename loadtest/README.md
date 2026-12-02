@@ -1,8 +1,10 @@
 # Saltation transfer load tests
 
-Run from an isolated Saltation deployment. The tool creates synthetic customers and moves synthetic funds. Point it at the private generator listener and the bank's metrics listener. Keep all reports under ignored `.evidence/loadtest/`; Oracle performance measurements are private under [REVIEW.md](../REVIEW.md).
+Run from an isolated Saltation deployment. The tool creates synthetic customers and moves synthetic funds. Point it at the unified bank listener and the bank's metrics listener. Keep all reports under ignored `.evidence/loadtest/`; Oracle performance measurements are private under [REVIEW.md](../REVIEW.md).
 
 ## Exploratory runs
+
+Set `SALTATION_SIM_TOKEN` and `SALTATION_INTERNAL_TOKEN` to the values configured on the bank. The driver sends the simulation token to the bank and adds the internal token for clock and seeding requests.
 
 Native builds require Rust 1.99 or later, a C compiler, and CMake.
 
@@ -10,7 +12,7 @@ Smoke runs, custom rates and single-scenario results are exploratory. A complete
 
 ```sh
 cargo run --release --locked --manifest-path loadtest/Cargo.toml -- \
-  --bank-url http://127.0.0.1:8081 --metrics-url http://127.0.0.1:9100 \
+  --bank-url http://127.0.0.1:8080 --metrics-url http://127.0.0.1:9100 \
   --report-dir .evidence/loadtest --smoke all
 ```
 
@@ -28,13 +30,13 @@ Remove `--smoke` for full-length windows. Use `--tps` for N-1/N-2, `--steps` for
 
 ## Primary-host qualification
 
-Use a Linux operator process on the designated development host. Provide its local Docker Unix socket via `SALTATION_VERIFY_DOCKER_SOCKET` (default `/var/run/docker.sock`) and the target Compose project via `SALTATION_VERIFY_PROJECT`. Publish the generator, metrics and Oracle ports on IPv4 loopback in the qualification deployment. The endpoints supplied to the qualifier must match the Docker port bindings and the bank-to-Oracle data network. All Saltation server containers must be present before measurement. Qualify only the bank and Oracle belonging to that inspected deployment. Keep other traffic off the generator transfer endpoint during the windows.
+Use a Linux operator process on the designated development host. Provide its local Docker Unix socket via `SALTATION_VERIFY_DOCKER_SOCKET` (default `/var/run/docker.sock`) and the target Compose project via `SALTATION_VERIFY_PROJECT`. Publish the bank, metrics and Oracle ports on IPv4 loopback in the qualification deployment. The endpoints supplied to the qualifier must match the Docker port bindings and the bank-to-Oracle data network. All Saltation server containers must be present before measurement. Qualify only the bank and Oracle belonging to that inspected deployment. Keep other traffic off the generator transfer endpoint during the windows.
 
 Give the operator process a read-only Oracle account and set `SALTATION_DB_USER`, `SALTATION_DB_PASSWORD` and `SALTATION_DB_CONNECT` in its environment. Set `SALTATION_VERIFY_ORACLE_SCHEMA` if the bank schema differs from `saltation`. The account must be able to read `sim_clock`, `rollover_run`, `daily_close`, `account`, `account_transaction`, `transaction_request` and `transfer`. Start the load and evidence process together. The Docker socket and Oracle credentials stay on the host.
 
 ```sh
 cargo run --release --locked --manifest-path loadtest/Cargo.toml -- \
-  --bank-url http://127.0.0.1:8081 --metrics-url http://127.0.0.1:9100 \
+  --bank-url http://127.0.0.1:8080 --metrics-url http://127.0.0.1:9100 \
   --report-dir .evidence/loadtest --revision "$(git rev-parse HEAD)" --qualify all
 ```
 

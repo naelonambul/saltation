@@ -48,10 +48,43 @@ impl BankClient {
         let body = self
             .seed(SEED_ATM_TERMINALS, "atm_terminals", items)
             .await?;
-        Ok(body["atm_terminals"]
-            .as_array()
-            .ok_or(BankError::Field("atm_terminals"))?
-            .len())
+        let credentials: std::collections::HashMap<String, String> =
+            serde_json::from_value(body["credentials"].clone())
+                .map_err(|_| BankError::Field("credentials"))?;
+        if !items.iter().all(|item| {
+            item["terminal_id"]
+                .as_str()
+                .and_then(|id| credentials.get(id))
+                .is_some_and(|s| !s.is_empty())
+        }) {
+            return Err(BankError::Field("credentials"));
+        }
+        let count = credentials.len();
+        self.terminals.lock().unwrap().extend(credentials);
+        Ok(count)
+    }
+
+    pub async fn preflight(&self) -> anyhow::Result<()> {
+        let operation = Operation {
+            method: reqwest::Method::GET,
+            path: "/internal/v1/sim/preflight",
+            statuses: &[200],
+        };
+        let response = self
+            .request(&operation, None, None, None, None)
+            .send()
+            .await?;
+        anyhow::ensure!(
+            response.status() == 200,
+            "generator preflight returned HTTP {}",
+            response.status()
+        );
+        let body: Value = response.json().await?;
+        anyhow::ensure!(
+            body["listener"] == "generator" && body["human"] == false,
+            "generator preflight requires listener=generator and human=false"
+        );
+        Ok(())
     }
 
     async fn seed(

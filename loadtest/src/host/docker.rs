@@ -311,7 +311,7 @@ fn bank_configuration(config: &Value, host: &Value, record: &mut Value) -> Resul
     for entry in array(&config["Env"])? {
         let entry = entry.as_str().context("invalid Docker environment entry")?;
         if let Some((
-            key @ ("SALTATION_GENERATOR_ADDR"
+            key @ ("SALTATION_PUBLIC_ADDR"
             | "SALTATION_METRICS_ADDR"
             | "SALTATION_DB_CONNECT"
             | "SALTATION_DB_USER"),
@@ -330,7 +330,7 @@ fn bank_configuration(config: &Value, host: &Value, record: &mut Value) -> Resul
             .and_then(port)
     };
     record["listeners"] = json!({
-        "bank": listener("SALTATION_GENERATOR_ADDR", "0.0.0.0:8081"),
+        "bank": listener("SALTATION_PUBLIC_ADDR", "0.0.0.0:8080"),
         "metrics": listener("SALTATION_METRICS_ADDR", "0.0.0.0:9100"),
     });
     let host_override =

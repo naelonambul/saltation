@@ -1,6 +1,6 @@
 # Cloudflare Edge Exposure (Workers VPC + Tunnel)
 
-Saltation exposes only the static web SPA (`web:8088`) and the bank public listener (`bank:8080`) through Cloudflare Tunnel + Cloudflare Workers VPC. The generator listener (`:8081`), metrics listener (`:9100`), Oracle (`:1521`), MongoDB (`:27017`), and observability stack are never attached to tunnel ingress (`spec.md` § Security).
+Saltation exposes only the static web SPA (`web:8088`) and the bank service listener (`bank:8080`) through Cloudflare Tunnel + Cloudflare Workers VPC. The API worker rejects `/internal` and its descendants before forwarding. The metrics listener (`:9100`), Oracle (`:1521`), MongoDB (`:27017`), and observability stack are never attached to tunnel ingress (`spec.md` § Security).
 
 ## Topology
 

@@ -183,6 +183,8 @@ services:
     profiles: [tools]
     environment:
       SALTATION_BANK_URL: http://bank:8080
+      SALTATION_SIM_TOKEN: ${SALTATION_SIM_TOKEN:-}
+      SALTATION_INTERNAL_TOKEN: ${SALTATION_INTERNAL_TOKEN:-}
       MONGO_HOST: mongo:27017
       MONGO_USER: generator
       MONGO_PASSWORD: ${MONGO_GENERATOR_PASSWORD:?}
@@ -202,6 +204,8 @@ services:
     profiles: [tools]
     environment:
       SALTATION_BANK_URL: http://bank:8080
+      SALTATION_SIM_TOKEN: ${SALTATION_SIM_TOKEN:-}
+      SALTATION_INTERNAL_TOKEN: ${SALTATION_INTERNAL_TOKEN:-}
       SALTATION_METRICS_URL: http://bank:9100
       SALTATION_REPORT_DIR: /evidence/loadtest
     volumes:

@@ -90,11 +90,12 @@ from secrets import token_hex
 import sys
 
 secret_names = (
+    "SALTATION_SIM_TOKEN", "SALTATION_INTERNAL_TOKEN", "SALTATION_CORE_RPC_TOKEN",
     "ORACLE_PWD", "SALTATION_DB_PASSWORD", "MONGO_ROOT_PASSWORD",
     "MONGO_BANK_PASSWORD", "MONGO_GENERATOR_PASSWORD", "GRAFANA_ADMIN_PASSWORD",
 )
 ports = (
-    "ORACLE", "MONGO", "BANK", "BANK_GENERATOR", "BANK_METRICS", "WEB", "GRAFANA",
+    "ORACLE", "MONGO", "BANK", "BANK_METRICS", "WEB", "GRAFANA",
 )
 settings = {name: f"Qual{token_hex(10)}1" for name in secret_names}
 settings.update({f"{name}_PUBLISH": "127.0.0.1:" for name in ports})
@@ -142,13 +143,14 @@ fi
 if [[ "$topology" == classic ]]; then
   bank_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${project}_internal\").IPAddress}}" \
     "$("${compose[@]}" ps -q bank)")
-  endpoint="$bank_ip:8081"
+  endpoint="$bank_ip:8080"
   for probe in clock outbox; do
     curl --noproxy '*' --fail --silent --show-error --max-time 10 \
+      -H "X-Sim-Token: $SALTATION_SIM_TOKEN" -H "X-Internal-Token: $SALTATION_INTERNAL_TOKEN" \
       "http://$endpoint/internal/v1/$probe" >/dev/null
   done
 else
-  endpoint=$("${compose[@]}" port bank 8081)
+  endpoint=$("${compose[@]}" port bank 8080)
   if [[ ! "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
     printf 'Bank listener must be loopback-only.\n' >&2
     exit 1

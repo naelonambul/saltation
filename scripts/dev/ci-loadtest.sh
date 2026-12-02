@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+export CARGO_BUILD_JOBS=1
 run() {
-  docker run --rm -v "$root/loadtest":/app:ro -w /app \
+  docker run --rm -e CARGO_BUILD_JOBS -v "$root/loadtest":/app:ro -w /app \
     -v saltation-loadtest-cargo-registry:/usr/local/cargo/registry \
     -v saltation-loadtest-cargo-target:/target -e CARGO_TARGET_DIR=/target \
     rust:1.99.1-bookworm sh -ec '
@@ -19,8 +20,8 @@ case "${1:-}" in
     ;;
   test)
     run cargo test --locked
-    image=$(docker build --quiet "$root/loadtest")
-    docker run --rm "$image" --help
+    image=$(docker build --build-arg CARGO_BUILD_JOBS --quiet "$root/loadtest")
+    docker run --rm -e CARGO_BUILD_JOBS "$image" --help
     ;;
   *) echo "usage: $0 lint|test" >&2; exit 2 ;;
 esac

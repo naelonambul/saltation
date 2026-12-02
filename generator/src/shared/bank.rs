@@ -3,7 +3,8 @@ mod customer;
 mod internal;
 mod operations;
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use std::borrow::Cow;
@@ -115,8 +116,11 @@ impl BankError {
 
 pub type BankResponse = (u16, Value);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BankClient {
+    provision: Arc<tokio::sync::Mutex<()>>,
+    terminals: Arc<Mutex<HashMap<String, String>>>,
+    sessions: Arc<Mutex<HashMap<String, String>>>,
     http: Client,
     base_url: String,
     clock_timeout: Duration,
@@ -144,6 +148,9 @@ impl BankClient {
         retry_backoff: Duration,
     ) -> Result<Self, BankError> {
         Ok(Self {
+            provision: Default::default(),
+            terminals: Default::default(),
+            sessions: Default::default(),
             http: Client::builder()
                 .timeout(timeout)
                 .redirect(reqwest::redirect::Policy::none())
@@ -174,6 +181,14 @@ impl BankClient {
                     .filter(|id| !id.is_empty())
                     .map_or_else(new_ulid, str::to_owned),
             );
+        if let Ok(secret) = std::env::var("SALTATION_SIM_TOKEN") {
+            request = request.header("X-Sim-Token", secret);
+        }
+        if operation.path.starts_with("/internal/v1/")
+            && let Ok(secret) = std::env::var("SALTATION_INTERNAL_TOKEN")
+        {
+            request = request.header("X-Internal-Token", secret);
+        }
         if let Some(token) = token.filter(|token| !token.is_empty()) {
             request = request.bearer_auth(token);
         }

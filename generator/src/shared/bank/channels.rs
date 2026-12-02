@@ -98,7 +98,50 @@ impl BankClient {
         let request = self
             .request(&ATM_START_SESSION, None, Some(request_id), None, Some(ctx))
             .json(&json!({"terminal_id": terminal_id, "account_no": account_no, "pin": pin}));
-        self.send(ATM_START_SESSION, request).await
+        let secret = self.terminal_credential(terminal_id).await?;
+        let response = self
+            .send(
+                ATM_START_SESSION,
+                request.header("X-Atm-Terminal-Token", &secret),
+            )
+            .await?;
+        if response.0 == 200 {
+            let session = response.1["atm_session_token"]
+                .as_str()
+                .ok_or(BankError::Field("atm_session_token"))?;
+            self.sessions
+                .lock()
+                .unwrap()
+                .insert(session.to_owned(), secret);
+        }
+        Ok(response)
+    }
+
+    async fn terminal_credential(&self, terminal_id: &str) -> Result<String, BankError> {
+        let _guard = self.provision.lock().await;
+        if let Some(secret) = self.terminals.lock().unwrap().get(terminal_id).cloned() {
+            return Ok(secret);
+        }
+        let terminal = crate::shared::seed::make_terminals()
+            .into_iter()
+            .find(|row| row.terminal_id == terminal_id)
+            .ok_or(BankError::Field("terminal_id"))?;
+        self.seed_atm_terminals(&[json!(terminal)]).await?;
+        self.terminals
+            .lock()
+            .unwrap()
+            .get(terminal_id)
+            .cloned()
+            .ok_or(BankError::Field("terminal credential"))
+    }
+
+    fn session_credential(&self, token: &str) -> Result<String, BankError> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(token)
+            .cloned()
+            .ok_or(BankError::Field("ATM session terminal credential"))
     }
 
     pub async fn atm_end_session(
@@ -114,7 +157,11 @@ impl BankClient {
             Some(token),
             Some(ctx),
         );
-        self.send(ATM_END_SESSION, request).await
+        self.send(
+            ATM_END_SESSION,
+            request.header("X-Atm-Terminal-Token", self.session_credential(token)?),
+        )
+        .await
     }
 
     pub async fn atm_withdraw(
@@ -134,7 +181,11 @@ impl BankClient {
                 Some(ctx),
             )
             .json(&json!({"idempotency_key": idempotency_key, "amount": amount.to_string()}));
-        self.send(ATM_WITHDRAW, request).await
+        self.send(
+            ATM_WITHDRAW,
+            request.header("X-Atm-Terminal-Token", self.session_credential(token)?),
+        )
+        .await
     }
 
     pub async fn atm_deposit(
@@ -148,7 +199,11 @@ impl BankClient {
         let request = self
             .request(&ATM_DEPOSIT, None, Some(request_id), Some(token), Some(ctx))
             .json(&json!({"idempotency_key": idempotency_key, "amount": amount.to_string()}));
-        self.send(ATM_DEPOSIT, request).await
+        self.send(
+            ATM_DEPOSIT,
+            request.header("X-Atm-Terminal-Token", self.session_credential(token)?),
+        )
+        .await
     }
 
     pub async fn atm_balance(
@@ -158,6 +213,10 @@ impl BankClient {
         ctx: &Context,
     ) -> Result<BankResponse, BankError> {
         let request = self.request(&ATM_BALANCE, None, Some(request_id), Some(token), Some(ctx));
-        self.send(ATM_BALANCE, request).await
+        self.send(
+            ATM_BALANCE,
+            request.header("X-Atm-Terminal-Token", self.session_credential(token)?),
+        )
+        .await
     }
 }

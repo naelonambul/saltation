@@ -14,7 +14,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
-            bank_url=os.environ.get("SALTATION_BANK_URL", "http://bank:8081"),
+            bank_url=os.environ.get("SALTATION_BANK_URL", "http://bank:8080"),
             truth_uri=_truth_uri(),
             seed=int(os.environ.get("SALTATION_GEN_SEED", "20261112")),
         )

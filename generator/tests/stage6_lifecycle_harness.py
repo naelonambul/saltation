@@ -14,7 +14,7 @@ from unittest.mock import patch
 import httpx
 
 from saltation_gen.client.bank import BankClient, new_ulid
-from saltation_gen.config import Settings
+from saltation_gen.config import ATM_TERMINALS, Settings
 from saltation_gen.config.stage6 import ScheduleConfig
 from saltation_gen.drivers import stage6, stage6_schedule
 from saltation_gen.drivers.backfill_clock import KST
@@ -108,7 +108,7 @@ class LostModeAcknowledgement(httpx.ReadTimeout):
 
 class ProofBank(BankClient):
     def __init__(self, url: str, transport: ProofTransport):
-        super().__init__(url, timeout=120, transport=transport)
+        super().__init__(url, timeout=120, terminals=ATM_TERMINALS, transport=transport)
         self.dropped_mode_ack = False
         self.committed_start = None
         self.original_business_time = None
@@ -134,6 +134,7 @@ async def run_fixture(run_id: str) -> dict:
     truth = TruthStore(settings.truth_uri)
     transport = ProofTransport(truth, run_id)
     bank = ProofBank(settings.bank_url, transport)
+    await bank.preflight()
     try:
         await truth.setup()
         now_kst = datetime.now(UTC).astimezone(KST)

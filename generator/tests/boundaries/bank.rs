@@ -49,7 +49,7 @@ impl Captured {
         assert!(
             self.headers
                 .keys()
-                .all(|header| !header.starts_with("x-sim-"))
+                .all(|header| header == "x-sim-token" || !header.starts_with("x-sim-"))
         );
     }
 }
@@ -462,6 +462,11 @@ async fn retries_keep_context_request_id_and_transaction_key() {
 async fn maintenance_atm_and_seed_503_are_returned_immediately() {
     let busy = json!({"rsp_code": "A0013", "rsp_message": "일일 정산 점검 중입니다"});
     let (bank, requests) = fake(vec![
+        reply(
+            200,
+            json!({"credentials":{"atm":"terminal-secret"},"atm_terminals":1}),
+        ),
+        reply(200, json!({"atm_session_token":TOKEN})),
         Reply {
             status: 503,
             body: Some(busy.clone()),
@@ -477,6 +482,12 @@ async fn maintenance_atm_and_seed_503_are_returned_immediately() {
     ])
     .await;
     let ctx = context();
+    bank.seed_atm_terminals(&[json!({"terminal_id":"atm"})])
+        .await
+        .unwrap();
+    bank.atm_start_session(REQUEST_ID, "atm", "account", "pin", &ctx)
+        .await
+        .unwrap();
     let card = json!({"idempotency_key": "synthetic-payment-1"});
     assert_http_error(
         bank.card_authorize(REQUEST_ID, TOKEN, &ctx, &card)
@@ -506,6 +517,15 @@ async fn maintenance_atm_and_seed_503_are_returned_immediately() {
     );
 
     let requests = requests.await.unwrap();
+    assert_eq!(
+        requests[1].headers["x-atm-terminal-token"],
+        "terminal-secret"
+    );
+    assert_eq!(
+        requests[3].headers["x-atm-terminal-token"],
+        "terminal-secret"
+    );
+    let requests = &requests[2..];
     assert_eq!(requests[0].target, "/card/v1/authorize");
     let atm = &requests[1];
     atm.assert_context(REQUEST_ID);
@@ -648,4 +668,25 @@ async fn deposit_operations_keep_nested_payloads_and_path_ids() {
         requests[3].json(),
         json!({"bank_tran_id": BANK_TRAN_ID, "tran_dtime": TRAN_TIME})
     );
+}
+
+#[tokio::test]
+async fn preflight_checks_status_and_classification() {
+    for (status, listener, human, accepted) in [
+        (200, "generator", false, true),
+        (403, "generator", false, false),
+        (200, "public", true, false),
+        (503, "generator", false, false),
+    ] {
+        let (bank, requests) = fake(vec![reply(
+            status,
+            json!({"listener":listener,"human":human}),
+        )])
+        .await;
+        assert_eq!(bank.preflight().await.is_ok(), accepted);
+        assert_eq!(
+            requests.await.unwrap()[0].target,
+            "/internal/v1/sim/preflight"
+        );
+    }
 }

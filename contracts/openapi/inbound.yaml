@@ -3,13 +3,13 @@ info:
   title: Saltation inbound interface (counterparty clients)
   version: 0.1.0
   description: >
-    Served on the generator listener only. A simulated counterparty client
+    Served on the service listener. A simulated counterparty client
     (another bank's system) gets a token with client credentials and sends
     inbound deposits to Saltation accounts. Card network clients receive card-scope tokens from the same endpoint. Shapes follow KFTC Open Banking
     v3.3.6 (token issue and deposit transfer) as a subset; numeric values are
     JSON strings. Every response carries the common envelope of public.yaml.
 servers:
-  - url: http://localhost:8081
+  - url: http://localhost:8080
 components:
   securitySchemes:
     client:

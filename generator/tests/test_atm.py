@@ -61,7 +61,7 @@ CASES = [
 async def test_atm_client_contract(name, args, method, path, payload, statuses, bearer, caplog, capsys):
     requests = []
     status = 200
-    body = {"atm_terminals": [{"terminal_id": "ATM-11-001"}], "atm_session_token": TOKEN}
+    body = {"atm_terminals": 1, "credentials": {"ATM-11-001": "credential"}, "atm_session_token": TOKEN}
 
     def handler(request):
         requests.append(request)
@@ -70,6 +70,10 @@ async def test_atm_client_contract(name, args, method, path, payload, statuses, 
     bank = BankClient("http://bank", transport=httpx.MockTransport(handler))
     caplog.set_level(logging.DEBUG, logger="saltation_gen.client")
     try:
+        if name != "seed_atm_terminals":
+            await bank.seed_atm_terminals([ATM_TERMINALS[0]])
+        if bearer:
+            await bank.atm_start_session(RID, "ATM-11-001", "998123", PIN, CTX)
         for status in statuses:
             result = await getattr(bank, name)(*args)
             request = requests[-1]
@@ -82,6 +86,7 @@ async def test_atm_client_contract(name, args, method, path, payload, statuses, 
                 assert all(f"X-Sim-{field}" not in request.headers for field in ("Ip", "Region", "Device"))
                 assert result == 1
             else:
+                assert request.headers["X-Atm-Terminal-Token"] == "credential"
                 assert request.headers["X-Request-Id"] == RID
                 assert request.headers["X-Sim-Ip"] == CTX.ip
                 assert request.headers["X-Sim-Region"] == CTX.region
@@ -157,7 +162,7 @@ async def test_seed_terminals_single_request():
     def handler(request):
         requests.append(request)
         assert json.loads(request.content) == {"atm_terminals": ATM_TERMINALS}
-        return httpx.Response(200, json={"atm_terminals": [{"terminal_id": "ATM-11-001"}]})
+        return httpx.Response(200, json={"atm_terminals": 1, "credentials": {"ATM-11-001": "credential"}})
 
     bank = BankClient("http://bank", transport=httpx.MockTransport(handler))
     try:
@@ -220,7 +225,10 @@ async def test_atm_smoke_cli(monkeypatch, capsys, caplog, failure):
             pass
 
     class FakeBank:
-        def __init__(self, url):
+        def __init__(self, url, *, terminals):
+            assert terminals == ATM_TERMINALS
+
+        async def preflight(self):
             pass
 
         async def close(self):
@@ -286,3 +294,61 @@ async def test_atm_smoke_cli(monkeypatch, capsys, caplog, failure):
         assert re.fullmatch(r"[ -~]{20}", calls[index][1][2])
     assert calls[2][1][2] != calls[3][1][2]
     assert calls[4][1][1] == TOKEN
+
+
+@pytest.mark.parametrize("status", [200, 403, 503])
+async def test_generator_preflight(monkeypatch, status):
+    monkeypatch.setenv("SALTATION_SIM_TOKEN", "sim")
+    monkeypatch.setenv("SALTATION_INTERNAL_TOKEN", "internal")
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.headers["X-Sim-Token"] == "sim"
+        assert request.headers["X-Internal-Token"] == "internal"
+        return httpx.Response(status, json={"listener": "generator", "human": False})
+
+    bank = BankClient("http://bank", transport=httpx.MockTransport(handler))
+    try:
+        if status == 200:
+            await bank.preflight()
+        else:
+            with pytest.raises(RuntimeError, match=f"preflight failed with HTTP {status}"):
+                await bank.preflight()
+        assert calls == ["/internal/v1/sim/preflight"]
+    finally:
+        await bank.close()
+
+
+async def test_terminal_credential_on_session_and_cash_operations(monkeypatch):
+    monkeypatch.setenv("SALTATION_SIM_TOKEN", "sim")
+    monkeypatch.setenv("SALTATION_INTERNAL_TOKEN", "internal")
+    terminal = ATM_TERMINALS[0]
+    paths = []
+
+    def handler(request):
+        path = request.url.path
+        paths.append(path)
+        assert request.headers["X-Sim-Token"] == "sim"
+        if path.startswith("/internal/v1/"):
+            assert request.headers["X-Internal-Token"] == "internal"
+            return httpx.Response(
+                200, json={"atm_terminals": 1, "credentials": {terminal["terminal_id"]: "key"}}
+            )
+        assert "X-Internal-Token" not in request.headers
+        assert request.headers["X-Atm-Terminal-Token"] == "key"
+        if path == "/atm/v1/session":
+            return httpx.Response(200, json={"atm_session_token": TOKEN})
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        return httpx.Response(200, json={})
+
+    bank = BankClient("http://bank", terminals=[terminal], transport=httpx.MockTransport(handler))
+    try:
+        await bank.atm_start_session(RID, terminal["terminal_id"], "account", PIN, CTX)
+        await bank.atm_balance(RID, TOKEN, CTX)
+        await bank.atm_deposit(RID, TOKEN, KEY, 1, CTX)
+        await bank.atm_withdraw(RID, TOKEN, KEY, 1, CTX)
+        await bank.atm_end_session(RID, TOKEN, CTX)
+        assert paths.count("/internal/v1/seed/atm_terminals") == 1
+    finally:
+        await bank.close()

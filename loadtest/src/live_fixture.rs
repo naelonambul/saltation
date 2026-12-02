@@ -11,6 +11,8 @@ use super::{
 
 async fn set_clock(http: &reqwest::Client, base_url: &str, clock: &str) -> Result<()> {
     http.post(format!("{base_url}/internal/v1/clock/set"))
+        .header("X-Sim-Token", env::var("SALTATION_SIM_TOKEN")?)
+        .header("X-Internal-Token", env::var("SALTATION_INTERNAL_TOKEN")?)
         .json(&json!({"business_time": clock}))
         .send()
         .await?
@@ -29,6 +31,7 @@ async fn live_oracle_parity() -> Result<()> {
     let output = env::var("BENCH_PROOF")?;
     let http = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
     set_clock(&http, &bank, &day).await?;
