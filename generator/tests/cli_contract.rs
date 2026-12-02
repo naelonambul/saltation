@@ -94,7 +94,7 @@ fn environment_scope_and_truth_credentials() {
     let seed = parse(&["seed", "--customers", "1"]).unwrap();
     let bank_only = parse(&["clock", "show"]).unwrap();
     let empty = Settings::from_lookup(&bank_only, |_| None).unwrap();
-    assert_eq!(empty.bank_url, "http://bank:8081");
+    assert_eq!(empty.bank_url, "http://bank:8080");
     assert_eq!(empty.seed, 20_261_112);
     assert!(empty.truth_uri.is_none());
     assert!(Settings::from_lookup(&seed, |_| None).is_err());

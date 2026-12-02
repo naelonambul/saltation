@@ -131,6 +131,11 @@ async fn wire_seeding_login_transfer_and_metrics_match_python_baseline() {
             headers,
             body,
         } = request;
+        assert_eq!(headers["x-sim-token"], "simulation");
+        assert_eq!(
+            headers.get("x-internal-token").map(String::as_str),
+            path.starts_with("/root/internal/v1/").then_some("internal")
+        );
         if method == "POST" {
             let id = &headers["x-request-id"];
             assert_eq!(id.parse::<ulid::Ulid>().unwrap().to_string(), *id);
@@ -274,6 +279,8 @@ async fn wire_seeding_login_transfer_and_metrics_match_python_baseline() {
     let (metrics, _metrics_server) = serve(move |request| {
         assert_eq!(request.method, "GET");
         assert_eq!(request.path, "/root/metrics");
+        assert!(!request.headers.contains_key("x-sim-token"));
+        assert!(!request.headers.contains_key("x-internal-token"));
         let mut seen = metrics_seen.lock().unwrap();
         seen.scrapes += 1;
         Some((
@@ -283,7 +290,8 @@ async fn wire_seeding_login_transfer_and_metrics_match_python_baseline() {
     })
     .await;
 
-    let client = Client::new(&bank, &metrics).unwrap();
+    let client =
+        Client::with_tokens(&bank, &metrics, "simulation".into(), "internal".into()).unwrap();
     assert!(client.healthz().await.unwrap());
     assert_eq!(client.clock_state().await.unwrap(), json!({"mode": "LIVE"}));
     let actors = prepare_actors(&client, 101, 191).await.unwrap();

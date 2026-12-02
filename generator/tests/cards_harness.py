@@ -7,7 +7,7 @@ from datetime import date
 import httpx
 
 from saltation_gen.client.bank import BankClient, new_ulid
-from saltation_gen.config import Settings
+from saltation_gen.config import ATM_TERMINALS, Settings
 from saltation_gen.drivers import cards
 from saltation_gen.drivers.card_plan import proof_time
 from saltation_gen.drivers.seed import seed_card_fixture
@@ -55,7 +55,8 @@ class EvidenceTransport(httpx.AsyncHTTPTransport):
 async def main():
     settings = Settings.from_env()
     transport = EvidenceTransport()
-    bank = BankClient(settings.bank_url, transport=transport)
+    bank = BankClient(settings.bank_url, terminals=ATM_TERMINALS, transport=transport)
+    await bank.preflight()
     truth = TruthStore(settings.truth_uri)
     run_id = new_ulid()
     try:

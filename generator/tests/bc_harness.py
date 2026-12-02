@@ -27,9 +27,9 @@ async def run(phase, run_id, owner):
     import httpx
 
     from saltation_gen.client.bank import BankClient
-    from saltation_gen.config import Settings
+    from saltation_gen.config import ATM_TERMINALS, Settings
     from saltation_gen.drivers import bc
-    from saltation_gen.drivers.seed import make_customers, seed, seed_terminals
+    from saltation_gen.drivers.seed import make_customers, seed
     from saltation_gen.truth import TruthStore
 
     class Transport(httpx.AsyncHTTPTransport):
@@ -58,7 +58,8 @@ async def run(phase, run_id, owner):
             return response
 
     settings = Settings.from_env()
-    bank = BankClient(settings.bank_url, transport=Transport())
+    bank = BankClient(settings.bank_url, terminals=ATM_TERMINALS, transport=Transport())
+    await bank.preflight()
     truth = TruthStore(settings.truth_uri)
     sender, receiver = make_customers(settings.seed, 2, FIXTURE_START)
     try:
@@ -69,7 +70,6 @@ async def run(phase, run_id, owner):
                 {"customer_no": {"$in": [sender["customer_no"], receiver["customer_no"]]}}
             )
             await seed(bank, truth, settings.seed, 2, FIXTURE_START)
-            await seed_terminals(bank)
             emit(
                 fixture={
                     "run_id": run_id,

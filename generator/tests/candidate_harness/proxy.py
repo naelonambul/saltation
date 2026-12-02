@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 TRANSFER = "/v2.0/transfer/withdraw/fin_num"
 MODE = "/internal/v1/mode/live"
-ORIGIN_PORT = 8081
+ORIGIN_PORT = 8080
 HOP_HEADERS = {
     "connection",
     "content-length",

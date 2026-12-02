@@ -113,6 +113,8 @@ services:
     image: saltation/bank:local
     profiles: [local, ci]
     environment:
+      SALTATION_SIM_TOKEN: ${SALTATION_SIM_TOKEN:-}
+      SALTATION_INTERNAL_TOKEN: ${SALTATION_INTERNAL_TOKEN:-}
       SALTATION_ROLE: service
       SALTATION_CORE_RPC_URL: http://bank-core:8082
       SALTATION_CORE_RPC_TOKEN: ${SALTATION_CORE_RPC_TOKEN:?}
@@ -135,7 +137,6 @@ services:
     networks: [data, edge, internal, core_rpc, obs]
     ports:
       - "${BANK_PUBLISH:-127.0.0.1:8080}:8080"
-      - "${BANK_GENERATOR_PUBLISH:-127.0.0.1:8081}:8081"
       - "${BANK_METRICS_PUBLISH:-127.0.0.1:9100}:9100"
     depends_on:
       oracle: { condition: service_healthy }
@@ -181,7 +182,9 @@ services:
     image: saltation/generator:local
     profiles: [tools]
     environment:
-      SALTATION_BANK_URL: http://bank:8081
+      SALTATION_BANK_URL: http://bank:8080
+      SALTATION_SIM_TOKEN: ${SALTATION_SIM_TOKEN:-}
+      SALTATION_INTERNAL_TOKEN: ${SALTATION_INTERNAL_TOKEN:-}
       MONGO_HOST: mongo:27017
       MONGO_USER: generator
       MONGO_PASSWORD: ${MONGO_GENERATOR_PASSWORD:?}
@@ -200,7 +203,9 @@ services:
     image: saltation/loadtest:local
     profiles: [tools]
     environment:
-      SALTATION_BANK_URL: http://bank:8081
+      SALTATION_BANK_URL: http://bank:8080
+      SALTATION_SIM_TOKEN: ${SALTATION_SIM_TOKEN:-}
+      SALTATION_INTERNAL_TOKEN: ${SALTATION_INTERNAL_TOKEN:-}
       SALTATION_METRICS_URL: http://bank:9100
       SALTATION_REPORT_DIR: /evidence/loadtest
     volumes:

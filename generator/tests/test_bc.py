@@ -1,5 +1,6 @@
 """Exercise recovery state and pre-dispatch labels without a live bank."""
 
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ import pytest
 from pymongo.errors import DuplicateKeyError
 
 from saltation_gen.client.bank import BankClient
+from saltation_gen.config import ATM_TERMINALS
 from saltation_gen.drivers import bc
 from saltation_gen.truth.recovery import RecoveryError, RecoveryJournal
 
@@ -105,7 +107,7 @@ class Fixture:
         self.clock = CLOCK
 
     async def run(self):
-        bank = BankClient("http://bank", transport=httpx.MockTransport(self.handle))
+        bank = BankClient("http://bank", terminals=ATM_TERMINALS, transport=httpx.MockTransport(self.handle))
         try:
             return await bc.run(bank, self.truth, "run", *ACCOUNTS, 50_000, 10_000)
         finally:
@@ -113,6 +115,11 @@ class Fixture:
 
     def handle(self, request):
         path = request.url.path
+        if path == "/internal/v1/seed/atm_terminals":
+            terminal = json.loads(request.content)["atm_terminals"][0]["terminal_id"]
+            return httpx.Response(
+                200, json={"atm_terminals": 1, "credentials": {terminal: "fixture-terminal"}}
+            )
         if path == "/internal/v1/clock":
             return httpx.Response(200, json=self.clock)
         rid = request.headers["x-request-id"]

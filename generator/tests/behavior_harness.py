@@ -52,6 +52,7 @@ async def main():
     settings = Settings.from_env()
     transport = EvidenceTransport()
     bank = BankClient(settings.bank_url, transport=transport)
+    await bank.preflight()
     truth = TruthStore(settings.truth_uri)
     run_id = new_ulid()
     try:

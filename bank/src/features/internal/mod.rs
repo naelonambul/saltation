@@ -41,6 +41,12 @@ const MAX_BATCH: usize = 500;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
+            "/internal/v1/sim/preflight",
+            get(|ctx: RequestContext| async move {
+                Json(json!({"listener":ctx.listener.event_label(),"human":ctx.human}))
+            }),
+        )
+        .route(
             "/internal/v1/seed/counterparty_clients",
             post(seed_counterparty_clients),
         )
@@ -550,6 +556,7 @@ const INSERT_ATM_TERMINAL: SqlStmt = sql_stmt!(
 );
 #[derive(Deserialize)]
 struct SeedAtmTerminal {
+    credential: Option<String>,
     terminal_id: String,
     region: String,
     location: String,
@@ -594,6 +601,7 @@ async fn seed_atm_terminals(
     Extension(stats): Extension<RequestStats>,
     crate::shared::api::Json(req): crate::shared::api::Json<SeedAtmTerminals>,
 ) -> Result<Response, ApiError> {
+    let mut ids = std::collections::HashSet::new();
     if req.atm_terminals.is_empty()
         || req.atm_terminals.len() > MAX_BATCH
         || req.atm_terminals.iter().any(|t| {
@@ -602,7 +610,11 @@ async fn seed_atm_terminals(
                 .strip_prefix("KR-")
                 .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|s| s.parse::<u8>().ok());
-            !(1..=20).contains(&t.terminal_id.len())
+            !ids.insert(t.terminal_id.as_str())
+                || t.credential.as_ref().is_some_and(|v| {
+                    !(32..=256).contains(&v.len()) || !v.bytes().all(|b| (0x21..=0x7e).contains(&b))
+                })
+                || !(1..=20).contains(&t.terminal_id.len())
                 || !t.terminal_id.bytes().all(|b| (0x21..=0x7e).contains(&b))
                 || !region.is_some_and(|r| (11..=50).contains(&r))
                 || !(1..=60).contains(&t.location.chars().count())
@@ -612,12 +624,19 @@ async fn seed_atm_terminals(
     {
         return Err(bad_request(&ctx, "invalid atm_terminals"));
     }
-    let terminals = state
+    let credentials = state
         .db
         .run_in(&stats, move |s| {
-            let mut created = Vec::new();
+            let mut credentials = std::collections::BTreeMap::new();
             for t in req.atm_terminals {
-                match s.execute(
+                let (secret, hash) = t
+                    .credential
+                    .map(|secret| {
+                        let hash = auth::token_hash(&secret);
+                        (secret, hash)
+                    })
+                    .unwrap_or_else(auth::new_token);
+                let affected = s.execute(
                     &INSERT_ATM_TERMINAL,
                     &[
                         &t.terminal_id,
@@ -625,17 +644,32 @@ async fn seed_atm_terminals(
                         &t.location,
                         &t.latitude,
                         &t.longitude,
+                        &hash,
                     ],
-                ) {
-                    Ok(_) => created.push(json!({"terminal_id": t.terminal_id})),
-                    Err(e) if e.ora_code() == Some(1) => {}
-                    Err(e) => return Err(e),
+                )?;
+                if affected == 0 {
+                    s.rollback()?;
+                    return Ok(None);
                 }
+                credentials.insert(t.terminal_id, secret);
             }
             s.commit()?;
-            Ok(created)
+            Ok(Some(credentials))
         })
         .await
-        .map_err(|e| db_error(&ctx, &e))?;
-    Ok(api::ok(&ctx, json!({"atm_terminals": terminals})))
+        .map_err(|e| {
+            if e.ora_code() == Some(1) {
+                bad_request(
+                    &ctx,
+                    "terminal ID or credential conflicts with another provision",
+                )
+            } else {
+                db_error(&ctx, &e)
+            }
+        })?
+        .ok_or_else(|| bad_request(&ctx, "terminal credential must change"))?;
+    Ok(api::ok(
+        &ctx,
+        json!({"atm_terminals": credentials.len(), "credentials": credentials}),
+    ))
 }

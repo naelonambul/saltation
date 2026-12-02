@@ -127,7 +127,6 @@ SALTATION_CORS_ORIGINS=http://web:8088
 ORACLE_PUBLISH=127.0.0.1:
 MONGO_PUBLISH=127.0.0.1:
 BANK_PUBLISH=127.0.0.1:
-BANK_GENERATOR_PUBLISH=127.0.0.1:
 BANK_METRICS_PUBLISH=127.0.0.1:
 WEB_PUBLISH=127.0.0.1:
 GRAFANA_PUBLISH=127.0.0.1:
@@ -136,8 +135,6 @@ ENV
 elif ! grep -q '^SALTATION_CORE_RPC_TOKEN=' "$env_file"; then
   printf '\nSALTATION_CORE_RPC_TOKEN=%s\n' "$(gen)" >>"$env_file"
 fi
-set -a; . "$env_file"; set +a
-
 # set_env NAME VALUE: replaces one line of the env file.
 set_env() {
   python3 - "$env_file" "$1" "$2" <<'PY'
@@ -148,11 +145,17 @@ p.write_text("\n".join(lines + [f"{name}={value}"]) + "\n")
 PY
 }
 
+for credential in SALTATION_SIM_TOKEN SALTATION_INTERNAL_TOKEN; do
+  if ! grep -q "^${credential}=." "$env_file"; then
+    set_env "$credential" "$(gen)"
+  fi
+done
+set -a; . "$env_file"; set +a
+
 # Keep clock-independent wall-clock CI suites immune to 00:00-00:30 KST; F-27a is proven
 # explicitly with maintenance_minutes=30 in bank/tests/backfill.rs.
 export SALTATION_MAINTENANCE_MINUTES="$maintenance_minutes"
 set_env SALTATION_MAINTENANCE_MINUTES "$SALTATION_MAINTENANCE_MINUTES"
-set_env BANK_GENERATOR_PUBLISH "127.0.0.1:"
 set_env BANK_METRICS_PUBLISH "127.0.0.1:"
 
 # Identity of the database volumes. Volumes created by anything else (another
@@ -293,7 +296,7 @@ cargo_test() {
   if [ -n "${GENERATOR_BEHAVIOR_FIXTURE:-}" ]; then extra_env+=(-e GENERATOR_BEHAVIOR_FIXTURE -e MONGO_TRUTH_URI); fi
   if [ -n "${GENERATOR_SCENARIOS_FIXTURE:-}" ]; then
     extra_env+=(-e GENERATOR_SCENARIOS_FIXTURE -e MONGO_TRUTH_URI -e SALTATION_LOG_DIR=/var/log/saltation
-      -e SALTATION_PUBLIC_URL=http://bank:8080 -e SALTATION_GENERATOR_URL=http://bank:8081
+      -e SALTATION_PUBLIC_URL=http://bank:8080 -e SALTATION_GENERATOR_URL=http://bank:8080
       -v "${project}_applogs:/var/log/saltation:ro")
   fi
   if [ -n "${GENERATOR_LIFECYCLE_FIXTURE:-}" ]; then
@@ -310,7 +313,7 @@ cargo_test() {
   dev_image || return
   cargo_container --rm --name "$cargo_name" --network "${project}_data" \
     -e SALTATION_DB_USER="${IT_DB_USER:-saltation}" -e SALTATION_DB_PASSWORD -e SALTATION_DB_CONNECT=oracle:1521/ORCLPDB1 -e SALTATION_DB_ACQUIRE_MS=10000 -e SALTATION_CORS_ORIGINS=http://localhost:8088 \
-    -e MONGO_URI="${IT_MONGO_URI:-mongodb://bank:${MONGO_BANK_PASSWORD}@mongo:27017/bank_logs}" ${extra_env[@]+"${extra_env[@]}"} \
+    -e SALTATION_SIM_TOKEN -e SALTATION_INTERNAL_TOKEN -e MONGO_URI="${IT_MONGO_URI:-mongodb://bank:${MONGO_BANK_PASSWORD}@mongo:27017/bank_logs}" ${extra_env[@]+"${extra_env[@]}"} \
     -v "$root/bank":/src -w /src -v "$root/contracts":/contracts:ro -e CONTRACTS_DIR=/contracts -v saltation-cargo-registry:/root/.cargo/registry -v saltation-cargo-target-guarded-v1:/target -v "$root/scripts/dev":/repo-scripts:ro \
     saltation/bank-dev:local python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked "${tests[@]}" -- --test-threads=1 ${args[@]+"${args[@]}"}
 }

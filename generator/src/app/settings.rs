@@ -35,7 +35,7 @@ impl Settings {
                 })
                 .transpose()
         };
-        let bank_url = get("SALTATION_BANK_URL")?.unwrap_or_else(|| "http://bank:8081".into());
+        let bank_url = get("SALTATION_BANK_URL")?.unwrap_or_else(|| "http://bank:8080".into());
         let truth_uri = command
             .needs_truth()
             .then(|| {

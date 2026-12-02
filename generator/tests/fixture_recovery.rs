@@ -314,6 +314,14 @@ async fn bank(
                     clock = target.into();
                     (200, json!({"mode": "BACKFILL", "business_time": clock}))
                 }
+                "/internal/v1/seed/atm_terminals" => {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let terminal = body["atm_terminals"][0]["terminal_id"].as_str().unwrap();
+                    (
+                        200,
+                        json!({"atm_terminals":1,"credentials":{(terminal):"fixture-terminal-token"}}),
+                    )
+                }
                 "/internal/v1/outbox" => (200, json!({"undelivered": 0})),
                 "/oauth/2.0/token" => (200, json!({"access_token": "fixture-token"})),
                 path => {

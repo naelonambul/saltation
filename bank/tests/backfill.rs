@@ -1009,8 +1009,8 @@ async fn daily_maintenance_window(api: &Api) {
 
     let mut maint_state = api.state.clone();
     maint_state.maintenance_minutes = 30;
-    let maint_public = app::public_router(maint_state.clone());
-    let maint_gen = app::generator_router(maint_state);
+    let maint_public = app::service_router(maint_state.clone());
+    let maint_gen = common::generator_router(maint_state);
 
     let now = api.state.clock.state().await.expect("clock").business_time;
     let next_day = business_date(now).succ_opt().expect("next day");
@@ -1297,11 +1297,12 @@ async fn backfill_sequence() {
         limits: Default::default(),
         core_client: None,
         core_rpc_token: None,
+        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
     };
     let api = Api {
-        public: app::public_router(state.clone()),
-        generator: app::generator_router(state.clone()),
+        public: app::service_router(state.clone()),
+        generator: common::generator_router(state.clone()),
         state,
     };
     starts_in_backfill(&api).await;
@@ -1375,14 +1376,14 @@ async fn atm_advance(api: &Api, seconds: i64) {
 }
 
 async fn atm_start(
-    api: &Api,
+    router: &Router,
     terminal: &str,
     account: &str,
     pin: &str,
     request: &str,
 ) -> (StatusCode, Value) {
     call(
-        &api.generator,
+        router,
         "POST",
         "/atm/v1/session",
         request,
@@ -1392,9 +1393,9 @@ async fn atm_start(
     .await
 }
 
-async fn atm_finish(api: &Api, token: &str, request: &str) -> (StatusCode, Value) {
+async fn atm_finish(router: &Router, token: &str, request: &str) -> (StatusCode, Value) {
     call(
-        &api.generator,
+        router,
         "POST",
         "/atm/v1/session/end",
         request,
@@ -1445,7 +1446,7 @@ async fn atm_sessions_in_business_time(api: &Api) {
     let terminals: Vec<String> = (0..3)
         .map(|_| format!("T{}", common::unique_digits(15)))
         .collect();
-    let (status, _) = post(api, "/internal/v1/seed/atm_terminals", Some(json!({"atm_terminals": terminals.iter().map(|t|
+    let (status, seeded) = post(api, "/internal/v1/seed/atm_terminals", Some(json!({"atm_terminals": terminals.iter().map(|t|
         json!({"terminal_id": t, "region": "KR-11", "location": "서울", "latitude": "37.566500", "longitude": "126.978000"})
     ).collect::<Vec<_>>()}))).await;
     assert_eq!(status, StatusCode::OK);
@@ -1457,15 +1458,30 @@ async fn atm_sessions_in_business_time(api: &Api) {
             .unwrap()
     };
     set(api, time(day, 12, 0, 0)).await;
+    let routers: Vec<_> = terminals
+        .iter()
+        .map(|terminal| {
+            common::with_terminal_tokens(
+                &api.generator,
+                &[seeded["credentials"][terminal].as_str().unwrap()],
+            )
+        })
+        .collect();
     let t = &terminals[0];
     let start_id = new_id();
-    let (status, body) =
-        atm_start(api, t, &customer.account, common::TEST_ATM_PIN, &start_id).await;
+    let (status, body) = atm_start(
+        &routers[0],
+        t,
+        &customer.account,
+        common::TEST_ATM_PIN,
+        &start_id,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let token = body["atm_session_token"].as_str().unwrap();
     atm_advance(api, 180).await;
     let request = new_id();
-    let (status, body) = atm_finish(api, token, &request).await;
+    let (status, body) = atm_finish(&routers[0], token, &request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["rsp_code"], "O0001");
     let event = atm_assert_expired(api, t, 0, Some(&request)).await;
@@ -1478,7 +1494,7 @@ async fn atm_sessions_in_business_time(api: &Api) {
             .count(),
         1
     );
-    let (status, body) = atm_finish(api, token, &new_id()).await;
+    let (status, body) = atm_finish(&routers[0], token, &new_id()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["rsp_code"], "O0001");
     atm_assert_expired(api, t, 0, Some(&request)).await;
@@ -1486,7 +1502,7 @@ async fn atm_sessions_in_business_time(api: &Api) {
     let first_request = new_id();
     assert_eq!(
         atm_start(
-            api,
+            &routers[0],
             t,
             &customer.account,
             common::TEST_ATM_PIN,
@@ -1500,7 +1516,7 @@ async fn atm_sessions_in_business_time(api: &Api) {
     let replacement = new_id();
     assert_eq!(
         atm_start(
-            api,
+            &routers[0],
             t,
             &customer.account,
             common::TEST_ATM_PIN,
@@ -1519,7 +1535,7 @@ async fn atm_sessions_in_business_time(api: &Api) {
         common::WRONG_ATM_PIN,
         common::TEST_ATM_PIN,
     ] {
-        let (status, body) = atm_start(api, t, &customer.account, pin, &new_id()).await;
+        let (status, body) = atm_start(&routers[0], t, &customer.account, pin, &new_id()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             body["bank_rsp_code"],
@@ -1531,13 +1547,25 @@ async fn atm_sessions_in_business_time(api: &Api) {
         );
     }
     set(api, time(day, 23, 59, 0)).await;
-    let (status, body) =
-        atm_start(api, t, &customer.account, common::TEST_ATM_PIN, &new_id()).await;
+    let (status, body) = atm_start(
+        &routers[0],
+        t,
+        &customer.account,
+        common::TEST_ATM_PIN,
+        &new_id(),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["bank_rsp_code"], "409");
     atm_advance(api, 90).await;
-    let (status, body) =
-        atm_start(api, t, &customer.account, common::WRONG_ATM_PIN, &new_id()).await;
+    let (status, body) = atm_start(
+        &routers[0],
+        t,
+        &customer.account,
+        common::WRONG_ATM_PIN,
+        &new_id(),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["bank_rsp_code"], "410");
     let account = customer.account.clone();
@@ -1549,9 +1577,15 @@ async fn atm_sessions_in_business_time(api: &Api) {
         .unwrap();
     assert_eq!(credential, (1, None));
     assert_eq!(
-        atm_start(api, t, &customer.account, common::TEST_ATM_PIN, &new_id())
-            .await
-            .0,
+        atm_start(
+            &routers[0],
+            t,
+            &customer.account,
+            common::TEST_ATM_PIN,
+            &new_id()
+        )
+        .await
+        .0,
         StatusCode::OK
     );
 
@@ -1564,8 +1598,14 @@ async fn atm_sessions_in_business_time(api: &Api) {
         .unwrap();
     assert_eq!(credential, (0, None));
     for _ in 0..2 {
-        let (status, body) =
-            atm_start(api, t, &customer.account, common::WRONG_ATM_PIN, &new_id()).await;
+        let (status, body) = atm_start(
+            &routers[0],
+            t,
+            &customer.account,
+            common::WRONG_ATM_PIN,
+            &new_id(),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["bank_rsp_code"], "410");
     }
@@ -1578,9 +1618,15 @@ async fn atm_sessions_in_business_time(api: &Api) {
         .unwrap();
     assert_eq!(credential, (2, None));
     assert_eq!(
-        atm_start(api, t, &customer.account, common::TEST_ATM_PIN, &new_id())
-            .await
-            .0,
+        atm_start(
+            &routers[0],
+            t,
+            &customer.account,
+            common::TEST_ATM_PIN,
+            &new_id()
+        )
+        .await
+        .0,
         StatusCode::OK
     );
 
@@ -1589,7 +1635,7 @@ async fn atm_sessions_in_business_time(api: &Api) {
     let a_request = new_id();
     assert_eq!(
         atm_start(
-            api,
+            &routers[1],
             &terminals[1],
             &customer.account,
             common::TEST_ATM_PIN,
@@ -1601,7 +1647,7 @@ async fn atm_sessions_in_business_time(api: &Api) {
     );
     set(api, time(d, 23, 59, 0)).await;
     let (status, b) = atm_start(
-        api,
+        &routers[2],
         &terminals[2],
         &customer.account,
         common::TEST_ATM_PIN,
@@ -1628,9 +1674,13 @@ async fn atm_sessions_in_business_time(api: &Api) {
     atm_assert_expired(api, &terminals[1], 0, None).await;
     assert!(atm_rows(api, ATM_SESSIONS, &terminals[2]).await[0]["ended_at"].is_null());
     assert_eq!(
-        atm_finish(api, b["atm_session_token"].as_str().unwrap(), &new_id())
-            .await
-            .0,
+        atm_finish(
+            &routers[2],
+            b["atm_session_token"].as_str().unwrap(),
+            &new_id()
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     let b_rows = atm_rows(api, ATM_SESSIONS, &terminals[2]).await;

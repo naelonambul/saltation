@@ -80,8 +80,8 @@ flowchart LR
   end
 
   subgraph Core["Rust Bank Server (axum / tokio)"]
-    PubL["Public Listener :8080\n(/oauth, /v2.0, /admin/v1)"]:::duneRust
-    GenL["Generator Listener :8081\n(+ /atm/v1, /card/v1, /internal/v1)"]:::duneRust
+    PubL["bank :8080"]:::duneRust
+    BankCore["bank-core RPC :8082"]:::duneRust
     MetL["Metrics Listener :9100\n(/metrics)"]:::duneRust
     Relay["Transactional Outbox Relay"]:::duneRust
   end
@@ -104,10 +104,10 @@ flowchart LR
   Browser -.->|HTTPS in Stage 8| CF
   CF -.-> Web
   CF -.-> PubL
-  Gen -->|HTTP + X-Request-Id / X-Sim-*| GenL
+  Gen -->|HTTP + X-Sim-Token| PubL
   Gen -->|Journal & labels before HTTP| MongoTruth
   PubL --> Oracle
-  GenL --> Oracle
+  PubL --> BankCore --> Oracle
   Oracle -->|Batches of 500| Relay
   Relay -->|Batch insert| MongoLogs
   Core -->|JSON lines| Alloy --> Loki --> Grafana
@@ -116,12 +116,12 @@ flowchart LR
 
 ### Listeners & Network Boundaries
 
-The bank container joins `edge`, `internal`, `data`, and `obs`. All three listeners bind inside the container on every interface. The table shows the intended caller network for each port. Compose publishes only the public bank listener to the host.
+Business clients and generators share one service port. The bank delegates ledger operations to bank-core over private RPC.
 
 | Listener | Port / Intended caller network | Routes | Context Handling |
 |---|---|---|---|
-| **Public** | `:8080` (`edge`) | `/oauth/2.0/revoke`, customer `/v2.0/**` (except inbound deposit), `/admin/v1/**` | Ignores `X-Sim-*` headers; reads client IP and country from `CF-Connecting-IP` / `CF-IPCountry` (when behind Cloudflare in Stage 8); sets `human = true` on sessions. |
-| **Generator** | `:8081` (`internal`) | Public routes plus `/v2.0/transfer/deposit/fin_num`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | Port unpublished on the host; trusts `X-Request-Id` (ULID), `X-Sim-Ip`, `X-Sim-Region`, and `X-Sim-Device`; sets `human = false`. |
+| **bank** | `:8080` | /oauth, /v2.0, /admin/v1, /atm/v1, /card/v1, /internal/v1 | A valid `X-Sim-Token` selects generator context. Internal controls require `X-Internal-Token`. |
+| **bank-core** | `:8082` | Core RPC | Private, authenticated RPC |
 | **Metrics** | `:9100` (`obs`) | `/metrics` | Scraped by Prometheus on `obs` for request latency, per-statement SQL execution time, lock waits, pool utilization, outbox lag, and daily-close mismatches. |
 
 ---
@@ -206,7 +206,7 @@ sequenceDiagram
 
 ### 6. Request Outcomes & Rejected Attempts
 
-- **`request.completed` Events**: Eligible API requests on the public or generator listener write one `request.completed` outbox event with route template, HTTP status, response codes, and duration (recorded in the handler transaction for state changes or by middleware for reads and early rejections). Outcome recording excludes `OPTIONS`, `/healthz`, `/metrics`, and `/internal/**`.
+- **`request.completed` Events**: Eligible API requests on the service listener write one `request.completed` outbox event with route template, HTTP status, response codes, and duration (recorded in the handler transaction for state changes or by middleware for reads and early rejections). Outcome recording excludes `OPTIONS`, `/healthz`, `/metrics`, and `/internal/**`.
 - **Rejected Money-Moving Attempts**: Rejected money-moving requests (`401`, `403`, locked credentials, wrong PIN, insufficient balance, limit exceeded, blocked/unknown card, idempotency conflict, or reused request ID) are recorded as rejected attempts in `TRANSACTION_REQUEST`. Rejections after a transfer claims its idempotency key, such as insufficient balance, keep the key and the response for replay.
 
 ---
@@ -304,14 +304,16 @@ Default host loopback bindings in [`infra/compose/compose.yml`](infra/compose/co
 | Service | Host Loopback Address | Notes |
 |---|---|---|
 | **Mobile Web App** | `http://localhost:8088` | Customer mobile web SPA |
-| **Bank Public Listener** | `http://127.0.0.1:8080/healthz` | Open Banking (`/v2.0/**`) & Admin (`/admin/v1/**`) API |
+| **Bank Service Listener** | `http://127.0.0.1:8080/healthz` | Open Banking (`/v2.0/**`) & Admin (`/admin/v1/**`) API |
 | **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` dashboard, Loki logs, Prometheus metrics |
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | Configured via `ORACLE_PUBLISH` (default `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | Configured via `MONGO_PUBLISH` (default `127.0.0.1:27017`) |
 
-The bank's generator listener (`:8081`) and metrics listener (`:9100`), Alloy, Loki, and Prometheus are not published to the host.
+Metrics and bank-core RPC are private.
 
 ### 3. Seed Data & Run the Generator
+
+Set `SALTATION_SIM_TOKEN` and `SALTATION_INTERNAL_TOKEN` to distinct secrets in the Compose environment before starting generator workloads.
 
 On the shared OCI host, use the [CPU budget preflight](docs/dev-host.md#oci-arm-resource-budget) before launching a tool.
 

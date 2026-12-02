@@ -302,10 +302,13 @@ async def test_new_commands_without_truth(argv, monkeypatch, capsys):
     calls = []
 
     class FakeBank:
-        def __init__(self, url):
+        def __init__(self, url, *, terminals):
             pass
 
         async def close(self):
+            pass
+
+        async def preflight(self):
             pass
 
         async def clock(self):

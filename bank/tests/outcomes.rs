@@ -405,6 +405,7 @@ async fn events(api: &Api, id: &str) -> Vec<Value> {
 }
 
 struct Coverage<'a> {
+    atm_router: Option<axum::Router>,
     api: &'a Api,
     covered: BTreeSet<(String, String)>,
     refused_bodies: Vec<Value>,
@@ -427,7 +428,9 @@ impl Coverage<'_> {
             "/oauth/2.0/token" | "/v2.0/transfer/deposit/fin_num"
         );
         let atm = template.starts_with("/atm/v1/");
-        let router = if inbound || atm {
+        let router = if atm {
+            self.atm_router.as_ref().unwrap()
+        } else if inbound {
             &self.api.generator
         } else {
             &self.api.public
@@ -992,6 +995,7 @@ async fn outcomes() {
     let a = customer(&api, 5_000_000).await;
     let b = customer(&api, 0).await;
     let mut coverage = Coverage {
+        atm_router: None,
         api: &api,
         covered: BTreeSet::new(),
         refused_bodies: Vec::new(),
@@ -1601,6 +1605,11 @@ async fn outcomes() {
         Some(json!({"atm_terminals": [{"terminal_id": terminal, "region": "KR-11", "location": "서울",
             "latitude": "37.566500", "longitude": "126.978000"}]}))).await;
     assert_eq!(seeded.0, StatusCode::OK);
+    let atm_router = common::with_terminal_tokens(
+        &api.generator,
+        &[seeded.1["credentials"][&terminal].as_str().unwrap()],
+    );
+    coverage.atm_router = Some(atm_router.clone());
     let atm_customer = customer(&api, 10000).await;
     let session_body =
         json!({"terminal_id": terminal, "account_no": atm_customer.account, "pin": TEST_ATM_PIN});
@@ -1651,7 +1660,7 @@ async fn outcomes() {
     let id = new_id();
     refuse(&api, &id, false).await;
     let answer = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/cash/withdraw",
         &id,
@@ -1676,7 +1685,7 @@ async fn outcomes() {
     assert!(related(&api, &id).await.is_empty());
     assert!(attempts(&api, &id).await.is_empty());
     let answer = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/cash/withdraw",
         &new_id(),
@@ -1724,7 +1733,7 @@ async fn outcomes() {
     let id = new_id();
     refuse(&api, &id, false).await;
     let answer = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/session",
         &id,
@@ -1743,7 +1752,7 @@ async fn outcomes() {
         credential_before
     );
     let answer = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/session",
         &new_id(),
@@ -1761,7 +1770,7 @@ async fn outcomes() {
 
     // Present an expired token, with the same SQL time adjustment as the ATM suite.
     let answer = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/session",
         &new_id(),
@@ -1787,7 +1796,7 @@ async fn outcomes() {
     let id = new_id();
     refuse(&api, &id, false).await;
     let answer = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/cash/withdraw",
         &id,
@@ -1817,7 +1826,7 @@ async fn outcomes() {
 
     // The rollover job must also preserve the open session if its end event fails.
     let answer = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/session",
         &new_id(),

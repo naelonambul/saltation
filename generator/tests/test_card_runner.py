@@ -8,6 +8,7 @@ import pytest
 from test_bc import MemoryTruth
 
 from saltation_gen.client.bank import BankClient
+from saltation_gen.config import ATM_TERMINALS
 from saltation_gen.config.card import (
     CARD_KRW_ANCHORS,
     CARD_KRW_TOLERANCES,
@@ -53,7 +54,7 @@ class Fixture:
         self.backlog = 0
 
     async def run(self):
-        bank = BankClient("http://bank", transport=httpx.MockTransport(self.handle))
+        bank = BankClient("http://bank", terminals=ATM_TERMINALS, transport=httpx.MockTransport(self.handle))
         try:
             return await cards.run(bank, self.truth, "proof", SEED, DAY)
         finally:
@@ -61,6 +62,11 @@ class Fixture:
 
     def handle(self, request):
         path = request.url.path
+        if path == "/internal/v1/seed/atm_terminals":
+            terminal = json.loads(request.content)["atm_terminals"][0]["terminal_id"]
+            return httpx.Response(
+                200, json={"atm_terminals": 1, "credentials": {terminal: "fixture-terminal"}}
+            )
         if path == "/internal/v1/outbox":
             if self.lose_backlog_ack:
                 self.lose_backlog_ack = False

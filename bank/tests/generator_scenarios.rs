@@ -1039,11 +1039,20 @@ struct HttpResponse {
     body: Value,
 }
 
-fn http(base: &str, path: &str, token: Option<&str>, body: Value) -> (String, HttpResponse) {
+fn http_with_headers(
+    base: &str,
+    path: &str,
+    token: Option<&str>,
+    extra: &[(&str, &str)],
+    body: Value,
+) -> (String, HttpResponse) {
     let id = ulid::Ulid::new().to_string();
     let mut headers = json!({"x-request-id": id, "content-type": "application/json"});
     if let Some(token) = token {
         headers["authorization"] = json!(format!("Bearer {token}"));
+    }
+    for (name, value) in extra {
+        headers[*name] = json!(value);
     }
     let url = format!("{}{path}", base.trim_end_matches('/'));
     assert!(
@@ -1083,6 +1092,10 @@ fn http(base: &str, path: &str, token: Option<&str>, body: Value) -> (String, Ht
     (id, response)
 }
 
+fn http(base: &str, path: &str, token: Option<&str>, body: Value) -> (String, HttpResponse) {
+    http_with_headers(base, path, token, &[], body)
+}
+
 fn lookup_http(
     proof: &mut Proof<'_>,
     base: &str,
@@ -1091,7 +1104,17 @@ fn lookup_http(
     expected: (u16, &'static str),
 ) -> HttpResponse {
     let before = Utc::now();
-    let (id, response) = http(base, path, token, Value::Null);
+    let sim = env::var("SALTATION_SIM_TOKEN").unwrap_or_default();
+    let internal = env::var("SALTATION_INTERNAL_TOKEN").unwrap_or_default();
+    let extra = if expected.1 == "GENERATOR" {
+        vec![
+            ("x-sim-token", sim.as_str()),
+            ("x-internal-token", internal.as_str()),
+        ]
+    } else {
+        Vec::new()
+    };
+    let (id, response) = http_with_headers(base, path, token, &extra, Value::Null);
     proof.lookup_windows.push((before, Utc::now()));
     assert_eq!(
         response.status, expected.0,
@@ -1115,7 +1138,7 @@ fn payload(mut body: Value) -> Value {
 async fn boundary(proof: &mut Proof<'_>, roster: &Collection<Document>, terms: &[Term]) {
     let public = env::var("SALTATION_PUBLIC_URL").unwrap_or_else(|_| "http://bank:8080".into());
     let generator =
-        env::var("SALTATION_GENERATOR_URL").unwrap_or_else(|_| "http://bank:8081".into());
+        env::var("SALTATION_GENERATOR_URL").unwrap_or_else(|_| "http://bank:8080".into());
     let mut tokens = Vec::new();
     for term in terms {
         let matched = roster
@@ -1189,10 +1212,10 @@ async fn boundary(proof: &mut Proof<'_>, roster: &Collection<Document>, terms: &
             );
         }
 
-        let response = lookup_http(proof, &public, &path, Some(owner), (404, "PUBLIC"));
+        let response = lookup_http(proof, &public, &path, Some(owner), (403, "PUBLIC"));
         assert!(
-            response.status == 404 && response.body.is_null(),
-            "identity route absent on public listener"
+            response.status == 403 && response.body.is_null(),
+            "identity route denied without internal credential"
         );
         let (_, detail) = http(
             &public,
@@ -1274,17 +1297,12 @@ fn verify_application_logs(proof: &Proof<'_>, accounts: &[&str]) {
                 let record: Value = serde_json::from_str(&line)
                     .unwrap_or_else(|_| panic!("invalid lookup log record for {id}"));
                 if record["target"] == "request" {
-                    let expected_path = if listener == "PUBLIC" {
-                        "unmatched"
-                    } else {
-                        IDENTITY_ROUTE
-                    };
                     assert!(
                         record["request_id"] == *id
                             && record["method"] == "GET"
                             && record["status"] == status
                             && record["listener"] == listener
-                            && record["endpoint"] == expected_path,
+                            && record["endpoint"] == IDENTITY_ROUTE,
                         "lookup access log mismatch for request {id}"
                     );
                     assert!(

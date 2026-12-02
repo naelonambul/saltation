@@ -42,6 +42,8 @@ pub(crate) struct Attempt {
 pub(crate) struct Client {
     bank: Listener,
     metrics: Listener,
+    sim_token: String,
+    internal_token: String,
 }
 
 struct Listener {
@@ -78,17 +80,49 @@ impl Listener {
 
 impl Client {
     pub(crate) fn new(bank: &str, metrics: &str) -> Result<Self> {
+        Self::with_tokens(
+            bank,
+            metrics,
+            std::env::var("SALTATION_SIM_TOKEN").context("missing SALTATION_SIM_TOKEN")?,
+            std::env::var("SALTATION_INTERNAL_TOKEN")
+                .context("missing SALTATION_INTERNAL_TOKEN")?,
+        )
+    }
+
+    pub(super) fn with_tokens(
+        bank: &str,
+        metrics: &str,
+        sim_token: String,
+        internal_token: String,
+    ) -> Result<Self> {
+        ensure!(
+            !sim_token.is_empty() && !internal_token.is_empty(),
+            "bank tokens must be nonempty"
+        );
         Ok(Self {
+            sim_token,
+            internal_token,
             bank: Listener::new(bank, "bank", 256)?,
             metrics: Listener::new(metrics, "metrics", 20)?,
         })
     }
 
-    pub(crate) async fn healthz(&self) -> Result<bool> {
-        let response = self
+    fn bank_request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self
             .bank
             .http
-            .get(self.bank.url("/healthz"))
+            .request(method, self.bank.url(path))
+            .header("X-Sim-Token", &self.sim_token);
+        if path.starts_with("/internal/v1/") {
+            request.header("X-Internal-Token", &self.internal_token)
+        } else {
+            request
+        }
+    }
+
+    pub(crate) async fn healthz(&self) -> Result<bool> {
+        let response = self
+            .bank_request(reqwest::Method::GET, "/healthz")
             .send()
             .await
             .map_err(|_| anyhow!("health check request failed"))?;
@@ -102,7 +136,7 @@ impl Client {
 
     pub(crate) async fn clock_state(&self) -> Result<Value> {
         let response = checked(
-            self.bank.http.get(self.bank.url("/internal/v1/clock")),
+            self.bank_request(reqwest::Method::GET, "/internal/v1/clock"),
             "clock state",
         )
         .await?;
@@ -131,9 +165,7 @@ impl Client {
         let request_id = request_id()?;
         let bank_tran_id = bank_tran_id();
         let request = self
-            .bank
-            .http
-            .post(self.bank.url(TRANSFER_PATH))
+            .bank_request(reqwest::Method::POST, TRANSFER_PATH)
             .header("X-Request-Id", &request_id)
             .bearer_auth(&sender.token)
             .header("X-Sim-Ip", &sender.ip)
@@ -259,7 +291,6 @@ pub(crate) async fn prepare_actors(
         })
         .collect();
 
-    let bank = &client.bank;
     let mut fintech = HashMap::new();
     for batch in seeds.chunks(SEED_BATCH) {
         let customers: Vec<_> = batch
@@ -276,8 +307,8 @@ pub(crate) async fn prepare_actors(
             })
             .collect();
         checked(
-            bank.http
-                .post(bank.url("/internal/v1/seed/customers"))
+            client
+                .bank_request(reqwest::Method::POST, "/internal/v1/seed/customers")
                 .header("X-Request-Id", request_id()?)
                 .json(&json!({ "customers": customers })),
             "customer seeding",
@@ -299,8 +330,8 @@ pub(crate) async fn prepare_actors(
             })
             .collect();
         let response = checked(
-            bank.http
-                .post(bank.url("/internal/v1/seed/accounts"))
+            client
+                .bank_request(reqwest::Method::POST, "/internal/v1/seed/accounts")
                 .header("X-Request-Id", request_id()?)
                 .json(&json!({ "accounts": accounts })),
             "account seeding",
@@ -321,8 +352,7 @@ pub(crate) async fn prepare_actors(
         let region = "KR-11";
         let device = format!("lt-dev-{}", actor.customer_no);
         let response = checked(
-            bank.http
-                .post(bank.url("/v2.0/ext/auth/login"))
+            client.bank_request(reqwest::Method::POST, "/v2.0/ext/auth/login")
                 .header("X-Request-Id", request_id()?)
                 .header("X-Sim-Ip", &ip)
                 .header("X-Sim-Region", region)

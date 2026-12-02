@@ -24,7 +24,7 @@ use workload::{Client, PairPicker};
 #[derive(Parser)]
 #[command(disable_version_flag = true, about = "Saltation transfer load tests")]
 struct Args {
-    #[arg(long, env = "SALTATION_BANK_URL", default_value = "http://bank:8081")]
+    #[arg(long, env = "SALTATION_BANK_URL", default_value = "http://bank:8080")]
     bank_url: String,
     #[arg(
         long,

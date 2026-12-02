@@ -3,11 +3,11 @@ info:
   title: Saltation card network interface
   version: 0.1.0
   description: >
-    Available on the generator listener. Obtain a card-scope bearer token
+    Available on the service listener. Obtain a card-scope bearer token
     from POST /oauth/2.0/token using the client credentials grant.
     Amounts and coordinates are JSON strings. Card numbers are synthetic.
 servers:
-  - url: http://localhost:8081
+  - url: http://localhost:8080
 components:
   securitySchemes:
     bearer:

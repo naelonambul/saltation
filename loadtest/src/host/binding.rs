@@ -283,8 +283,8 @@ mod tests {
     use super::*;
 
     const REV: &str = "0123456789012345678901234567890123456789";
-    const BANK_URL: &str = "http://10.1.0.2:8081";
-    const METRICS_URL: &str = "http://10.2.0.2:8081/";
+    const BANK_URL: &str = "http://10.1.0.2:8080";
+    const METRICS_URL: &str = "http://10.2.0.2:8080/";
     const ORACLE_DSN: &str = "10.3.0.2:1521/freepdb1";
 
     fn classic(bank: &str, metrics: &str, oracle: &str) -> Result<Targets, &'static str> {
@@ -301,7 +301,7 @@ mod tests {
                     "id": "bank-container", "image_revision": REV,
                     "container_revision_label_valid": true,
                     "oracle_user": "BANK_USER", "oracle_service": "FREEPDB1",
-                    "listeners": { "bank": 8081, "metrics": 8081 },
+                    "listeners": { "bank": 8080, "metrics": 8080 },
                     "network_ids": [internal, obs, data],
                 },
                 (ORACLE): { "id": "oracle-container", "network_ids": [data] },
@@ -320,26 +320,26 @@ mod tests {
         assert!(classic(BANK_URL, METRICS_URL, ORACLE_DSN).is_ok());
         assert!(
             classic(
-                "http://172.16.0.2:8081",
-                "http://192.168.0.2:8081",
+                "http://172.16.0.2:8080",
+                "http://192.168.0.2:8080",
                 ORACLE_DSN
             )
             .is_ok()
         );
         for bank in [
-            "http://127.0.0.1:8081",
-            "http://169.254.0.2:8081",
-            "http://100.64.0.2:8081",
-            "http://172.32.0.2:8081",
-            "http://[::ffff:10.1.0.2]:8081",
-            "http://bank:8081",
-            "http://10.1.2:8081",
-            "http://010.1.0.2:8081",
-            "https://10.1.0.2:8081",
-            "http://proxy@10.1.0.2:8081",
-            "http://10.1.0.2:8081/generator",
-            "http://10.1.0.2:8081?proxy=1",
-            "http://10.1.0.2:8081/#fragment",
+            "http://127.0.0.1:8080",
+            "http://169.254.0.2:8080",
+            "http://100.64.0.2:8080",
+            "http://172.32.0.2:8080",
+            "http://[::ffff:10.1.0.2]:8080",
+            "http://bank:8080",
+            "http://10.1.2:8080",
+            "http://010.1.0.2:8080",
+            "https://10.1.0.2:8080",
+            "http://proxy@10.1.0.2:8080",
+            "http://10.1.0.2:8080/generator",
+            "http://10.1.0.2:8080?proxy=1",
+            "http://10.1.0.2:8080/#fragment",
         ] {
             assert!(classic(bank, METRICS_URL, ORACLE_DSN).is_err(), "{bank}");
         }
@@ -373,8 +373,8 @@ mod tests {
             binding.evidence["oracle_data_network_id"],
             snapshot["oracle_data_network_id"]
         );
-        assert_eq!(binding.evidence["bank_host_port"], 8081);
-        assert_eq!(binding.evidence["metrics_host_port"], 8081);
+        assert_eq!(binding.evidence["bank_host_port"], 8080);
+        assert_eq!(binding.evidence["metrics_host_port"], 8080);
         assert_eq!(binding.evidence["oracle_host_port"], 1521);
         assert!(binding.validate(&snapshot, "sample", &mut gaps));
         assert!(gaps.is_empty());
@@ -397,8 +397,8 @@ mod tests {
         let snapshot = snapshot();
         for (bank, metrics, oracle) in [
             (METRICS_URL, BANK_URL, ORACLE_DSN),
-            ("http://10.1.0.9:8081", METRICS_URL, ORACLE_DSN),
-            (BANK_URL, "http://10.2.0.9:8081", ORACLE_DSN),
+            ("http://10.1.0.9:8080", METRICS_URL, ORACLE_DSN),
+            (BANK_URL, "http://10.2.0.9:8080", ORACLE_DSN),
             (BANK_URL, METRICS_URL, "10.3.0.9:1521/freepdb1"),
             ("http://10.1.0.2:8082", METRICS_URL, ORACLE_DSN),
             (BANK_URL, "http://10.2.0.2:8082", ORACLE_DSN),

@@ -62,7 +62,7 @@ macro_rules! cash_handler {
             ctx: RequestContext,
             Extension(stats): Extension<RequestStats>,
             Extension(identity): Extension<IdentitySlot>,
-            headers: HeaderMap,
+            (TerminalToken(digest), headers): (TerminalToken, HeaderMap),
             body: Bytes,
         ) -> Result<Response, ApiError> {
             let limits = state.limits;
@@ -73,6 +73,7 @@ macro_rules! cash_handler {
                 Plan {
                     ctx,
                     now,
+                    terminal_digest: digest,
                     hash: token(&headers),
                     op: $op,
                     cash: serde_json::from_slice(&body).ok(),
@@ -92,7 +93,7 @@ pub(super) async fn balance(
     ctx: RequestContext,
     Extension(stats): Extension<RequestStats>,
     Extension(identity): Extension<IdentitySlot>,
-    headers: HeaderMap,
+    (TerminalToken(digest), headers): (TerminalToken, HeaderMap),
 ) -> Result<Response, ApiError> {
     let limits = state.limits;
     run(
@@ -102,6 +103,7 @@ pub(super) async fn balance(
         Plan {
             ctx,
             now,
+            terminal_digest: digest,
             hash: token(&headers),
             op: Operation::Balance,
             cash: None,

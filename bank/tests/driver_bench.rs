@@ -1,4 +1,6 @@
 //! Driver-independent benchmark. One ignored workload per fresh test process.
+mod common;
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{
@@ -698,10 +700,11 @@ async fn driver_bench() {
         limits: Default::default(),
         core_client: None,
         core_rpc_token: None,
+        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
     };
-    let public = app::public_router(state.clone());
-    let generator = app::generator_router(state.clone());
+    let public = app::service_router(state.clone());
+    let generator = common::generator_router(state.clone());
     let seeded = Instant::now();
     let mut rng = StdRng::seed_from_u64(20261115);
     let customers = if populated() {

@@ -145,11 +145,11 @@ async fn validates_scope_listener_and_payload_before_payment() {
         "POST",
         ENDPOINT,
         &new_id(),
-        Some(&card_token),
+        Some(&wrong),
         Some(valid.clone()),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     for (bearer, expected, code) in [
         (None, 401, "O0001"),

@@ -69,15 +69,44 @@ class BankClient:
         base_url: str,
         timeout: float = 30.0,
         *,
+        terminals: list[dict[str, Any]] | None = None,
         clock_timeout: float = 180.0,
         retry_503: int = 5,
         retry_backoff: float = 0.25,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self._http = httpx.AsyncClient(base_url=base_url, timeout=timeout, transport=transport)
+        self._sim_token = os.environ.get("SALTATION_SIM_TOKEN", "")
+        self._internal_token = os.environ.get("SALTATION_INTERNAL_TOKEN", "")
+        self._catalog = {item["terminal_id"]: item for item in terminals or []}
+        self._provision_lock = asyncio.Lock()
+        self._terminals: dict[str, str] = {}
+        self._sessions: dict[str, str] = {}
         self._clock_timeout = clock_timeout
         self._retry_503 = max(0, retry_503)
         self._retry_backoff = max(0.0, retry_backoff)
+
+    async def preflight(self) -> None:
+        response = await self._http.get(
+            "/internal/v1/sim/preflight",
+            headers={
+                "X-Request-Id": new_ulid(),
+                "X-Sim-Token": self._sim_token,
+                "X-Internal-Token": self._internal_token,
+            },
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"generator preflight failed with HTTP {response.status_code}")
+        try:
+            body = response.json()
+        except ValueError as error:
+            raise RuntimeError("generator preflight returned invalid JSON") from error
+        if (
+            not isinstance(body, dict)
+            or body.get("listener") != "generator"
+            or body.get("human") is not False
+        ):
+            raise RuntimeError("generator preflight expected listener=generator and human=false")
 
     async def close(self) -> None:
         await self._http.aclose()
@@ -96,6 +125,18 @@ class BankClient:
         request_timeout: float | None = None,
     ) -> tuple[int, dict[str, Any]]:
         headers = {"X-Request-Id": request_id or new_ulid()}
+        headers["X-Sim-Token"] = self._sim_token
+        if path.startswith("/internal/v1/"):
+            headers["X-Internal-Token"] = self._internal_token
+        if path.startswith("/atm/v1/"):
+            credential = (
+                self._terminals.get(json["terminal_id"])
+                if json and "terminal_id" in json
+                else self._sessions.get(token or "")
+            )
+            if not credential:
+                raise RuntimeError("ATM request requires a provisioned terminal credential")
+            headers["X-Atm-Terminal-Token"] = credential
         if token:
             headers["Authorization"] = f"Bearer {token}"
         if ctx:
@@ -533,17 +574,26 @@ class BankClient:
 
     async def seed_atm_terminals(self, items: list[dict[str, Any]]) -> int:
         _, body = await self._call_operation("seed_atm_terminals", json={"atm_terminals": items})
-        return len(body["atm_terminals"])
+        self._terminals.update(body["credentials"])
+        return len(body["credentials"])
 
     async def atm_start_session(
         self, request_id: str, terminal_id: str, account_no: str, pin: str, ctx: Context
     ) -> tuple[int, dict[str, Any]]:
-        return await self._call_operation(
+        if terminal_id in self._catalog and terminal_id not in self._terminals:
+            async with self._provision_lock:
+                if terminal_id not in self._terminals:
+                    await self.seed_atm_terminals([self._catalog[terminal_id]])
+        status, body = await self._call_operation(
             "atm_start_session",
             request_id,
             ctx=ctx,
             json={"terminal_id": terminal_id, "account_no": account_no, "pin": pin},
         )
+
+        if status == 200 and terminal_id in self._terminals:
+            self._sessions[body["atm_session_token"]] = self._terminals[terminal_id]
+        return status, body
 
     async def atm_end_session(self, request_id: str, token: str, ctx: Context) -> tuple[int, dict[str, Any]]:
         return await self._call_operation("atm_end_session", request_id, token, ctx)

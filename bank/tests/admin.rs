@@ -79,6 +79,28 @@ async fn read(router: &Router, path: &str, bearer: Option<&str>) -> (StatusCode,
     call(router, "GET", path, &new_id(), bearer, None).await
 }
 
+async fn atm_router(api: &Api) -> (String, Router) {
+    let terminal = format!("T{}", common::unique_digits(10));
+    let (http, body) = call(
+        &api.generator,
+        "POST",
+        "/internal/v1/seed/atm_terminals",
+        &new_id(),
+        None,
+        Some(
+            json!({"atm_terminals":[{"terminal_id":terminal,"region":"KR-11","location":"서울",
+            "latitude":"37.566500","longitude":"126.978000"}]}),
+        ),
+    )
+    .await;
+    assert_eq!(http, StatusCode::OK, "{body}");
+    let router = common::with_terminal_tokens(
+        &api.generator,
+        &[body["credentials"][&terminal].as_str().unwrap()],
+    );
+    (terminal, router)
+}
+
 async fn seed(router: &Router, analyst: &str) -> (StatusCode, Value) {
     call(
         router,
@@ -176,7 +198,7 @@ async fn seed_login_and_auth_boundaries() {
     let api = api().await;
     let analyst = format!("analyst_{}", new_id());
     let half = format!("rollback_{}", new_id());
-    assert_eq!(seed(&api.public, &analyst).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(seed(&api.public, &analyst).await.0, StatusCode::FORBIDDEN);
     assert_eq!(seed(&api.generator, &analyst).await.0, StatusCode::OK);
     let duplicate = call(
         &api.generator,
@@ -282,6 +304,7 @@ async fn seed_login_and_auth_boundaries() {
         .format("%Y%m%d%H%M%S")
         .to_string();
     let card_no = card_network::card(&api, &customer.account, "ACTIVE").await;
+    let (_, atm_router) = atm_router(&api).await;
     let cases = [
         (
             "/v2.0/transfer/withdraw/fin_num",
@@ -306,17 +329,15 @@ async fn seed_login_and_auth_boundaries() {
         ),
     ];
     for (path, body) in cases {
+        let router = if path.starts_with("/atm/v1/") {
+            &atm_router
+        } else {
+            &api.generator
+        };
         assert_eq!(
-            call(
-                &api.generator,
-                "POST",
-                path,
-                &new_id(),
-                Some(bearer),
-                Some(body)
-            )
-            .await
-            .0,
+            call(router, "POST", path, &new_id(), Some(bearer), Some(body))
+                .await
+                .0,
             StatusCode::UNAUTHORIZED,
             "{path}"
         );
@@ -924,22 +945,9 @@ async fn ledger_card_atm_and_close_views_use_their_own_source_rows() {
         "Envelope",
     );
 
-    let terminal = format!("T{}", common::unique_digits(10));
+    let (terminal, atm_router) = atm_router(&api).await;
     let (http, body) = call(
-        &api.generator,
-        "POST",
-        "/internal/v1/seed/atm_terminals",
-        &new_id(),
-        None,
-        Some(
-            json!({"atm_terminals":[{"terminal_id":terminal,"region":"KR-11","location":"서울",
-            "latitude":"37.566500","longitude":"126.978000"}]}),
-        ),
-    )
-    .await;
-    assert_eq!(http, StatusCode::OK, "{body}");
-    let (http, body) = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/session",
         &new_id(),
@@ -951,7 +959,7 @@ async fn ledger_card_atm_and_close_views_use_their_own_source_rows() {
     let atm_bearer = body["atm_session_token"].as_str().unwrap();
     let atm_id = new_id();
     let (http, body) = call(
-        &api.generator,
+        &atm_router,
         "POST",
         "/atm/v1/cash/deposit",
         &atm_id,

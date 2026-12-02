@@ -79,7 +79,7 @@ async fn login_lockout_logout_and_events() {
         Some(json!({})),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     // Success from a new device: login.succeeded and device.new.
     let r = new_id();

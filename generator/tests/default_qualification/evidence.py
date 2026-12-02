@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import time
@@ -180,6 +181,10 @@ print(JSON.stringify(run?.progress ?? {}));
 def monitor(directory, endpoint, project, connector, driver):
     path = Path(directory)
     opener = build_opener(ProxyHandler({}))
+    opener.addheaders = [
+        ("X-Sim-Token", os.environ["SALTATION_SIM_TOKEN"]),
+        ("X-Internal-Token", os.environ["SALTATION_INTERNAL_TOKEN"]),
+    ]
     connector_id = (
         output("docker", "inspect", "-f", "{{.Id}}", connector).strip() if connector != "-" else None
     )
@@ -305,6 +310,10 @@ def oracle(directory, *compose):
 def fault(directory, endpoint, driver, run_id, *compose):
     path = Path(directory)
     opener = build_opener(ProxyHandler({}))
+    opener.addheaders = [
+        ("X-Sim-Token", os.environ["SALTATION_SIM_TOKEN"]),
+        ("X-Internal-Token", os.environ["SALTATION_INTERNAL_TOKEN"]),
+    ]
     read_journal = [*compose, "exec", "-T", "mongo"]
 
     def observe():

@@ -25,7 +25,7 @@ pub async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{error:#}");
             ExitCode::FAILURE
         }
     }
@@ -34,6 +34,9 @@ pub async fn main() -> ExitCode {
 async fn run(command: Command) -> Result<Value> {
     let settings = Settings::from_env(&command)?;
     let bank = BankClient::new(&settings.bank_url);
+    bank.preflight()
+        .await
+        .context("bank simulator preflight failed")?;
     let seed_value = settings.seed;
     let truth = match settings.truth_uri {
         Some(uri) => {

@@ -18,6 +18,9 @@ use crate::app::AppState;
 use crate::shared::api::ApiError;
 use crate::shared::db::DbError;
 
+#[derive(Clone)]
+pub(crate) struct TrustedProxy;
+
 pub const REQUEST_ID: &str = "x-request-id";
 const SIM_IP: &str = "x-sim-ip";
 const SIM_REGION: &str = "x-sim-region";
@@ -90,8 +93,8 @@ impl RequestContext {
             Listener::Public => Self {
                 request_id,
                 listener,
-                ip: header(headers, CF_IP).or(peer_ip),
-                region: header(headers, CF_COUNTRY),
+                ip: peer_ip,
+                region: None,
                 device_id: None,
                 human: true,
             },
@@ -105,7 +108,11 @@ pub async fn attach(listener: Listener, mut req: Request, next: Next) -> Respons
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
-    let ctx = RequestContext::from_headers(listener, req.headers(), peer);
+    let mut ctx = RequestContext::from_headers(listener, req.headers(), peer);
+    if listener == Listener::Public && req.extensions().get::<TrustedProxy>().is_some() {
+        ctx.ip = header(req.headers(), CF_IP).or(ctx.ip);
+        ctx.region = header(req.headers(), CF_COUNTRY);
+    }
     let request_id = ctx.request_id.clone();
     req.extensions_mut()
         .insert(crate::shared::outcome::Arrival(std::time::Instant::now()));
@@ -170,8 +177,8 @@ mod tests {
             (CF_COUNTRY, "KR"),
         ]);
         let ctx = RequestContext::from_headers(Listener::Public, &h, None);
-        assert_eq!(ctx.ip.as_deref(), Some("198.51.100.2"));
-        assert_eq!(ctx.region.as_deref(), Some("KR"));
+        assert_eq!(ctx.ip.as_deref(), None);
+        assert_eq!(ctx.region.as_deref(), None);
         assert_eq!(ctx.device_id, None);
         assert!(ctx.human);
     }

@@ -97,6 +97,8 @@
           ORA_SDTZ=+09:00
           GLIBC_TUNABLES=glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=131072
           SALTATION_ROLE=service
+          SALTATION_SIM_TOKEN={{ sim_token }}
+          SALTATION_INTERNAL_TOKEN={{ internal_token }}
           SALTATION_CORE_RPC_URL=http://127.0.0.1:8082
           SALTATION_CORE_RPC_TOKEN={{ core_rpc_token }}
           SALTATION_METRICS_ADDR=0.0.0.0:9100
@@ -209,7 +211,7 @@
     - name: Seed 20 customers, 5 counterparties, switch clock to live, and run transfers
       ansible.builtin.shell: |
         set -euo pipefail
-        export SALTATION_BANK_URL="http://{{ effective_bank_ip }}:8081"
+        export SALTATION_BANK_URL="http://{{ effective_bank_ip }}:8080"
         export MONGO_HOST="{{ effective_mongo_ip }}:27017"
         export MONGO_USER="generator"
         export MONGO_PASSWORD="${MONGO_GENERATOR_PASSWORD}"
@@ -223,6 +225,8 @@
       args:
         executable: /bin/bash
       environment:
+        SALTATION_SIM_TOKEN: "{{ sim_token }}"
+        SALTATION_INTERNAL_TOKEN: "{{ internal_token }}"
         MONGO_GENERATOR_PASSWORD: "{{ mongo_generator_password }}"
       no_log: true
 

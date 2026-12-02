@@ -21,7 +21,7 @@ References used for interface and data shapes:
 - F-2. A customer signs in with phone number and password (local login, simplified). Success issues a bearer access token with scopes `login inquiry transfer`, returns `user_seq_no`, and opens an authentication session. Tokens and sessions expire after 30 minutes of business-time inactivity. When an open customer session reaches its 30-minute inactivity deadline (`last_seen + 30 minutes`), its expiry is materialized idempotently with `ended_at` set to that effective expiry time, `end_reason = 'expired'`, and a `session.expired` business event written to `OUTBOX` in the same Oracle transaction — either lazily when a request presents an expired customer token or during day rollover (`auth_session_expiry`). Expiry materialization preserves the effective expiry time separately from the observation/recording time, cooperates with in-flight deferred activity touches so an admitted request cannot revive an expired session or lose a valid touch, and leaves previously closed sessions untouched.
 - F-3. Every login attempt, including attempts for unknown phone numbers, is stored in Oracle with outcome, device, session (if any), source IP and region. Five consecutive failures lock the credential for 30 minutes of business time.
 - F-4. Devices are identified by a client-supplied device identifier and stored per customer with first-seen and last-seen times; the first successful login from an unseen device is a new-device event.
-- F-5. Password reset: the customer requests a reset; the bank issues a 6-digit code to a simulated SMS outbox; the customer submits phone, code and new password. Codes expire after 5 minutes of business time. The SMS outbox is readable only on the internal listener (by the generator).
+- F-5. Password reset: the customer requests a reset; the bank issues a 6-digit code to a simulated SMS outbox; the customer submits phone, code and new password. Codes expire after 5 minutes of business time. The SMS outbox is readable only on the protected internal router.
 
 **Accounts and products**
 
@@ -46,7 +46,7 @@ References used for interface and data shapes:
 **Debit card**
 
 - F-40. A debit card is bound to one demand deposit account and has a synthetic 16-digit card number, unique in the bank, with a prefix no real issuer uses, and a status (active, blocked). Cards are created by seeding (F-29). There is no PIN, security code, expiry date, card limit or card management by the customer.
-- F-41. A card payment arrives from the simulated card network, a counterparty client authenticated with client credentials (scope `card`; seeded like the inbound-deposit clients of F-15, which have scope `oob`) on the generator listener, as one authorization message: idempotency key, card number, amount, currency, merchant name, merchant category code (4 digits), merchant country (ISO 3166-1 alpha-2), entry mode (`in_person` or `online`) and, for `in_person` only, the latitude and longitude of the place of payment in decimal degrees. The bank keeps no merchant register and stores these attributes exactly as sent. The country and coordinates describe the merchant, not the customer. An approved payment debits the card's account at once; there is no hold, clearing, refund or reversal.
+- F-41. A card payment arrives from the simulated card network, a counterparty client authenticated with client credentials (scope `card`; seeded like the inbound-deposit clients of F-15, which have scope `oob`) on :8080 at `POST /card/v1/authorize`, as one authorization message: idempotency key, card number, amount, currency, merchant name, merchant category code (4 digits), merchant country (ISO 3166-1 alpha-2), entry mode (`in_person` or `online`) and, for `in_person` only, the latitude and longitude of the place of payment in decimal degrees. The bank keeps no merchant register and stores these attributes exactly as sent. The country and coordinates describe the merchant, not the customer. An approved payment debits the card's account at once; there is no hold, clearing, refund or reversal.
 - F-42. Currencies and fixed rates: KRW; USD at 1,300 KRW per dollar; EUR at 1,400 KRW per euro; JPY at 900 KRW per 100 yen; CNY at 200 KRW per yuan. Amounts are positive integers in whole currency units, and a JPY amount is a multiple of 100, so the KRW amount is exact and computed with integers only; the KRW amount must be within F-10. Another currency, a non-conforming or out-of-range amount, or coordinates that are missing for `in_person`, present for `online` or out of range make the message invalid: it is refused as a malformed request and not stored as a payment attempt. The bank does not check that a currency fits a country.
 - F-43. A well-formed payment is approved when the card exists and is active, its account is active or dormant, and the balance covers the KRW amount; otherwise it is declined (unknown card, blocked card, closed account, insufficient balance). Approved and declined payments are both stored with all their attributes (F-19); a decline for an unknown card has no account and keeps the card number as sent. Apart from F-10 the balance is the only limit. A card payment has channel `CARD` and no customer session or device; its simulated context (F-31) describes the card network client, never the customer.
 
@@ -69,11 +69,11 @@ References used for interface and data shapes:
 **Seeding and generator**
 
 - F-29. The generator creates customers, credentials, accounts, debit cards, ATM terminals (each with the latitude and longitude of its location, decimal degrees, in Korea), counterparty clients, counterparties and analyst accounts through the internal seeding interface, not through customer channels.
-- F-30. The generator drives all customer, ATM, card and counterparty activity through the same public, ATM, card network and inbound-deposit interface contracts the bank exposes, on the generator listener (see Runtime topology), in backfill (365 business days ending before the switch to live) and then in live mode.
-- F-31. Each generator request carries an opaque request ID (ULID) and simulated context: source IP, region and device ID. The bank stores the request ID on every request record, transaction row and log event the request produces, and trusts simulated context only on the generator listener.
+- F-30. The generator drives all customer, ATM, card and counterparty activity through the same public, ATM, card network and inbound-deposit interface contracts the bank exposes, on :8080 with the required channel credentials (see Runtime topology), in backfill (365 business days ending before the switch to live) and then in live mode.
+- F-31. Each generator request carries an opaque request ID (ULID) and simulated context: source IP, region and device ID. The bank stores the request ID on every request record, transaction row and log event the request produces, and trusts simulated context only with a valid simulation token. At startup the generator calls `GET /internal/v1/sim/preflight` with both tokens. This protected route requires X-Internal-Token and returns the resolved RequestContext as `{ "listener": "generator"|"public", "human": bool }`. It has no customer subject or F-34 label obligation. Abort immediately on failure or unless listener is "generator" and human is false.
 - F-32. Personas: office worker, student, self-employed, elderly, each with a behaviour model (salary days, recurring payments, cash habits, card habits, active hours, devices, locations). Fraud actors play scenarios A to G; benign lookalikes play legitimate travel, card payments during a real trip abroad, online shopping at foreign merchants, new phone, one-off large purchase and shared household network (see the scenario matrix). Card payments in Korea are in won. Card payments abroad are never in won: they use yen in Japan, yuan in China, euros in euro-area countries, or dollars, which are valid in every foreign country and are the only currency elsewhere. Lookalike and fraud card payments overlap in amount, hour and country, so that no single attribute separates them. Normal mobile visits combine a balance inquiry and transfer into a single deterministic visit (`login` → `balance` → `transfer` within one F-2 30-minute session and device/region context) for most normal transfers while keeping a configurable share of standalone `login` → `transfer` visits (so the presence of a prior balance inquiry never leaks the ground-truth label), and fraud scenarios A to G and benign lookalikes retain fresh logins so detection signals are preserved. Normal card use is capped in `generator/config` (default: about 100 payments per customer per year) to keep the backfill within N-4.
 - F-33. Scenario frequencies start from published statistics and are scaled by a configurable amplification factor recorded in each run manifest. Defaults: population 20,000 customers; amplification and yearly instance counts as in the scenario matrix, with sources documented in `generator/config`.
-- F-34. Ground truth: before sending a request, the generator records a label for its request ID per subject the request involves. The subject is an account number for account events and the customer number for customer-level events (login, password reset, device, payee). Labels are `normal`, `lookalike` or `A`..`G` with a scenario instance ID. A card payment's subject is the card's account; the generator never sends an unknown card number. A B-to-C transfer has a B label for the sender's account and a C label for the receiver's account. For `term_open`, where the bank assigns the new term-deposit account number only in its response, the generator pre-labels the known payer account on `term_open` and labels both the payer and term-deposit accounts on `term_close`. Bank-originated events (rollover jobs) have no request ID and are not labelled. Requests arriving through the public listener are human sessions and are excluded from labelled datasets.
+- F-34. Ground truth: before sending a request, the generator records a label for its request ID per subject the request involves. The subject is an account number for account events and the customer number for customer-level events (login, password reset, device, payee). Labels are `normal`, `lookalike` or `A`..`G` with a scenario instance ID. A card payment's subject is the card's account; the generator never sends an unknown card number. A B-to-C transfer has a B label for the sender's account and a C label for the receiver's account. For `term_open`, where the bank assigns the new term-deposit account number only in its response, the generator pre-labels the known payer account on `term_open` and labels both the payer and term-deposit accounts on `term_close`. Bank-originated events (rollover jobs) have no request ID and are not labelled. Requests classified as `PUBLIC` are human sessions and are excluded from labelled datasets.
 
 **Business event logs**
 
@@ -174,7 +174,7 @@ bank/
     │   ├── rollover/      # rollover job registry
     │   ├── outbox/        # event envelope and outbox insert
     │   ├── auth/          # token, session and client-credential extractors
-    │   ├── context/       # request ID and simulated context (generator listener only)
+    │   ├── context/       # request ID and simulated context (valid simulation token required)
     │   ├── api/           # response envelope, Open Banking codes, errors
     │   └── telemetry/     # app.log writer, metrics
     └── features/
@@ -247,8 +247,9 @@ Both environments use the same streaming, lakehouse, and compute contracts. OCI 
 
 ```text
 browser ─HTTPS─▶ Cloudflare (TLS, Workers VPC) ─tunnel─▶ nginx: mobile web, admin web (static only)
-browser ─HTTPS─▶ Cloudflare (TLS, Workers VPC) ─tunnel─▶ bank public listener: /oauth, /v2.0 (customer), /admin
-generator ─HTTP─▶ bank generator listener: /oauth, /v2.0, /atm, /card, /internal (internal network only)
+business clients ─HTTPS─▶ Cloudflare ─tunnel─▶ bank:8080 (business routes; /internal/** denied)
+generator ─HTTP─▶ bank:8080 (business and protected control routes)
+bank (SALTATION_ROLE=service) ─private Core RPC─▶ bank-core:8082 (core-owned operations)
 bank ─▶ Oracle (structured data, outbox) ─ relay ─▶ MongoDB bank_logs (business events)
                                          └ relay ─▶ Kafka ─▶ Bronze ingestion ─▶ Iceberg on HDFS
                                                         └──▶ Rust detect/
@@ -261,9 +262,13 @@ generator ─▶ MongoDB truth database (same instance, separate user)
 
 | Listener | Network | Routes | Context |
 |---|---|---|---|
-| Public (8080) | `edge` | `/oauth/2.0/revoke`, customer `/v2.0/**` except `/v2.0/transfer/deposit/fin_num`, `/admin/v1/**` | IP and region from Cloudflare headers; every session is human |
-| Generator (8081) | `internal` | everything on the public listener plus `/v2.0/transfer/deposit/fin_num`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | Simulated context headers trusted; sessions are not human |
+| Service (8080) | `edge`, `internal` | Mobile `/v2.0/**`, deposits, loans, inbound deposit, ATM, card payments, OAuth token and revoke, admin, protected `/internal/v1/**` | Logical listener and human flag follow token verification below |
+| Core RPC (8082, bank-core) | private | Core-owned operations | Service-owned reads stay with the service |
 | Metrics (9100) | `obs` | `/metrics` | — |
+
+On :8080, customer JWTs, scoped OAuth credentials issued at `/oauth/2.0/token` (card payments: `card`, inbound deposits: `oob`), ATM terminal authentication and admin authentication apply independently of both ingress tokens.
+
+Bank-core retains its separate private metrics listener. The service has no :8081 listener.
 
 **Compose services**
 
@@ -273,15 +278,15 @@ generator ─▶ MongoDB truth database (same instance, separate user)
 | `mongo` | official MongoDB, `--auth`; databases `bank_logs` and `truth`, each with its own user | `data` |
 | `bank` | built from `bank/`; HTTP listeners above; `app.log` on the `applogs` volume | `data`, `edge`, `internal`, `obs` |
 | `web` | nginx serving the two SPAs; no API proxying | `edge` |
-| `cloudflared` | tunnel connector; ingress allow-list: `web`, and the bank public listener | `edge` |
+| `cloudflared` | tunnel connector; ingress allow-list: `web`, and the bank service listener | `edge` |
 | `generator` | built from `generator/` | `internal`, `data` |
 | `alloy` | tails `app.log` (read-only volume mount) | `obs` |
 | `loki`, `prometheus`, `grafana` | official images | `obs` |
 
 - Two log streams: business events (F-35) go to MongoDB `bank_logs` as product data; operational logs (N-12) go to Loki for monitoring. Both carry request ID and session ID. Access and application events required by the intent are business events in `bank_logs` (`request.completed`, authentication events).
-- TLS is terminated by Cloudflare. Public ingress is restricted to `web` (`:8088`) and the bank public listener (`:8080`); `/admin/v1/**` and the admin web origin are behind Cloudflare Access. No sensitive Saltation port is exposed on a non-loopback host interface or attached to Cloudflare tunnel ingress without an owner-approved security/behavior change.
-- Host-local loopback topology: Compose publishes operator, qualification, and local-testing ports on IPv4 loopback (`127.0.0.1`) only, each overridable via `*_PUBLISH` environment variables: `web` (`:8088`), `bank` public (`:8080`), `bank` generator (`:8081`), `bank` metrics (`:9100`), `oracle` (`:1521`), `mongo` (`:27017`), and `grafana` (`:3000`, reached remotely through an SSH tunnel). Because the `bank` generator listener (`:8081`) trusts simulated identity headers and mounts `/internal/**`, seeding, inbound, ATM, and card routes, host-local processes able to reach `127.0.0.1` are inside the development trust boundary.
-- Local and CI profiles: the `local` profile omits `cloudflared` and serves `web` and the bank public listener on localhost over plain HTTP (with local origins in `SALTATION_CORS_ORIGINS` only in that profile); CI sets `*_PUBLISH=127.0.0.1:` to allocate collision-free ephemeral loopback ports on shared hosts.
+- TLS is terminated by Cloudflare. Public ingress is restricted to `web` (`:8088`) and the bank service listener (`:8080`); `/admin/v1/**` and the admin web origin are behind Cloudflare Access. No sensitive Saltation port is exposed on a non-loopback host interface or attached to Cloudflare tunnel ingress without an owner-approved security/behavior change.
+- Host-local loopback topology: Compose publishes operator, qualification, and local-testing ports on IPv4 loopback (`127.0.0.1`) only, each overridable via `*_PUBLISH` environment variables: `web` (`:8088`), `bank` service (`:8080`), `bank` metrics (`:9100`), `oracle` (`:1521`), `mongo` (`:27017`), and `grafana` (`:3000`, reached remotely through an SSH tunnel).
+- Local and CI profiles: the `local` profile omits `cloudflared` and serves `web` and the bank service listener on localhost over plain HTTP (with local origins in `SALTATION_CORS_ORIGINS` only in that profile); CI sets `*_PUBLISH=127.0.0.1:` to allocate collision-free ephemeral loopback ports on shared hosts.
 
 ### Data access: plain Oracle SQL, no ORM
 
@@ -316,7 +321,7 @@ Paths, field names, types and lengths follow KFTC v3.3.6 where an equivalent exi
 | Transaction history | `GET /v2.0/account/transaction_list/fin_num` | `inquiry_type`, `inquiry_base`, `from_date`, `to_date`, `sort_order`, `befor_inquiry_trace_info`; rows `tran_date`, `tran_time`, `inout_type` (입금/출금/지급/기타), `tran_type`, `print_content`, `tran_amt`, `after_balance_amt`, `branch_name` |
 | Recipient inquiry | `POST /v2.0/inquiry/receive` | |
 | Transfer | `POST /v2.0/transfer/withdraw/fin_num` | `bank_tran_id`, `fintech_use_num`, `tran_amt`, `wd_print_content`, `recv_client_bank_code`, `recv_client_account_num`, `recv_client_name`, `transfer_purpose` = `TR`; completes to the recipient in one call |
-| Inbound deposit | `POST /v2.0/transfer/deposit/fin_num` | counterparty client, scope `oob`; generator listener only; `req_list` with one item |
+| Inbound deposit | `POST /v2.0/transfer/deposit/fin_num` | counterparty client, scope `oob`; `req_list` with one item |
 | Transfer result | `POST /v2.0/transfer/result` | by original `bank_tran_id` and date |
 | Payees (ext) | `GET/POST/DELETE /v2.0/ext/payees` | |
 | Products (ext) | `GET /v2.0/ext/products` | |
@@ -325,25 +330,38 @@ Paths, field names, types and lengths follow KFTC v3.3.6 where an equivalent exi
 
 Common response envelope: `api_tran_id` aNS(40), `api_tran_dtm` N(17), `rsp_code` AN(5), `rsp_message` AH(300), and for bank-level outcomes `bank_tran_id`, `bank_tran_date`, `bank_code_tran`, `bank_rsp_code` AN(3), `bank_rsp_message`; plus `request_id`. `AH(n)` lengths are validated as characters. Request and response schemas, and the response code table, are defined in `contracts/`.
 
-### ATM interface (generator listener only)
+### ATM interface
+
+Public exposure requires a terminal-bound credential. Authenticate the claimed terminal before checking the customer PIN. Failure before terminal authentication consumes no customer PIN attempt. Bind each session to the authenticated terminal and require the same authenticated terminal for every session operation. Neither ingress token grants terminal authority. Migration 0024 adds nullable credential_hash, status and revoked_at. Existing terminals fail closed until provisioned through `POST /internal/v1/seed/atm_terminals`. Idempotent re-seeding provisions or rotates the credential on the same terminal row and invalidates the old credential. Require the terminal credential before PIN verification on session creation. Reauthenticate and verify session ownership on every balance inquiry, cash deposit, cash withdrawal and session end.
 
 `POST /atm/v1/session` (terminal ID, account number, PIN) → ATM session token; `POST /atm/v1/cash/withdraw`, `POST /atm/v1/cash/deposit` (idempotency key per terminal), `GET /atm/v1/balance`, `POST /atm/v1/session/end`.
 
-### Card network interface (generator listener only)
+### Card network interface
 
 `POST /card/v1/authorize` (card network client, scope `card`): `idempotency_key`, `card_no`, `amount`, `currency` (`KRW`, `USD`, `EUR`, `JPY`, `CNY`), `merchant_name`, `mcc`, `country`, `entry_mode`, `latitude`, `longitude` → approved or declined with a response code, the KRW amount and `request_id`. Amounts are JSON strings of integers; coordinates are JSON strings of decimal degrees with at most 6 decimal places.
 
-### Admin interface (public listener, behind Cloudflare Access)
+### Admin interface (service listener, behind Cloudflare Access)
 
 `POST /admin/v1/login`, then read-only endpoints backing F-39.
 
-### Internal interface (generator listener only)
+### Internal interface
+
+One protected router gates every `/internal/v1/**` handler, including seed, clock, outbox, card seed, simulated SMS lookup, analyst seed and deposit identity lookup.
 
 `POST /internal/v1/seed/{customers,accounts,cards,atm_terminals,counterparty_clients,counterparties,analysts}`; `GET /internal/v1/sms/{phone}` (latest reset code); `GET /internal/v1/clock`; `POST /internal/v1/clock/set`, `/clock/advance` (backfill only); `POST /internal/v1/mode/live`.
 
-### Simulated context headers (generator listener only)
+### Simulated context headers
 
-`X-Request-Id` (ULID), `X-Sim-Ip`, `X-Sim-Region` (ISO 3166-2 code or a foreign country code), `X-Sim-Device` (device ID). On the public listener these headers are ignored, IP and region come from `CF-Connecting-IP` and `CF-IPCountry`, and the session is marked human.
+Before constructing RequestContext, verify each supplied credential independently in constant time against its configured secret. Reject equal non-blank SALTATION_SIM_TOKEN and SALTATION_INTERNAL_TOKEN at startup. Allow both blank or unset, disabling each capability independently. Strip both secret headers before downstream logging or forwarding. An unset or blank secret or a missing, blank, invalid or duplicate header fails verification for that credential.
+
+| Valid X-Sim-Token (SALTATION_SIM_TOKEN) | Valid X-Internal-Token (SALTATION_INTERNAL_TOKEN) | Persisted listener / human | Protected control router |
+|---|---|---|---|
+| No | No | PUBLIC / true | 403 |
+| Yes | No | GENERATOR / false | 403 |
+| No | Yes | PUBLIC / true | admitted |
+| Yes | Yes | GENERATOR / false | admitted |
+
+Only valid simulation credentials enable `X-Sim-Ip`, `X-Sim-Region` (ISO 3166-2 or foreign country code) and `X-Sim-Device` plus the generator correlation ULID in `X-Request-Id`. Otherwise silently ignore simulated context. Accept `CF-Connecting-IP` and `CF-IPCountry` only from a trusted proxy that replaces client-supplied values. For direct traffic use the peer IP and unknown country. Oracle tables store uppercase 'PUBLIC'/'GENERATOR'. Event-envelope JSON uses lowercase "public"/"generator" per `contracts/schemas/log-envelope.schema.json`. Both derive listener and human from the single resolved RequestContext.
 
 ### Future detection contract (not implemented in `product-init`)
 
@@ -425,8 +443,8 @@ Rust (axum, tokio, Oracle's pure-Rust `oracledb` driver, which needs no Oracle C
 - Passwords, PINs and reset codes are stored as Argon2id hashes; tokens and client secrets are stored hashed. None is logged.
 - The truth store is the `truth` database in the same MongoDB instance. The bank's MongoDB user is granted only `bank_logs`; the generator's MongoDB user is granted only `truth`. The generator has no Oracle credentials.
 - Card numbers are synthetic, with a prefix no real issuer uses, and are stored and logged in full; no real card data is ever accepted.
-- The generator listener, ATM routes, card network routes, inbound deposits, internal routes and metrics are never reachable through the tunnel; tunnel ingress allows only `web` and the public listener.
-- Negative tests prove: the tunnel route cannot reach `/atm`, `/card`, `/internal`, `/v2.0/transfer/deposit/fin_num` or `/metrics`; simulated context headers are ignored on the public listener; the bank's MongoDB user is denied on `truth`; the generator's MongoDB user is denied on `bank_logs`.
+- The deployed worker `infra/cloudflare/workers/sal-api.js` returns 404 for `/internal/**` before forwarding, even with a valid `X-Internal-Token`. Strip client CF-Connecting-IP and CF-IPCountry and replace them only with Cloudflare-provided IP and country. Without an authenticated trusted proxy marker, direct bank requests ignore client CF-* headers and use peer IP and null region for human traffic. Edge and tunnel rules deny `/internal/**` even with valid credentials. Metrics and Core RPC remain private. Public ATM routing requires terminal authentication as specified above.
+- Negative tests cover edge denial of internal routes and metrics, both credential failure paths and terminal authentication before PIN accounting. The bank MongoDB user is denied on `truth` and the generator user is denied on `bank_logs`.
 - Secrets come from an untracked `.env`; no secret is committed.
 - Oracle binaries and the KFTC specification PDF are never committed. Oracle use is limited to development and demonstration of this personal portfolio project, subject to the owner's license check at download.
 

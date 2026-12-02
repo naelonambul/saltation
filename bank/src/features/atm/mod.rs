@@ -11,7 +11,7 @@ use crate::shared::telemetry::RequestStats;
 use crate::sql_stmt;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 pub(crate) mod core;
 mod operations;
@@ -34,6 +34,41 @@ const INSERT_SESSION: SqlStmt = sql_stmt!("atm.insert_session", "sql/insert_sess
 type At = DateTime<FixedOffset>;
 type Terminal = (String, String, String, String);
 type SessionRow = (String, String, At, Option<At>, String, String);
+
+#[derive(Clone)]
+pub(crate) struct TerminalToken(pub String);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for TerminalToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let ctx = RequestContext::from_request_parts(parts, state)
+            .await
+            .unwrap();
+        parts
+            .extensions
+            .remove::<Self>()
+            .ok_or_else(|| unauthorized(&ctx))
+    }
+}
+
+fn authenticated(s: &mut Session, terminal: &str, presented: &str) -> Result<bool, DbError> {
+    use argon2::password_hash::Output;
+    const CREDENTIAL: SqlStmt = sql_stmt!("atm.terminal_credential", "sql/terminal_credential.sql");
+    if presented.len() != 64 {
+        return Ok(false);
+    }
+    let stored: Option<Option<String>> = s.query_opt(&CREDENTIAL, &[&terminal])?;
+    Ok(stored
+        .flatten()
+        .filter(|hash| hash.len() == 64)
+        .is_some_and(|hash| {
+            Output::new(hash.as_bytes()).unwrap() == Output::new(presented.as_bytes()).unwrap()
+        }))
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -145,6 +180,9 @@ impl Rejection {
         }
     }
     fn response(&self, ctx: &RequestContext) -> Response {
+        if self.status == StatusCode::UNAUTHORIZED {
+            return unauthorized(ctx).into_response();
+        }
         let body = match self.bank {
             Some(code) => json!({"bank_rsp_code": code, "bank_rsp_message": match code {
                 "403" => "계좌 상태 오류", "409" => "PIN 입력 횟수 초과", "410" => "PIN 불일치", _ => "계좌 없음"
@@ -169,6 +207,7 @@ async fn start(
     State(state): State<AppState>,
     ctx: RequestContext,
     Extension(stats): Extension<RequestStats>,
+    TerminalToken(digest): TerminalToken,
     api::Json(req): api::Json<Start>,
 ) -> Result<Response, ApiError> {
     if req.terminal_id.is_empty()
@@ -192,11 +231,19 @@ async fn start(
         .with_nanosecond(now.timestamp_subsec_micros() * 1000)
         .unwrap();
     let account = req.account_no.clone();
-    let hash: Option<String> = state
+    let terminal_id = req.terminal_id.clone();
+    let presented = digest.clone();
+    let hash: Option<Option<String>> = state
         .db
-        .run_in(&stats, move |s| s.query_opt(&PIN_HASH, &[&account]))
+        .run_in(&stats, move |s| {
+            if !authenticated(s, &terminal_id, &presented)? {
+                return Ok(None);
+            }
+            s.query_opt(&PIN_HASH, &[&account]).map(Some)
+        })
         .await
         .map_err(|e| db_error(&ctx, e))?;
+    let hash = hash.ok_or_else(|| unauthorized(&ctx))?;
     let correct = auth::verify_secret(hash.unwrap_or_else(|| auth::dummy_hash().into()), req.pin)
         .await
         .map_err(|_| ApiError::internal(&ctx))?;
@@ -208,6 +255,13 @@ async fn start(
         .db
         .run_in(&stats, move |s| {
             let terminal: Option<Terminal> = s.query_opt(&LOCK_TERMINAL, &[&req.terminal_id])?;
+            if !authenticated(s, &req.terminal_id, &digest)? {
+                return Ok(Some(Rejection {
+                    status: StatusCode::UNAUTHORIZED,
+                    code: codes::UNAUTHORIZED,
+                    bank: None,
+                }));
+            }
             let credential: Option<(String, i64, Option<At>)> =
                 s.query_opt(&LOCK_CREDENTIAL, &[&req.account_no])?;
             let mut locked_attempt = false;
@@ -361,6 +415,7 @@ async fn end(
     ctx: RequestContext,
     Extension(stats): Extension<RequestStats>,
     Extension(identity): Extension<IdentitySlot>,
+    TerminalToken(digest): TerminalToken,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let token = headers
@@ -379,6 +434,9 @@ async fn end(
             let Some(row) = found else {
                 return Ok(false);
             };
+            if !authenticated(s, &row.5, &digest)? {
+                return Ok(false);
+            }
             {
                 let mut identity = identity.lock().unwrap_or_else(|e| e.into_inner());
                 identity.terminal_id = Some(row.5.clone());

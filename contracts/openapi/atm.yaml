@@ -7,9 +7,15 @@ info:
     of the opaque session token is stored. Every response carries the common
     envelope and an X-Request-Id header. Numeric amounts are JSON strings.
 servers:
-  - url: http://localhost:8081
+  - url: http://localhost:8080
+security:
+  - TerminalToken: []
 components:
   securitySchemes:
+    TerminalToken:
+      type: apiKey
+      in: header
+      name: X-Atm-Terminal-Token
     bearer:
       type: http
       scheme: bearer
@@ -145,7 +151,7 @@ paths:
   /atm/v1/session/end:
     post:
       summary: End the session with reason ended
-      security: [{ bearer: [] }]
+      security: [{ TerminalToken: [], bearer: [] }]
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/SimIp"
@@ -179,7 +185,7 @@ paths:
   /atm/v1/cash/withdraw:
     post:
       summary: Withdraw cash
-      security: [{ bearer: [] }]
+      security: [{ TerminalToken: [], bearer: [] }]
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/SimIp"
@@ -228,7 +234,7 @@ paths:
   /atm/v1/cash/deposit:
     post:
       summary: Deposit cash
-      security: [{ bearer: [] }]
+      security: [{ TerminalToken: [], bearer: [] }]
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/SimIp"
@@ -277,7 +283,7 @@ paths:
   /atm/v1/balance:
     get:
       summary: Inquire the session account balance
-      security: [{ bearer: [] }]
+      security: [{ TerminalToken: [], bearer: [] }]
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/SimIp"

@@ -53,6 +53,7 @@ pub(super) struct Cash {
 pub(crate) struct Plan {
     pub(super) ctx: RequestContext,
     pub(crate) now: At,
+    pub(super) terminal_digest: String,
     pub(super) hash: Option<String>,
     pub(super) op: Operation,
     pub(super) cash: Option<Cash>,
@@ -206,6 +207,9 @@ fn attempt(
     let Some(row) = found else {
         return Ok(unauthorized());
     };
+    if !authenticated(s, &row.5, &p.terminal_digest)? {
+        return Ok(unauthorized());
+    }
     *identity = Some((row.5.clone(), row.0.clone(), row.1.clone()));
     if row.3.is_some() {
         return Ok(unauthorized());
