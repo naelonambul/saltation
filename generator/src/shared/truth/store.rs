@@ -19,7 +19,29 @@ pub struct Label {
 }
 
 impl Label {
-    pub fn to_document(&self) -> Result<Document, RecoveryError> {
+    pub fn new(
+        request_id: &str,
+        subject_type: &str,
+        subject_id: &str,
+        label: &str,
+        run_id: &str,
+        scenario: Option<&str>,
+        scenario_instance_id: Option<&str>,
+    ) -> Result<Self, RecoveryError> {
+        let value = Self {
+            request_id: request_id.into(),
+            subject_type: subject_type.into(),
+            subject_id: subject_id.into(),
+            label: label.into(),
+            run_id: run_id.into(),
+            scenario: scenario.map(str::to_owned),
+            scenario_instance_id: scenario_instance_id.map(str::to_owned),
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    fn validate(&self) -> Result<(), RecoveryError> {
         if !matches!(self.subject_type.as_str(), "account" | "customer") {
             return Err(RecoveryError::conflict(format!(
                 "subject_type must be account or customer, not {}",
@@ -28,13 +50,29 @@ impl Label {
         }
         if !matches!(
             self.label.as_str(),
-            "normal" | "lookalike" | "A" | "B" | "C" | "D" | "E" | "F" | "G"
+            "normal"
+                | "lookalike"
+                | "A"
+                | "B"
+                | "C"
+                | "D"
+                | "E"
+                | "F"
+                | "G"
+                | "M1"
+                | "M2"
+                | "M3"
+                | "M4"
         ) {
             return Err(RecoveryError::conflict(format!(
                 "unknown label {}",
                 self.label
             )));
         }
+        Ok(())
+    }
+    pub fn to_document(&self) -> Result<Document, RecoveryError> {
+        self.validate()?;
         Ok(doc! {
             "request_id": &self.request_id,
             "subject_type": &self.subject_type,

@@ -52,6 +52,14 @@ pub enum Command {
     SeedCardFixture,
     #[command(hide = true)]
     SeedBehaviorFixture,
+    GeneratorMydata {
+        #[arg(long)]
+        run_id: String,
+        #[arg(long, default_value_t = 2)]
+        normal_count: u32,
+        #[arg(long, default_value_t = 1)]
+        fraud_cycles: u32,
+    },
     GeneratorBc {
         #[arg(long)]
         run_id: String,

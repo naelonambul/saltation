@@ -85,6 +85,13 @@ async fn run_command(
             Ok(json!({"seeded": true}))
         }
         Command::AtmSmoke => atm::smoke(bank, store()?).await,
+        Command::GeneratorMydata {
+            run_id,
+            normal_count,
+            fraud_cycles,
+        } => {
+            crate::features::mydata::run(bank, store()?, &run_id, normal_count, fraud_cycles).await
+        }
         Command::GeneratorBc {
             run_id,
             sender_account,
