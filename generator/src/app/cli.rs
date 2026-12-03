@@ -59,6 +59,8 @@ pub enum Command {
         normal_count: u32,
         #[arg(long, default_value_t = 1)]
         fraud_cycles: u32,
+        #[arg(long, value_name = "OWNER")]
+        recover_exited_owner: Option<String>,
     },
     GeneratorBc {
         #[arg(long)]

@@ -312,9 +312,25 @@ fn command_options() {
         .unwrap();
         assert!(command.needs_truth());
         assert!(
-            matches!(command,Command::GeneratorMydata{run_id,normal_count,fraud_cycles} if run_id=="r1" && normal_count==n && fraud_cycles==f)
+            matches!(command,Command::GeneratorMydata{run_id,normal_count,fraud_cycles,..} if run_id=="r1" && normal_count==n && fraud_cycles==f)
         );
     }
+    let command = parse_from(
+        [
+            "saltation-gen",
+            "generator-mydata",
+            "--run-id",
+            "r1",
+            "--recover-exited-owner",
+            "old-owner",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert!(
+        matches!(command,Command::GeneratorMydata{recover_exited_owner:Some(owner),..} if owner=="old-owner")
+    );
 }
 
 use mongodb::bson::{Document, doc};
@@ -324,6 +340,46 @@ use std::{
 };
 use tokio::net::TcpStream;
 type Database = Arc<Mutex<BTreeMap<String, Vec<Document>>>>;
+
+fn matches_filter(row: &Document, filter: &Document) -> bool {
+    filter.iter().all(|(path, expected)| {
+        let mut parts = path.split('.');
+        let mut value = row.get(parts.next().unwrap());
+        for key in parts {
+            value = value.and_then(|v| v.as_document()?.get(key));
+        }
+        if let Some(op) = expected.as_document() {
+            if let Ok(exists) = op.get_bool("$exists") {
+                return value.is_some() == exists;
+            }
+            if let Some(eq) = op.get("$eq") {
+                return value == Some(eq);
+            }
+        }
+        value == Some(expected) || (value.is_none() && expected == &mongodb::bson::Bson::Null)
+    })
+}
+
+fn apply_update(row: &mut Document, update: &Document) {
+    if let Ok(fields) = update.get_document("$set") {
+        for (path, value) in fields {
+            let mut parent = &mut *row;
+            let mut parts = path.split('.').peekable();
+            while let Some(key) = parts.next() {
+                if parts.peek().is_none() {
+                    parent.insert(key, value.clone());
+                    break;
+                }
+                parent = parent.get_document_mut(key).unwrap();
+            }
+        }
+    }
+    if let Ok(fields) = update.get_document("$unset") {
+        for key in fields.keys() {
+            row.remove(key);
+        }
+    }
+}
 
 fn mongo_reply(database: &Database, request: &Document) -> Document {
     let command = request.keys().next().unwrap().as_str();
@@ -337,7 +393,12 @@ fn mongo_reply(database: &Database, request: &Document) -> Document {
     let rows = database.entry(collection.into()).or_default();
     match command {
         "find" => {
-            doc! {"ok":1,"cursor":{"id":0_i64,"ns":"fixture.roster","firstBatch":rows.clone()}}
+            let batch = rows
+                .iter()
+                .filter(|r| matches_filter(r, request.get_document("filter").unwrap()))
+                .cloned()
+                .collect::<Vec<_>>();
+            doc! {"ok":1,"cursor":{"id":0_i64,"ns":format!("fixture.{collection}"),"firstBatch":batch}}
         }
         "insert" => {
             let documents = request.get_array("documents").unwrap();
@@ -348,16 +409,26 @@ fn mongo_reply(database: &Database, request: &Document) -> Document {
             let update = request.get_array("updates").unwrap()[0]
                 .as_document()
                 .unwrap();
-            assert_eq!(update.get_document("q").unwrap().get_str("_id"), Ok("r1"));
-            rows[0].extend(
-                update
-                    .get_document("u")
-                    .unwrap()
-                    .get_document("$set")
-                    .unwrap()
-                    .clone(),
-            );
+            let filter = update.get_document("q").unwrap();
+            let change = update.get_document("u").unwrap();
+            if let Some(row) = rows.iter_mut().find(|r| matches_filter(r, filter)) {
+                apply_update(row, change);
+            } else if update.get_bool("upsert") == Ok(true) {
+                rows.push(change.get_document("$setOnInsert").unwrap().clone());
+            } else {
+                return doc! {"ok":1,"n":0,"nModified":0};
+            }
             doc! {"ok":1,"n":1,"nModified":1}
+        }
+        "findAndModify" => {
+            let value = rows
+                .iter_mut()
+                .find(|r| matches_filter(r, request.get_document("query").unwrap()))
+                .map(|r| {
+                    apply_update(r, request.get_document("update").unwrap());
+                    r.clone()
+                });
+            doc! {"ok":1,"value":value}
         }
         _ => panic!("unexpected MongoDB command {command}"),
     }
@@ -414,6 +485,20 @@ async fn mongo_connection(mut stream: TcpStream, database: Database) -> anyhow::
 
 #[tokio::test]
 async fn full_run_labels_each_request_before_dispatch() {
+    exercise_run(None).await;
+}
+
+#[tokio::test]
+async fn resume_at_label_before_send() {
+    exercise_run(Some("planned")).await;
+}
+
+#[tokio::test]
+async fn resume_at_response_before_progress() {
+    exercise_run(Some("sent")).await;
+}
+
+async fn exercise_run(crash_state: Option<&str>) {
     use saltation_gen::{features::mydata, shared::truth::TruthStore};
     let db = Database::default();
     db.lock().unwrap().insert("roster".into(), ["2","1"].map(|id|doc!{"customer_no":format!("C{id}"),"account_no":id,"phone":id,"password":"synthetic"}).to_vec());
@@ -430,6 +515,8 @@ async fn full_run_labels_each_request_before_dispatch() {
         }
     });
     let truth = TruthStore::new(&uri).await.unwrap();
+    let snapshot = Arc::new(Mutex::new(None));
+    let capture = snapshot.clone();
     let observed = db.clone();
     let (bank,traffic)=fake(40,move |req|{
         let mongo=observed.lock().unwrap();
@@ -437,6 +524,7 @@ async fn full_run_labels_each_request_before_dispatch() {
         let label=labels.last().unwrap();
         assert_eq!(label.get_str("request_id").unwrap(), req.headers["x-request-id"]);
         let index=labels.len()-1;
+        if index==25 {*capture.lock().unwrap()=Some(mongo.clone());}
         let (scenario,account)=match index {
             0..20=>("normal","1"),20..24=>("M1","2"),24..27=>("M2","1"),27..30=>("M2","2"),30..33=>("M3","1"),33..40=>("M4","2"),_=>unreachable!()
         };
@@ -484,6 +572,115 @@ async fn full_run_labels_each_request_before_dispatch() {
     assert_eq!(requests[36].json()["side"], "SELL");
     assert_eq!(requests[37].json()["amount"], 200_000);
     assert_eq!(requests[39].json()["tx_type"], "WITHDRAWAL");
-    assert!(db.lock().unwrap()["runs"][0].contains_key("finished_at"));
+    assert_eq!(
+        mydata::run(&bank, &truth, "r1", 1, 1).await.unwrap(),
+        summary
+    );
+    assert_eq!(db.lock().unwrap()["labels"].len(), 40);
+    if let Some(state) = crash_state {
+        let mut saved = snapshot.lock().unwrap().clone().unwrap();
+        let manifest = &mut saved.get_mut("runs").unwrap()[0];
+        manifest.insert("owner", "old-owner");
+        let step = "a2_1_insurance_enroll";
+        manifest
+            .get_document_mut("operations")
+            .unwrap()
+            .get_document_mut(step)
+            .unwrap()
+            .insert("state", state);
+        saved
+            .get_mut("roster")
+            .unwrap()
+            .push(doc! {"customer_no":"C0","account_no":"0","phone":"0","password":"synthetic"});
+        *db.lock().unwrap() = saved;
+        assert!(mydata::run(&bank, &truth, "r1", 1, 1).await.is_err());
+        for (normal, cycles) in [(2, 1), (1, 2)] {
+            assert!(
+                mydata::run_with_recovery(
+                    &bank,
+                    &truth,
+                    "r1",
+                    normal,
+                    cycles,
+                    None,
+                    Some("old-owner")
+                )
+                .await
+                .is_err()
+            );
+        }
+        let original_id = requests[25].headers["x-request-id"].clone();
+        let original_body = requests[25].json();
+        let replay_db = db.clone();
+        let policies = Arc::new(Mutex::new(BTreeMap::<String, String>::new()));
+        let committed = policies.clone();
+        let key = original_body["idempotency_key"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if state == "sent" {
+            committed
+                .lock()
+                .unwrap()
+                .insert(key.clone(), "committed-policy".into());
+        }
+        let (resumed, traffic) = fake(16, move |req| {
+            let db = replay_db.lock().unwrap();
+            assert!(db["labels"].iter().any(|label| label.get_str("request_id")==Ok(&req.headers["x-request-id"])));
+            let mut reply=json!({"access_token":TOKEN,"institution_code":"998","contract_no":"contract","policy_no":"policy","opened_at":"2026-01-01T12:00:00+09:00","inv_account_no":"investment","pension_no":"pension"});
+            if req.target=="/insurance/v1/policies" {
+                let body=req.json();
+                let mut policies=policies.lock().unwrap();
+                if req.headers["x-request-id"]==original_id {
+                    assert_eq!(body,original_body);
+                }
+                let policy=policies.entry(body["idempotency_key"].as_str().unwrap().to_owned()).or_insert_with(||"fresh-policy".into());
+                reply["policy_no"]=json!(policy);
+            }
+            reply
+        }).await;
+        assert_eq!(
+            mydata::run_with_recovery(&resumed, &truth, "r1", 1, 1, None, Some("old-owner"))
+                .await
+                .unwrap(),
+            summary
+        );
+        let replay = traffic.await.unwrap();
+        assert_eq!(
+            replay[1].headers["x-request-id"],
+            requests[25].headers["x-request-id"]
+        );
+        assert_eq!(replay[1].json(), requests[25].json());
+        assert_eq!(committed.lock().unwrap().len(), 2);
+        let first_policy = if state == "sent" {
+            "committed-policy"
+        } else {
+            "fresh-policy"
+        };
+        assert_eq!(
+            replay[2].target,
+            format!("/insurance/v1/policies/{first_policy}/claims")
+        );
+        for (i, (actual, expected)) in replay.iter().zip(&requests[24..]).enumerate() {
+            if ![2, 5].contains(&i) {
+                assert_eq!(actual.target, expected.target);
+            }
+        }
+        assert_eq!(replay[0].json()["phone"], "1");
+        assert_eq!(replay[3].json()["phone"], "2");
+        let db = db.lock().unwrap();
+        let ids = db["labels"]
+            .iter()
+            .map(|r| r.get_str("request_id").unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(db["labels"].len(), 40);
+        assert_eq!(ids.len(), 40);
+        assert!(
+            requests[..25]
+                .iter()
+                .chain(&replay)
+                .all(|r| ids.contains(r.headers["x-request-id"].as_str()))
+        );
+    }
     server.abort();
 }
