@@ -104,9 +104,16 @@ impl ClockCache {
     }
 }
 
+pub trait LiveCatchUp: Send + Sync {
+    fn catch_up(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DbError>> + Send + '_>>;
+}
+
 #[derive(Clone)]
 pub struct ReadClock {
     inner: Arc<ClockInner>,
+    catch_up: Option<Arc<dyn LiveCatchUp>>,
 }
 struct ClockInner {
     db: Db,
@@ -123,7 +130,12 @@ impl ReadClock {
                 barrier,
                 cache: Default::default(),
             }),
+            catch_up: None,
         }
+    }
+    pub fn with_catch_up(mut self, hook: Arc<dyn LiveCatchUp>) -> Self {
+        self.catch_up = Some(hook);
+        self
     }
     pub async fn init_readonly(db: impl Into<Db>) -> Result<Self, ClockError> {
         let clock = Self {
@@ -133,6 +145,7 @@ impl ReadClock {
                 barrier: Default::default(),
                 cache: Default::default(),
             }),
+            catch_up: None,
         };
         clock.state().await?;
         Ok(clock)
@@ -244,7 +257,7 @@ impl ReadClock {
         self.state_uncached().await
     }
 
-    pub async fn enter(&self) -> Result<Ticket, DbError> {
+    async fn try_enter(&self) -> Result<Ticket, DbError> {
         let guard = self.inner.barrier.clone().read_owned().await;
         let state = self.state().await?;
         let overdue =
@@ -262,6 +275,24 @@ impl ReadClock {
             now: state.business_time,
             _guard: guard,
         })
+    }
+
+    pub async fn enter(&self) -> Result<Ticket, DbError> {
+        match self.try_enter().await {
+            Err(DbError::Busy) => {
+                if let Some(hook) = &self.catch_up {
+                    if let Err(error) = hook.catch_up().await {
+                        if self.state().await?.pending_rollover {
+                            return Err(DbError::Busy);
+                        }
+                        return Err(error);
+                    }
+                    return self.try_enter().await;
+                }
+                Err(DbError::Busy)
+            }
+            result => result,
+        }
     }
 }
 pub fn live_switch_allowed(

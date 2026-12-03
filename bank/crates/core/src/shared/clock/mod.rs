@@ -50,6 +50,14 @@ pub struct Clock {
     read: ReadClock,
 }
 
+impl LiveCatchUp for Clock {
+    fn catch_up(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DbError>> + Send + '_>> {
+        Box::pin(async move { self.catch_up().await })
+    }
+}
+
 impl Clock {
     pub async fn init(db: Db, registry: Registry) -> Result<Self, DbError> {
         db.run(|s| {
@@ -70,7 +78,7 @@ impl Clock {
     }
 
     pub fn read_clock(&self) -> ReadClock {
-        self.read.clone()
+        self.read.clone().with_catch_up(Arc::new(self.clone()))
     }
     pub fn with_barrier_wait(mut self, d: Duration) -> Self {
         self.barrier_wait = d;
@@ -78,18 +86,7 @@ impl Clock {
     }
 
     pub async fn enter(&self) -> Result<Ticket, DbError> {
-        match self.read.enter().await {
-            Err(DbError::Busy) => {
-                if let Err(error) = self.catch_up().await {
-                    if self.state().await?.pending_rollover {
-                        return Err(DbError::Busy);
-                    }
-                    return Err(error);
-                }
-                self.read.enter().await
-            }
-            result => result,
-        }
+        self.read_clock().enter().await
     }
     async fn roll_to(
         &self,
