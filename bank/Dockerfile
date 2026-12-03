@@ -12,9 +12,10 @@ ENV PATH="/root/.cargo/bin:${PATH}" CARGO_TARGET_DIR=/target
 WORKDIR /src
 
 FROM dev AS build
+ARG CARGO_BUILD_JOBS=1
 COPY . .
 RUN --mount=type=cache,target=/root/.cargo/registry --mount=type=cache,id=saltation-bank-build-guarded-v1,target=/target,sharing=locked \
-    cargo clean --release --package bank --locked && cargo build --release --locked && cp /target/release/bank /bank
+    cargo clean --release --package bank --locked && CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --release --locked && cp /target/release/bank /bank
 
 FROM oraclelinux:9-slim AS runtime
 ENV ORA_SDTZ=+09:00 \

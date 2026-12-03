@@ -6,7 +6,7 @@ run() {
     -v "$root/contracts":/app/contracts:ro -w /app/generator \
     -v saltation-generator-cargo-registry:/usr/local/cargo/registry \
     -v saltation-generator-cargo-target:/target -e CARGO_TARGET_DIR=/target \
-    -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" rust:1.99.1-bookworm "$@"
+    -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" rust:1.99.1-bookworm "$@"
 }
 case "${1:-}" in
   lint)
@@ -14,7 +14,7 @@ case "${1:-}" in
     ;;
   test)
     run cargo test --locked
-    image=$(docker build --quiet --build-arg CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" \
+    image=$(docker build --quiet --build-arg CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" \
       -f "$root/generator/Dockerfile" "$root/generator")
     test "$(docker image inspect -f '{{.Config.User}}' "$image")" = 10001:10001
     docker run --rm "$image" --help

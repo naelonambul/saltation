@@ -849,6 +849,8 @@ run_target() {
     password_reset) cargo_test password_reset ;;
     deposits) cargo_test deposits ;;
     loans) cargo_test loans ;;
+    mydata-tier1) cargo_test mydata_tier1 ;;
+    mydata-tier2) cargo_test mydata_tier2 ;;
     outbox)      cargo_test outbox ;;
     outbox-outage) outbox_outage ;;
     observability) observability ;;
@@ -879,9 +881,9 @@ if [ "$target" = all ]; then
   host_load start
   time_oracle_phase mongo-users run_target mongo-users
   time_oracle_phase migrations run_target migrations
-  time_oracle_phase backfill-contracts cargo_test listeners auth accounts admin transfers payees cards card_payments inbound password_reset deposits loans outbox outcomes
+  time_oracle_phase backfill-contracts cargo_test listeners auth accounts admin transfers payees cards card_payments inbound password_reset deposits loans mydata_tier1 mydata_tier2 outbox outcomes
   time_oracle_phase backfill run_target backfill
-  SALTATION_TEST_EXPECT_LIVE=1 time_oracle_phase live-contracts cargo_test listeners auth accounts admin transfers payees cards card_payments inbound password_reset deposits loans outbox outcomes atm driver_parity db_pool
+  SALTATION_TEST_EXPECT_LIVE=1 time_oracle_phase live-contracts cargo_test listeners auth accounts admin transfers payees cards card_payments inbound password_reset deposits loans mydata_tier1 mydata_tier2 outbox outcomes atm driver_parity db_pool
   time_oracle_phase db-pool-isolated db_pool_isolated
   time_oracle_phase observability run_target observability
   time_oracle_phase generator-bc run_target generator-bc
