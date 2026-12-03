@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "rust-ci-hosted-jobs",
+  "kind": "repository",
+  "title": "Set CARGO_BUILD_JOBS=4 on GitHub-hosted rust CI job",
+  "base": {
+    "ref": "main",
+    "commit": "2c45065441e637e25a6f2eb24733767d07854c04"
+  },
+  "baseline": {},
+  "write_scope": [
+    ".github/workflows/repository.yml"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:e07285f70be87419bdc2cee76669bc24db5ae838369777e05c0dadce1c96cdee",
+      "by": "ckh",
+      "at": "2026-12-03T15:20:50Z",
+      "write_scope_sha256": "sha256:9743e75102a738bcb1e1a47df8af52841a1681eb94267298aa21b40549313a14",
+      "note": "Owner approved plan.md in chat: '\uc2b9\uc778'"
+    }
+  ]
+}
