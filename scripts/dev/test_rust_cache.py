@@ -68,6 +68,22 @@ class Freshness(unittest.TestCase):
         self.assertIn('invalidated=yes', rebuilt.stderr)
         self.assertIn('Compiling bank', rebuilt.stderr)
 
+    def test_lld_version_change_rebuilds_bank(self):
+        fake_bin = self.root / 'fake-bin'
+        fake_bin.mkdir()
+        shim = fake_bin / 'ld.lld'
+        shim.write_text('#!/bin/sh\necho "LLD witness 1.0"\n')
+        shim.chmod(0o755)
+        self.env['PATH'] = str(fake_bin) + os.pathsep + self.env.get('PATH', '')
+        first = self.run_guard('A')
+        self.assertIn('invalidated=yes', first.stderr)
+        shim.write_text('#!/bin/sh\necho "LLD witness 2.0"\n')
+        rebuilt = self.run_guard('A')
+        self.assertIn('invalidated=yes', rebuilt.stderr)
+        self.assertIn('Compiling bank', rebuilt.stderr)
+        reused = self.run_guard('A')
+        self.assertIn('invalidated=no', reused.stderr)
+
     def test_nested_panic_caller_has_line_table(self):
         (self.bank / 'src/main.rs').write_text(
             'fn leaf() { panic!("witness"); }\n'
