@@ -12,23 +12,25 @@
     "spec.md": "sha256:e2ae04ba2f5249b35a3720553456503bcee06b5cf7798a860daff22258712a8c"
   },
   "write_scope": [
+    "bank/migrations/0031_installment_open_recovery.sql",
+    "bank/src/shared/db/migrations.rs",
     "bank/src/shared/product_movement.rs",
     "bank/src/features/savings/mod.rs",
     "bank/src/features/insurance/mod.rs",
     "bank/src/features/investment/mod.rs",
     "bank/src/features/installment/mod.rs",
-    "bank/src/features/installment/sql/repayment.sql",
+    "bank/src/features/installment/sql/**",
     "bank/tests/mydata_tier1.rs",
     "bank/tests/mydata_tier2.rs"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:36536f838905cb1aaffb3a75b3a92561740feea1b5472684534dd098927544c2",
+      "sha256": "sha256:8cb0c0a981acb0a20aea88143dd01259c85fe3c513e1796def8ef513bc1edcd2",
       "by": "ckh",
-      "at": "2026-12-03T07:31:59Z",
-      "write_scope_sha256": "sha256:2ceab5001186d09f013015277eca382734063981805f4a4e582927bb3f97d065",
-      "note": "\uc2b9\uc778 (repayment.sql write_scope \ud655\uc7a5)"
+      "at": "2026-12-03T07:38:51Z",
+      "write_scope_sha256": "sha256:9e5673b93af83325e362dfd28c5020e3896a4dafb549bad7f853357d476e5df1",
+      "note": "\uc2b9\uc778 (installment open 0031 \ub9c8\uc774\uadf8\ub808\uc774\uc158 + \ub204\ub77d 4\uac1c \ub864\uc624\ubc84 \ud14c\uc2a4\ud2b8)"
     }
   ]
 }

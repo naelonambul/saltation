@@ -43,21 +43,22 @@ Complete Phase 4 (`product-operation-adoption`) of the post-Core-split refactori
 - Update `finish` so `closed_day_rejected` records `{"movement_rejected":true}` under the `OPERATION` lock without mutating `investment_account` or `investment_holding`, while preserving zero-amount `Open` and local-only `BUY`/`SELL` trades (which never call Core).
 - **Proof**: `CARGO_BUILD_JOBS=1 cargo clippy --manifest-path bank/Cargo.toml --locked --lib -- -D warnings`.
 
-### Unit 4 — Installment Adoption (`bank/src/features/installment/mod.rs`)
-- Track `is_retry: bool` on both open (`installment_open_request` pending row) and repay (`installment_repayment` pending row where `transfer_id IS NULL AND rejected = 0`).
-- Replace both `product_movement::execute` calls (disbursement on `open` and repayment on `repay`) with `product_movement::execute_or_recover(&state, &stats, command, is_retry).await`.
-- Handle `DispatchOutcome::Recorded(record)` (both `DONE` and `REJECTED`) and `DispatchOutcome::ClosedDayNotPosted` cleanly (finalizing open/repayment as rejected without creating contract/schedule or allocating repayment, clearing the pending lock so subsequent operations succeed).
+### Unit 4 — Installment Adoption (`bank/src/features/installment/mod.rs`, `bank/src/features/installment/sql/**`, `bank/migrations/0031_installment_open_recovery.sql`, `bank/src/shared/db/migrations.rs`)
+- Add re-runnable migration `0031_installment_open_recovery.sql` (registered in `migrations.rs`) adding `decided_at TIMESTAMP(6) WITH TIME ZONE` and `rejected NUMBER(1) DEFAULT 0 NOT NULL` to `installment_open_request` (ignoring `ORA-01430`).
+- Track `is_retry: bool` and original `decided_at` / `occurred_at` on BOTH `open` (`installment_open_request`) and `repay` (`installment_repayment`).
+- Replace both `product_movement::execute` calls (disbursement on `open` and repayment on `repay`) with `product_movement::execute_or_recover(&state, &stats, command, is_retry).await` using the persisted decision timestamp.
+- Handle `DispatchOutcome::Recorded(record)` (both `DONE` and `REJECTED`) and `DispatchOutcome::ClosedDayNotPosted` cleanly by durably marking `rejected = 1` on `installment_open_request` / `installment_repayment`, replaying `409 Conflict` on any subsequent retry of the rejected key without re-dispatching, and leaving fresh keys unblocked.
 - **Proof**: `CARGO_BUILD_JOBS=1 cargo clippy --manifest-path bank/Cargo.toml --locked --lib -- -D warnings`.
 
 ### Unit 5 — Tier 1 Split-Core Rollover Recovery Tests (`bank/tests/mydata_tier1.rs`)
-- Add independent Core (`Clock::init`) + Service (`Clock::init_readonly`) rollover-recovery integration test(s) covering `installment` (open/repay) and `insurance` (premium/claim):
+- Add independent Core (`Clock::init`) + Service (`Clock::init_readonly`) rollover-recovery integration test(s) covering ALL four Tier 1 operations: `installment` (`open` + `repay`) and `insurance` (`premium` + `claim`):
   - Post-Core-commit crash before `finish` -> business-day rollover -> fresh Service restart -> matching retry recovers with 1 posting, 1 domain record, cleared pending lock, and follow-up operation succeeds.
-  - Pre-dispatch crash -> business-day rollover -> fresh Service restart -> matching retry resolves as rejected with 0 postings, cleared pending lock, and follow-up operation succeeds.
+  - Pre-dispatch crash -> business-day rollover -> fresh Service restart -> matching retry resolves as rejected (`409`) with 0 postings, cleared pending lock, and follow-up operation succeeds (and for `installment::open`, retrying the unposted key a second time still returns `409` with 0 postings and 0 contracts).
   - Unconditional clock restoration in parent process (matching `mydata_tier2.rs` pattern).
 - **Proof**: `scripts/dev/it-oracle.sh mydata-tier1`.
 
 ### Unit 6 — Tier 2 Split-Core Rollover Recovery Tests & Cleanup (`bank/tests/mydata_tier2.rs`, `bank/src/shared/product_movement.rs`)
-- Extend `mydata_tier2.rs` rollover-recovery coverage to prove `savings` (contribute/close) and `investment` (deposit/withdraw + local-only trade unaffected) under the same independent Core/Service pre-rollover + post-rollover crash scenarios (both posted and unposted + follow-up operation succeeds).
+- Extend `mydata_tier2.rs` rollover-recovery coverage to prove ALL four Tier 2 adopted operations: `savings` (`contribute` + `close`) and `investment` (`deposit` + `withdraw`, plus local-only `BUY` trade unaffected) under the same independent Core/Service pre-rollover + post-rollover crash scenarios (both posted and unposted + follow-up operation succeeds).
 - Remove the retired `product_movement::execute` wrapper in `bank/src/shared/product_movement.rs` (zero remaining callers) and verify all unit tests pass.
 - **Proof**: `scripts/dev/it-oracle.sh mydata-tier2` and `CARGO_BUILD_JOBS=1 cargo test --manifest-path bank/Cargo.toml --locked --lib product_movement`.
 
