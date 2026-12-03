@@ -8,7 +8,7 @@ image="saltation/bank-dev:local"
 docker build -q --target dev -t "$image" "$root/bank" >/dev/null
 cargo_cache_capacity "$image" "$root/scripts/dev"
 run() {
-  cargo_container --rm -v "$root/bank":/src -w /src \
+  cargo_container --rm -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" -v "$root/bank":/src -w /src \
     -v "$root/contracts":/contracts:ro -e CONTRACTS_DIR=/contracts \
     -v "$root/scripts/dev":/repo-scripts:ro \
     -v saltation-cargo-registry:/root/.cargo/registry -v saltation-cargo-target-guarded-v1:/target \
