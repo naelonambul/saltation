@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "oracle-browser-single-lifetime",
+  "kind": "repository",
+  "title": "Run browser-dates inside oracle-integration single DB lifetime",
+  "base": {
+    "ref": "main",
+    "commit": "2817be294822f063576c3d134bfcc1217ea9b492"
+  },
+  "baseline": {},
+  "write_scope": [
+    "scripts/dev/it-oracle.sh",
+    "checks.json"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:bc821342fc26e03d6e89825fc69ffb8f19215034794228deed3cb10580bd9617",
+      "by": "ckh",
+      "at": "2026-12-03T13:35:02Z",
+      "write_scope_sha256": "sha256:bc461700d4d94ce2a169efb1f2208c2a24f85199887908d2df72dae3c3d91ec6",
+      "note": "Owner approved plan.md in chat: '\uc2b9\uc778'"
+    }
+  ]
+}

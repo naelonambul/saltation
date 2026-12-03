@@ -513,7 +513,7 @@
       "group": "oracle",
       "argv": [
         "scripts/dev/it-oracle.sh",
-        "all"
+        "all-with-browser-dates"
       ],
       "cwd": ".",
       "timeout_seconds": 5400,
@@ -524,32 +524,6 @@
         "generator/**",
         "web/**",
         "scripts/dev/**"
-      ],
-      "requires": [
-        "bash",
-        "docker"
-      ]
-    },
-    {
-      "id": "mobile-browser-dates",
-      "group": "oracle",
-      "argv": [
-        "scripts/dev/it-oracle.sh",
-        "browser-dates"
-      ],
-      "cwd": ".",
-      "timeout_seconds": 3600,
-      "paths": [
-        "web/apps/mobile/**",
-        "web/packages/**",
-        "web/pnpm-lock.yaml",
-        "web/Dockerfile",
-        "contracts/openapi/public.yaml",
-        "bank/src/features/accounts/**",
-        "bank/src/features/auth/**",
-        "bank/src/features/transfers/**",
-        "infra/nginx/**",
-        "scripts/dev/it-oracle.sh"
       ],
       "requires": [
         "bash",

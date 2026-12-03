@@ -165,32 +165,6 @@ volumes_key() {
   docker volume inspect -f '{{.Name}} {{.CreatedAt}}' "${project}_oradata" "${project}_mongodata" 2>/dev/null | cksum | cut -d' ' -f1
 }
 
-if [[ "$restored_outbox_mode" == 0 ]]; then
-  if [ "${2:-}" = "--fresh" ] || [ "$recreate" = yes ] || [ "${SETUP_KEY:-}" != "$setup_key" ] \
-    || [ "${VOLUMES_KEY:-}" != "$(volumes_key)" ]; then
-    echo "it-oracle: creating fresh test volumes"
-    "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-    set_env SETUP_KEY "$setup_key"
-  else
-    echo "it-oracle: reusing the test database"
-  fi
-
-  # Leftovers from a cancelled run: the cargo container, one-off tool containers,
-  # a stopped MongoDB (outbox-outage), and application containers whose relay
-  # would drain the outbox under the database tests.
-  docker rm -f "$cargo_name" >/dev/null 2>&1 || true
-  docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.oneoff=True" \
-    | xargs -r docker rm -f >/dev/null 2>&1 || true
-  case "$target" in
-    observability|e2e) ;;
-    *) "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null 2>&1 || true ;;
-  esac
-  "${compose[@]}" up -d --wait --wait-timeout 3600 oracle mongo
-  [ "${VOLUMES_KEY:-}" = "$(volumes_key)" ] || set_env VOLUMES_KEY "$(volumes_key)"
-else
-  restored_outbox_stack="$(tune_restored_outbox_stack)" || exit 1
-fi
-
 reset_schema() {
   { echo "SET VERIFY OFF"; echo "DEFINE pw = \"$SALTATION_DB_PASSWORD\""; cat "$root/infra/oracle/reset_schema.sql"; } \
     | "${compose[@]}" exec -T -e ORACLE_SID=ORCLCDB oracle sqlplus -s / as sysdba >/dev/null
@@ -244,7 +218,36 @@ cleanup_it() {
   fi
   exit "$rc"
 }
-trap cleanup_it EXIT INT TERM HUP
+trap cleanup_it EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+if [[ "$restored_outbox_mode" == 0 ]]; then
+  if [ "${2:-}" = "--fresh" ] || [ "$recreate" = yes ] || [ "${SETUP_KEY:-}" != "$setup_key" ] \
+    || [ "${VOLUMES_KEY:-}" != "$(volumes_key)" ]; then
+    echo "it-oracle: creating fresh test volumes"
+    "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+    set_env SETUP_KEY "$setup_key"
+  else
+    echo "it-oracle: reusing the test database"
+  fi
+
+  # Leftovers from a cancelled run: the cargo container, one-off tool containers,
+  # a stopped MongoDB (outbox-outage), and application containers whose relay
+  # would drain the outbox under the database tests.
+  docker rm -f "$cargo_name" >/dev/null 2>&1 || true
+  docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.oneoff=True" \
+    | xargs -r docker rm -f >/dev/null 2>&1 || true
+  case "$target" in
+    observability|e2e) ;;
+    *) "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null 2>&1 || true ;;
+  esac
+  "${compose[@]}" up -d --wait --wait-timeout 3600 oracle mongo
+  [ "${VOLUMES_KEY:-}" = "$(volumes_key)" ] || set_env VOLUMES_KEY "$(volumes_key)"
+else
+  restored_outbox_stack="$(tune_restored_outbox_stack)" || exit 1
+fi
 
 ensure_bank_image() {
   if [[ -n "$candidate_image" && -n "$candidate_bank_image" ]]; then
@@ -755,6 +758,7 @@ browser_dates() {
   local start gen roster phone password to_account
   start=$(( ($(date +%s) % 90000) * 1000 ))
   gen=("${compose[@]}" --profile tools run --rm generator)
+  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   ensure_web_image
@@ -877,7 +881,7 @@ if [[ "$restored_outbox_mode" != 0 ]]; then
   exit "$rc"
 fi
 
-if [ "$target" = all ]; then
+if [ "$target" = all ] || [ "$target" = all-with-browser-dates ]; then
   host_load start
   time_oracle_phase mongo-users run_target mongo-users
   time_oracle_phase migrations run_target migrations
@@ -891,6 +895,9 @@ if [ "$target" = all ]; then
   time_oracle_phase generator-behavior run_target generator-behavior
   time_oracle_phase generator-scenarios run_target generator-scenarios
   time_oracle_phase generator-lifecycle run_target generator-lifecycle
+  if [ "$target" = all-with-browser-dates ]; then
+    time_oracle_phase browser-dates run_target browser-dates
+  fi
   host_load end
 else
   time_oracle_phase "$target" run_target "$target"
