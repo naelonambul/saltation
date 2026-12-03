@@ -493,7 +493,13 @@ async fn tier1_rollover_recovery_split_core() {
     let mut pending = Vec::new();
     for posted in [true, false] {
         let a = customer(&base, 300_000).await;
-        for op in ["premium", "repay", "claim", "open"] {
+        for (op, legacy) in [
+            ("premium", false),
+            ("repay", false),
+            ("claim", false),
+            ("open", false),
+            ("open", true),
+        ] {
             let insurance = matches!(op, "premium" | "claim");
             let credit = matches!(op, "open" | "claim");
             let (domain, caller, collection, field, suffix, open, identity) = if insurance {
@@ -582,7 +588,7 @@ async fn tier1_rollover_recovery_split_core() {
                             &[&movement_key, &number, &saved_body, &end],
                         )?;
                     } else if op == "open" {
-                        s.execute(&SqlStmt{name:"test.reserve_open",sql:"INSERT INTO installment_open_request(customer_id,idem_key,linked_account_no,principal,installment_count,decided_at) VALUES(:1,:2,:3,200000,2,:4)"}, &[&owner,&reserve_key,&account,&end])?;
+                        s.execute(&SqlStmt{name:"test.reserve_open",sql:"INSERT INTO installment_open_request(customer_id,idem_key,linked_account_no,principal,installment_count,decided_at) VALUES(:1,:2,:3,200000,2,:4)"}, &[&owner,&reserve_key,&account,&(!legacy).then_some(end)])?;
                     } else {
                         s.execute(&TIER1_RESERVE_CONTRACT, &[&id, &owner, &reserve_key, &end])?;
                     }

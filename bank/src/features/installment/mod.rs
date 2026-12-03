@@ -206,14 +206,14 @@ async fn open(
                 if (a, p, c) != (target, principal, count) || rejected != 0 {
                     return Ok(Err(StatusCode::CONFLICT));
                 }
-                return Ok(Ok((id, t, true, decided_at.unwrap_or(now))));
+                return Ok(Ok((id, t, true, decided_at)));
             }
             s.execute(
                 &OPEN_REQUEST,
                 &[&customer, &saved_key, &target, &principal, &count, &now],
             )?;
             s.commit()?;
-            Ok(Ok((id, None, false, now)))
+            Ok(Ok((id, None, false, Some(now))))
         })
         .await
         .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?
@@ -221,7 +221,7 @@ async fn open(
     if existing_transfer.is_none() {
         let command = MovementCommand {
             ctx: ctx.clone(),
-            now: decided,
+            now,
             kind: MovementKind::Credit,
             amount: principal,
             source_account_no: None,
@@ -234,10 +234,38 @@ async fn open(
             caller_id: "installment-service".into(),
             print_content: None,
         };
-        let posted = match product_movement::execute_or_recover(&state, &stats, command, is_retry)
+        let outcome = if let Some(decided) = decided {
+            product_movement::execute_or_recover(
+                &state,
+                &stats,
+                MovementCommand {
+                    now: decided,
+                    ..command
+                },
+                is_retry,
+            )
             .await
-            .map_err(|e| movement_error(&ctx, e))?
-        {
+        } else {
+            match product_movement::lookup(
+                &state,
+                &stats,
+                &ctx.request_id,
+                "installment",
+                "installment-service",
+                &command.idempotency_key,
+            )
+            .await
+            {
+                Ok(Some(record)) if product_movement::matches_command(&record, &command) => {
+                    Ok(DispatchOutcome::Recorded(record))
+                }
+                Ok(Some(_)) => Err(MovementError::Conflict),
+                Ok(None) => Ok(DispatchOutcome::ClosedDayNotPosted),
+                Err(e) => Err(e),
+            }
+        }
+        .map_err(|e| movement_error(&ctx, e))?;
+        let posted = match outcome {
             DispatchOutcome::Recorded(record) => {
                 record.transfer_id.map(|id| (id, record.occurred_at))
             }
