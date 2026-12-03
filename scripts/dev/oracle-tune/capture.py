@@ -24,9 +24,10 @@ AND w.workload='{workload}' AND w.concurrency={int(concurrency)}"""
 else:
     print('PROMPT Production cursors active in the separate STATISTICS_LEVEL=ALL plan run; timing results are separate')
     print("DECLARE n NUMBER; BEGIN")
-    for path in sorted((root / 'bank/src').glob('**/sql/*.sql')):
+    sources = [root / 'bank/src', *(root / 'bank/crates' / crate / 'src' for crate in ('common', 'core', 'service'))]
+    for source, path in sorted((source, path) for source in sources for path in source.glob('**/sql/*.sql')):
         sql = path.read_text().strip()
-        name = str(path.relative_to(root / 'bank/src'))
+        name = str(path.relative_to(source))
         literal = sql.replace("'", "''")
         print(f"DBMS_OUTPUT.PUT_LINE('FILE {name}'); n:=0;")
         print(f"FOR c IN (SELECT sql_id,child_number,executions,plan_hash_value,last_active_time FROM v$sql WHERE parsing_schema_name='SALTATION_TUNE' AND executions>0 AND last_active_time >= (SELECT CAST(started_at AS DATE) FROM saltation_tune.tune_plan_bounds WHERE entry='{entry}') AND DBMS_LOB.COMPARE(REGEXP_REPLACE(sql_fulltext,'[[:space:]]+$',''),TO_CLOB('{literal}'))=0) LOOP")
