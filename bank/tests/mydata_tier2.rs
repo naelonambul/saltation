@@ -1066,12 +1066,17 @@ async fn savings_and_investment_rollover_recovery_split_core() {
     let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
     let service = recovery_service(&client).await;
     let mut pending = Vec::new();
-    for (domain, posted) in [
-        ("savings", true),
-        ("savings", false),
-        ("investment", true),
-        ("investment", false),
+    for (domain, op, posted) in [
+        ("savings", "contribute", true),
+        ("savings", "contribute", false),
+        ("savings", "close", true),
+        ("savings", "close", false),
+        ("investment", "deposit", true),
+        ("investment", "deposit", false),
+        ("investment", "withdraw", true),
+        ("investment", "withdraw", false),
     ] {
+        let credit = matches!(op, "close" | "withdraw");
         let a = customer(&base, 2_000_000).await;
         let account = a.account.clone();
         let owner: i64 = base
@@ -1081,18 +1086,16 @@ async fn savings_and_investment_rollover_recovery_split_core() {
             .await
             .unwrap();
         let savings = domain == "savings";
-        let (root, field, op, open) = if savings {
+        let (root, field, open) = if savings {
             (
                 "/savings/v1/plans",
                 "plan_no",
-                "contribute",
                 json!({"idempotency_key":new_id(),"linked_account_no":a.account,"monthly_amount":100_000,"term_months":3}),
             )
         } else {
             (
                 "/investment/v1/accounts",
                 "inv_account_no",
-                "deposit",
                 json!({"idempotency_key":new_id(),"linked_account_no":a.account,"initial_deposit":100_000}),
             )
         };
@@ -1107,6 +1110,19 @@ async fn savings_and_investment_rollover_recovery_split_core() {
         .await;
         assert_eq!(status, StatusCode::OK, "{opened}");
         let no = opened[field].as_str().unwrap().to_owned();
+        if op == "close" {
+            let (status, plan) = call(
+                &service,
+                "GET",
+                &format!("{root}/{no}"),
+                &new_id(),
+                Some(&a.token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{plan}");
+            assert_eq!(plan["total_paid_amount"], 100_000);
+        }
         let key = new_id();
         let derived = hex(&Sha256::digest(
             json!([domain, op, owner, no, key]).to_string(),
@@ -1121,7 +1137,7 @@ async fn savings_and_investment_rollover_recovery_split_core() {
                     name: "test.reserve_savings",
                     sql: include_str!("../src/features/savings/sql/reserve.sql"),
                 },
-                json!({"Contribute":body}),
+                json!({(if credit { "Close" } else { "Contribute" }):body}),
             )
         } else {
             (
@@ -1129,7 +1145,7 @@ async fn savings_and_investment_rollover_recovery_split_core() {
                     name: "test.reserve_investment",
                     sql: include_str!("../src/features/investment/sql/reserve.sql"),
                 },
-                json!({"Deposit":body}),
+                json!({(if credit { "Withdraw" } else { "Deposit" }):body}),
             )
         };
         let reserve_key = derived.clone();
@@ -1154,14 +1170,22 @@ async fn savings_and_investment_rollover_recovery_split_core() {
                 },
                 now: end,
                 amount: 100_000,
-                kind: MovementKind::Debit,
-                reason: if savings {
+                kind: if credit {
+                    MovementKind::Credit
+                } else {
+                    MovementKind::Debit
+                },
+                reason: if op == "close" {
+                    MovementReason::SavingsPayout
+                } else if op == "withdraw" {
+                    MovementReason::InvestmentWithdrawal
+                } else if savings {
                     MovementReason::SavingsContribution
                 } else {
                     MovementReason::InvestmentDeposit
                 },
-                source_account_no: Some(a.account.clone()),
-                target_account_no: None,
+                source_account_no: (!credit).then(|| a.account.clone()),
+                target_account_no: credit.then(|| a.account.clone()),
                 product_domain: domain.into(),
                 product_ref: no.clone(),
                 idempotency_key: derived.clone(),
@@ -1235,7 +1259,25 @@ async fn savings_and_investment_rollover_recovery_split_core() {
             .await
             .unwrap();
         assert_eq!(count, i64::from(posted));
-        let (next, body) = if savings {
+        if matches!(op, "close" | "withdraw") {
+            let (status, detail) =
+                call(&service, "GET", &path, &new_id(), Some(&token), None).await;
+            assert_eq!(status, StatusCode::OK, "{detail}");
+            if savings {
+                assert_eq!(detail["status"], if posted { "CLOSED" } else { "ACTIVE" });
+                if posted {
+                    continue;
+                }
+            } else {
+                assert_eq!(detail["cash_balance"], if posted { 0 } else { 100_000 });
+            }
+        }
+        let (next, body) = if op == "withdraw" {
+            (
+                if posted { "deposit" } else { "withdraw" },
+                json!({"idempotency_key":new_id(),"amount":1000}),
+            )
+        } else if savings {
             ("close", json!({"idempotency_key":new_id()}))
         } else if posted {
             (

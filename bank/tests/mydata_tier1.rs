@@ -493,11 +493,12 @@ async fn tier1_rollover_recovery_split_core() {
     let mut pending = Vec::new();
     for posted in [true, false] {
         let a = customer(&base, 300_000).await;
-        for insurance in [true, false] {
-            let (domain, op, caller, collection, field, suffix, open, identity) = if insurance {
+        for op in ["premium", "repay", "claim", "open"] {
+            let insurance = matches!(op, "premium" | "claim");
+            let credit = matches!(op, "open" | "claim");
+            let (domain, caller, collection, field, suffix, open, identity) = if insurance {
                 (
                     "insurance",
-                    "premium",
                     "insurance-service",
                     "/insurance/v1/policies",
                     "policy_no",
@@ -511,7 +512,6 @@ async fn tier1_rollover_recovery_split_core() {
             } else {
                 (
                     "installment",
-                    "repay",
                     "installment-service",
                     "/installment/v1/contracts",
                     "contract_no",
@@ -529,7 +529,7 @@ async fn tier1_rollover_recovery_split_core() {
                 collection,
                 &new_id(),
                 Some(&a.token),
-                Some(open),
+                Some(open.clone()),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{opened}");
@@ -542,14 +542,34 @@ async fn tier1_rollover_recovery_split_core() {
                 .await
                 .unwrap();
             let key = new_id();
-            let derived = hex(&Sha256::digest(
-                json!([domain, op, owner, id, key]).to_string(),
-            ));
-            let mut body = json!({"idempotency_key":key});
-            if !insurance {
-                body["amount"] = json!(100);
+            let tuple = if op == "open" {
+                json!([domain, op, owner, key])
+            } else {
+                json!([domain, op, owner, id, key])
+            };
+            let derived = hex(&Sha256::digest(tuple.to_string()));
+            let body = match op {
+                "open" => {
+                    let mut b = open;
+                    b["idempotency_key"] = json!(key);
+                    b
+                }
+                "claim" => json!({
+                    "idempotency_key": key,
+                    "claim_type": "HOSPITAL",
+                    "incident_date": business_date(end).to_string(),
+                    "claim_amount": 100
+                }),
+                "repay" => json!({"idempotency_key":key,"amount":100}),
+                _ => json!({"idempotency_key":key}),
+            };
+            let saved_body = if op == "claim" {
+                json!({"Claim":body})
+            } else {
+                json!({"Premium":body})
             }
-            let saved_body = json!({"Premium":body}).to_string();
+            .to_string();
+            let account = a.account.clone();
             let reserve_key = key.clone();
             let movement_key = derived.clone();
             let number = no.clone();
@@ -561,6 +581,8 @@ async fn tier1_rollover_recovery_split_core() {
                             &TIER1_RESERVE_POLICY,
                             &[&movement_key, &number, &saved_body, &end],
                         )?;
+                    } else if op == "open" {
+                        s.execute(&SqlStmt{name:"test.reserve_open",sql:"INSERT INTO installment_open_request(customer_id,idem_key,linked_account_no,principal,installment_count,decided_at) VALUES(:1,:2,:3,200000,2,:4)"}, &[&owner,&reserve_key,&account,&end])?;
                     } else {
                         s.execute(&TIER1_RESERVE_CONTRACT, &[&id, &owner, &reserve_key, &end])?;
                     }
@@ -579,17 +601,30 @@ async fn tier1_rollover_recovery_split_core() {
                         device_id: None,
                     },
                     now: end,
-                    amount: if insurance { 40_000 } else { 100 },
-                    kind: MovementKind::Debit,
-                    reason: if insurance {
-                        MovementReason::InsurancePremium
-                    } else {
-                        MovementReason::LoanRepayment
+                    amount: match op {
+                        "premium" => 40_000,
+                        "open" => 200_000,
+                        _ => 100,
                     },
-                    source_account_no: Some(a.account.clone()),
-                    target_account_no: None,
+                    kind: if credit {
+                        MovementKind::Credit
+                    } else {
+                        MovementKind::Debit
+                    },
+                    reason: match op {
+                        "premium" => MovementReason::InsurancePremium,
+                        "open" => MovementReason::LoanDisbursement,
+                        "claim" => MovementReason::InsuranceClaimPayout,
+                        _ => MovementReason::LoanRepayment,
+                    },
+                    source_account_no: (!credit).then(|| a.account.clone()),
+                    target_account_no: credit.then(|| a.account.clone()),
                     product_domain: domain.into(),
-                    product_ref: no.clone(),
+                    product_ref: match op {
+                        "open" => format!("INS{}", &derived[..16]),
+                        "claim" => format!("CLM{}", &derived[..16]),
+                        _ => no.clone(),
+                    },
                     idempotency_key: derived.clone(),
                     caller_kind: CallerKind::ProductService,
                     caller_id: caller.into(),
@@ -613,9 +648,13 @@ async fn tier1_rollover_recovery_split_core() {
             }
             pending.push((
                 posted,
-                insurance,
+                op,
                 a.token.clone(),
-                format!("{collection}/{no}/{suffix}"),
+                match op {
+                    "open" => collection.to_owned(),
+                    "claim" => format!("{collection}/{no}/claims"),
+                    _ => format!("{collection}/{no}/{suffix}"),
+                },
                 body,
                 derived,
                 key,
@@ -627,7 +666,7 @@ async fn tier1_rollover_recovery_split_core() {
     let rolled = base.state.clock.advance(1).await.unwrap();
     assert!(business_date(rolled.business_time) > business_date(end));
     let service = tier1_service(&client).await;
-    for (posted, insurance, token, path, mut body, derived, key, id) in pending {
+    for (posted, op, token, mut path, mut body, derived, key, id) in pending {
         let (status, result) = call(
             &service,
             "POST",
@@ -646,13 +685,41 @@ async fn tier1_rollover_recovery_split_core() {
             },
             "{result}"
         );
+        if op == "open" {
+            if posted {
+                path = format!("{path}/{}/repay", result["contract_no"].as_str().unwrap());
+                body = json!({"amount":100});
+            } else {
+                let (status, result) = call(
+                    &service,
+                    "POST",
+                    &path,
+                    &new_id(),
+                    Some(&token),
+                    Some(body.clone()),
+                )
+                .await;
+                assert_eq!(status, StatusCode::CONFLICT, "{result}");
+            }
+        }
         let count = i64::from(posted);
         base.state
             .db
             .run(move |s| {
                 let postings: i64 = s.query_row(&TIER1_POSTINGS, &[&derived])?;
                 assert_eq!(postings, count);
-                if insurance {
+                if op == "open" {
+                    let contracts:i64=s.query_row(&SqlStmt{name:"test.open_count",sql:"SELECT COUNT(*) FROM installment_contract WHERE idem_key=:1"}, &[&key])?;
+                    assert_eq!(contracts,count);
+                    if !posted {
+                        let rejected:i64=s.query_row(&SqlStmt{name:"test.open_rejected",sql:"SELECT rejected FROM installment_open_request WHERE idem_key=:1"}, &[&key])?;
+                        assert_eq!(rejected,1);
+                    }
+                } else if matches!(op,"premium"|"claim") {
+                    if op == "claim" {
+                        let claims:i64=s.query_row(&SqlStmt{name:"test.claim_count",sql:"SELECT COUNT(*) FROM insurance_claim WHERE policy_id=:1 AND idem_key=:2"}, &[&id,&key])?;
+                        assert_eq!(claims,count);
+                    }
                     let finalized: i64 = s.query_row(&TIER1_POLICY_FINAL, &[&derived])?;
                     assert_eq!(finalized, 1);
                 } else {
