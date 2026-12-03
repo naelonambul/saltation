@@ -3,7 +3,8 @@ use crate::shared::{
     auth::{AuthCustomer, hex},
     context::{BusinessTime, RequestContext},
     db::{Db, SqlStmt},
-    outcome, product_movement,
+    outcome,
+    product_movement::{self, DispatchOutcome},
     rollover::{JobFuture, RolloverJob},
     telemetry::RequestStats,
 };
@@ -22,6 +23,7 @@ use sha2::{Digest, Sha256};
 const OWNER: SqlStmt = sql_stmt!("installment.owner", "sql/owner.sql");
 const ACCOUNT: SqlStmt = sql_stmt!("installment.account", "sql/account.sql");
 const OPEN_REQUEST: SqlStmt = sql_stmt!("installment.open_request", "sql/open_request.sql");
+const REJECT_OPEN: SqlStmt = sql_stmt!("installment.reject_open", "sql/reject_open.sql");
 const EXISTING: SqlStmt = sql_stmt!("installment.existing", "sql/existing.sql");
 const CREATE_CONTRACT: SqlStmt =
     sql_stmt!("installment.create_contract", "sql/create_contract.sql");
@@ -184,33 +186,39 @@ async fn open(
     let number = no.clone();
     let target = account.clone();
     let saved_key = client.clone();
-    let reservation = state
+    let (account_id, existing_transfer, is_retry, decided) = state
         .db
         .run_in(&stats, move |s| {
             let _: i64 = s.query_row(&OWNER, &[&customer])?;
             let Some(id) = s.query_opt::<i64>(&ACCOUNT, &[&customer, &target])? else {
                 return Ok(Err(StatusCode::NOT_FOUND));
             };
-            if let Some((a, p, c, t)) =
-                s.query_opt::<(String, i64, i64, Option<i64>)>(&EXISTING, &[&customer, &saved_key])?
+            if let Some((a, p, c, t, decided_at, rejected)) =
+                s.query_opt::<(
+                    String,
+                    i64,
+                    i64,
+                    Option<i64>,
+                    Option<DateTime<FixedOffset>>,
+                    i64,
+                )>(&EXISTING, &[&customer, &saved_key])?
             {
-                return Ok(if (a, p, c) == (target, principal, count) {
-                    Ok((id, t))
-                } else {
-                    Err(StatusCode::CONFLICT)
-                });
+                if (a, p, c) != (target, principal, count) || rejected != 0 {
+                    return Ok(Err(StatusCode::CONFLICT));
+                }
+                return Ok(Ok((id, t, true, decided_at)));
             }
             s.execute(
                 &OPEN_REQUEST,
-                &[&customer, &saved_key, &target, &principal, &count],
+                &[&customer, &saved_key, &target, &principal, &count, &now],
             )?;
             s.commit()?;
-            Ok(Ok((id, None)))
+            Ok(Ok((id, None, false, Some(now))))
         })
         .await
         .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?
         .map_err(|s| error(&ctx, s))?;
-    if reservation.1.is_none() {
+    if existing_transfer.is_none() {
         let command = MovementCommand {
             ctx: ctx.clone(),
             now,
@@ -226,14 +234,54 @@ async fn open(
             caller_id: "installment-service".into(),
             print_content: None,
         };
-        let record = product_movement::execute(&state, &stats, command)
+        let outcome = if let Some(decided) = decided {
+            product_movement::execute_or_recover(
+                &state,
+                &stats,
+                MovementCommand {
+                    now: decided,
+                    ..command
+                },
+                is_retry,
+            )
             .await
-            .map_err(|e| movement_error(&ctx, e))?
-            .record;
-        let transfer = record
-            .transfer_id
-            .ok_or_else(|| error(&ctx, StatusCode::CONFLICT))?;
-        let account_id = reservation.0;
+        } else {
+            match product_movement::lookup(
+                &state,
+                &stats,
+                &ctx.request_id,
+                "installment",
+                "installment-service",
+                &command.idempotency_key,
+            )
+            .await
+            {
+                Ok(Some(record)) if product_movement::matches_command(&record, &command) => {
+                    Ok(DispatchOutcome::Recorded(record))
+                }
+                Ok(Some(_)) => Err(MovementError::Conflict),
+                Ok(None) => Ok(DispatchOutcome::ClosedDayNotPosted),
+                Err(e) => Err(e),
+            }
+        }
+        .map_err(|e| movement_error(&ctx, e))?;
+        let posted = match outcome {
+            DispatchOutcome::Recorded(record) => {
+                record.transfer_id.map(|id| (id, record.occurred_at))
+            }
+            DispatchOutcome::ClosedDayNotPosted => None,
+        };
+        let Some((transfer, occurred_at)) = posted else {
+            state
+                .db
+                .run_in(&stats, move |s| {
+                    s.execute(&REJECT_OPEN, &[&customer, &client])?;
+                    s.commit()
+                })
+                .await
+                .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?;
+            return Err(error(&ctx, StatusCode::CONFLICT));
+        };
         state
             .db
             .run_in(&stats, move |s| {
@@ -252,13 +300,12 @@ async fn open(
                             &principal,
                             &count,
                             &client,
-                            &record.occurred_at,
+                            &occurred_at,
                             &transfer,
                         ],
                     )?;
                     let id: i64 = s.query_row(&ACTIVATE, &[&customer, &client])?;
-                    for (n, date, amt) in
-                        build_schedule(record.occurred_at.date_naive(), principal, count)
+                    for (n, date, amt) in build_schedule(occurred_at.date_naive(), principal, count)
                     {
                         s.execute(&SCHEDULE, &[&id, &n, &date, &amt])?;
                     }
@@ -293,7 +340,7 @@ async fn repay(
     }
     let number = no.clone();
     let saved_key = client.clone();
-    let (id, account, mut transfer) = state
+    let (id, account, mut transfer, is_retry, decided) = state
         .db
         .run_in(&stats, move |s| {
             let Some((id, account, remaining)) =
@@ -301,11 +348,14 @@ async fn repay(
             else {
                 return Ok(Err(StatusCode::NOT_FOUND));
             };
-            if let Some((saved, t, rejected)) =
-                s.query_opt::<(i64, Option<i64>, i64)>(&REPAYMENT, &[&id, &saved_key])?
+            if let Some((saved, t, rejected, repaid_at)) =
+                s.query_opt::<(i64, Option<i64>, i64, DateTime<FixedOffset>)>(
+                    &REPAYMENT,
+                    &[&id, &saved_key],
+                )?
             {
                 return Ok(if saved == amount && rejected == 0 {
-                    Ok((id, account, t))
+                    Ok((id, account, t, t.is_none(), repaid_at))
                 } else {
                     Err(StatusCode::CONFLICT)
                 });
@@ -318,7 +368,7 @@ async fn repay(
             }
             s.execute(&RESERVE, &[&id, &customer, &saved_key, &amount, &now])?;
             s.commit()?;
-            Ok(Ok((id, account, None)))
+            Ok(Ok((id, account, None, false, now)))
         })
         .await
         .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?
@@ -326,7 +376,7 @@ async fn repay(
     if transfer.is_none() {
         let command = MovementCommand {
             ctx: ctx.clone(),
-            now,
+            now: decided,
             kind: MovementKind::Debit,
             amount,
             source_account_no: Some(account),
@@ -339,11 +389,16 @@ async fn repay(
             caller_id: "installment-service".into(),
             print_content: None,
         };
-        let record = product_movement::execute(&state, &stats, command)
+        let posted = match product_movement::execute_or_recover(&state, &stats, command, is_retry)
             .await
             .map_err(|e| movement_error(&ctx, e))?
-            .record;
-        if record.status == MovementStatus::Rejected {
+        {
+            DispatchOutcome::Recorded(record) => {
+                record.transfer_id.map(|t| (t, record.occurred_at))
+            }
+            DispatchOutcome::ClosedDayNotPosted => None,
+        };
+        let Some((t, at)) = posted else {
             state
                 .db
                 .run_in(&stats, move |s| {
@@ -353,12 +408,8 @@ async fn repay(
                 .await
                 .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?;
             return Err(error(&ctx, StatusCode::CONFLICT));
-        }
-        let t = record
-            .transfer_id
-            .ok_or_else(|| error(&ctx, StatusCode::CONFLICT))?;
+        };
         transfer = Some(t);
-        let at = record.occurred_at;
         let number = no.clone();
         state
             .db

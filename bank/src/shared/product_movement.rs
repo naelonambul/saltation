@@ -75,26 +75,6 @@ fn movement_error(error: CoreMovementRpcError) -> MovementError {
     }
 }
 
-pub async fn execute(
-    state: &AppState,
-    stats: &RequestStats,
-    command: MovementCommand,
-) -> Result<MovementResponse, MovementError> {
-    if let Some(client) = &state.core_client {
-        client
-            .post_movement_typed(
-                &command.ctx.request_id,
-                stats,
-                &command,
-                &token(&command.product_domain, &command.caller_id)?,
-            )
-            .await
-            .map_err(movement_error)
-    } else {
-        movements::execute(&state.db, stats, command).await
-    }
-}
-
 pub async fn execute_or_recover(
     state: &AppState,
     stats: &RequestStats,

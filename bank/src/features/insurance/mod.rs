@@ -210,6 +210,7 @@ fn digest(op: &str, customer: i64, policy: Option<i64>, key: &str) -> String {
     hex(&Sha256::digest(tuple.to_string()))
 }
 struct Prepared {
+    is_retry: bool,
     key: String,
     no: String,
     reference: String,
@@ -272,6 +273,7 @@ impl Action {
                 let key = digest("enroll", c, None, self.key());
                 let no = format!("POL{}", &key[..16]);
                 Prepared {
+                    is_retry: false,
                     key,
                     reference: no.clone(),
                     no,
@@ -305,6 +307,7 @@ impl Action {
                     no.clone()
                 };
                 Prepared {
+                    is_retry: false,
                     key,
                     no,
                     reference,
@@ -325,6 +328,7 @@ impl Action {
             body
         };
         let saved = s.query_opt::<(String, Time, Option<String>)>(&OPERATION, &[&p.key])?;
+        p.is_retry = saved.is_some();
         if let Some((prior, ts, result)) = &saved {
             if prior != &body {
                 return Ok(Start::Error(StatusCode::CONFLICT));
@@ -376,7 +380,7 @@ async fn process(
         Start::Replay(value) => return respond(&ctx, value),
     };
     let credit = matches!(action, Action::Claim(_));
-    let movement = if p.amount > 0 {
+    let (movement, closed_day_rejected) = if p.amount > 0 {
         let command = MovementCommand {
             ctx: ctx.clone(),
             now: p.decided,
@@ -400,22 +404,24 @@ async fn process(
             caller_id: "insurance-service".into(),
             print_content: None,
         };
-        Some(
-            product_movement::execute(&state, &stats, command)
-                .await
-                .map_err(|e| match e {
-                    MovementError::Db(e) => database(&ctx, e),
-                    MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
-                    MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
-                })?
-                .record,
-        )
+        match product_movement::execute_or_recover(&state, &stats, command, p.is_retry)
+            .await
+            .map_err(|e| match e {
+                MovementError::Db(e) => database(&ctx, e),
+                MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
+                MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
+            })? {
+            product_movement::DispatchOutcome::Recorded(record) => (Some(record), false),
+            product_movement::DispatchOutcome::ClosedDayNotPosted => (None, true),
+        }
     } else {
-        None
+        (None, false)
     };
     let body = state
         .db
-        .run_in(&stats, move |s| finish(s, c, &action, &p, movement))
+        .run_in(&stats, move |s| {
+            finish(s, c, &action, &p, movement, closed_day_rejected)
+        })
         .await
         .map_err(|e| database(&ctx, e))?;
     respond(&ctx, body)
@@ -426,6 +432,7 @@ fn finish(
     action: &Action,
     p: &Prepared,
     movement: Option<crate::core_rpc::movements::MovementRecord>,
+    closed_day_rejected: bool,
 ) -> Result<Value, DbError> {
     if matches!(action, Action::Enroll(_)) {
         s.query_row::<i64>(&ACCOUNT, &[&c, &p.account])?;
@@ -438,9 +445,10 @@ fn finish(
     }
     let settled = movement.as_ref().map(|r| r.occurred_at);
     let transfer = movement.as_ref().and_then(|r| r.transfer_id);
-    let body = if movement
-        .as_ref()
-        .is_some_and(|r| r.status == MovementStatus::Rejected)
+    let body = if closed_day_rejected
+        || movement
+            .as_ref()
+            .is_some_and(|r| r.status == MovementStatus::Rejected)
     {
         json!({"movement_rejected":true})
     } else {

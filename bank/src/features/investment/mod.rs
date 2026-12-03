@@ -160,7 +160,7 @@ async fn process(
         Start::Replay(value) => return respond(&ctx, value),
     };
     let credit = matches!(action, Action::Withdraw(_));
-    let movement = if p.amount > 0 {
+    let (movement, closed_day_rejected) = if p.amount > 0 {
         let command = MovementCommand {
             ctx: ctx.clone(),
             now: p.decided,
@@ -184,24 +184,32 @@ async fn process(
             caller_id: "investment".into(),
             print_content: None,
         };
-        Some(
-            product_movement::execute(&state, &stats, command)
-                .await
-                .map_err(|e| match e {
-                    MovementError::Db(e) => database(&ctx, e),
-                    MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
-                    MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
-                })?
-                .record,
-        )
+        match product_movement::execute_or_recover(&state, &stats, command, p.is_retry)
+            .await
+            .map_err(|e| match e {
+                MovementError::Db(e) => database(&ctx, e),
+                MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
+                MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
+            })? {
+            product_movement::DispatchOutcome::Recorded(record) => (Some(record), false),
+            product_movement::DispatchOutcome::ClosedDayNotPosted => (None, true),
+        }
     } else {
-        None
+        (None, false)
     };
     let request_id = ctx.request_id.clone();
     let body = state
         .db
         .run_in(&stats, move |s| {
-            finish(s, c, &action, &p, movement, &request_id)
+            finish(
+                s,
+                c,
+                &action,
+                &p,
+                movement,
+                closed_day_rejected,
+                &request_id,
+            )
         })
         .await
         .map_err(|e| database(&ctx, e))?;
@@ -283,6 +291,7 @@ struct Settlement {
     gross: i64,
 }
 struct Prepared {
+    is_retry: bool,
     key: String,
     no: String,
     account: String,
@@ -477,6 +486,7 @@ impl Action {
             s.execute(&RESERVE, &[&key, &no, &body, &now])?;
         }
         let prepared = Prepared {
+            is_retry: saved.is_some(),
             key,
             no,
             account,
@@ -487,7 +497,7 @@ impl Action {
             settlement,
         };
         if amount == 0 {
-            return finish(s, c, self, &prepared, None, request_id).map(Start::Replay);
+            return finish(s, c, self, &prepared, None, false, request_id).map(Start::Replay);
         }
         s.commit()?;
         Ok(Start::Run(prepared))
@@ -499,6 +509,7 @@ fn finish(
     action: &Action,
     p: &Prepared,
     movement: Option<crate::core_rpc::movements::MovementRecord>,
+    closed_day_rejected: bool,
     request_id: &str,
 ) -> Result<Value, DbError> {
     s.query_row::<i64>(&OWNER, &[&c])?;
@@ -506,7 +517,11 @@ fn finish(
     if let Some(value) = result {
         return parse(value);
     }
-    let body = if movement.is_some_and(|r| r.status == MovementStatus::Rejected) {
+    let body = if closed_day_rejected
+        || movement
+            .as_ref()
+            .is_some_and(|r| r.status == MovementStatus::Rejected)
+    {
         json!({"movement_rejected":true})
     } else {
         let (_, client) = action.identity();

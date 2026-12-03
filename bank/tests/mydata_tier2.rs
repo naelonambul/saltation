@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod common;
 
 use axum::http::StatusCode;
@@ -776,7 +778,7 @@ const PENSION_RECOVERY_EFFECTS: SqlStmt = SqlStmt {
     sql: "SELECT (SELECT COUNT(*) FROM transfer t JOIN transaction_request r ON r.request_id=t.request_id WHERE r.idem_key=o.operation_key), (SELECT COUNT(*) FROM pension_transaction p WHERE p.idem_key=o.operation_key), o.result FROM pension_operation o WHERE o.operation_key=:1 AND o.pension_lock IS NULL",
 };
 
-async fn pension_service(client: &bank::core_rpc::CoreClient) -> axum::Router {
+async fn recovery_service(client: &bank::core_rpc::CoreClient) -> axum::Router {
     let db = Db::connect(&DbConfig::from_env().unwrap()).unwrap();
     let clock = bank::shared::clock::Clock::init_readonly(db.clone())
         .await
@@ -841,7 +843,7 @@ async fn pension_rollover_recovery_split_core() {
     base.state.core_rpc_token = Some(rpc.into());
     let core = bank::core_rpc::router().with_state(base.state.clone());
     let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
-    let mut service = pension_service(&client).await;
+    let mut service = recovery_service(&client).await;
     let decided = end;
     let mut pending = Vec::new();
     for scenario in ["same-day", "posted", "unposted"] {
@@ -959,7 +961,7 @@ async fn pension_rollover_recovery_split_core() {
             assert!(
                 base.state.clock.advance(1).await.unwrap().rolled_through >= business_date(decided)
             );
-            service = pension_service(&client).await;
+            service = recovery_service(&client).await;
         }
         let retry_id = new_id();
         let (status, result) =
@@ -1009,6 +1011,292 @@ async fn pension_rollover_recovery_split_core() {
         assert_eq!(status, StatusCode::OK, "{next}");
         balance += 1;
         assert_eq!(next["balance"], balance);
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn savings_and_investment_rollover_recovery_split_core() {
+    let _clock = CLOCK_TEST.lock().await;
+    let mut base = api().await;
+    let state = base.state.clock.state().await.unwrap();
+    if state.mode == bank::shared::clock::ClockMode::Live {
+        assert_eq!(
+            std::env::var("SALTATION_TEST_EXPECT_LIVE").as_deref(),
+            Ok("1")
+        );
+        return;
+    }
+    if std::env::var("SAV_INV_RECOVERY_CHILD").is_err() {
+        let (time, rolled, advanced): (DateTime<FixedOffset>, String, DateTime<FixedOffset>) = base
+            .state
+            .db
+            .run(|s| s.query_row(&PENSION_CLOCK_SNAPSHOT, &[]))
+            .await
+            .unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("SAV_INV_RECOVERY_CHILD", "1")
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", "tier2-recovery-key")
+            .args([
+                "--exact",
+                "savings_and_investment_rollover_recovery_split_core",
+                "--nocapture",
+            ])
+            .status();
+        base.state
+            .db
+            .run(move |s| {
+                s.execute(&RESTORE_PENSION_CLOCK, &[&time, &rolled, &advanced])?;
+                s.commit()
+            })
+            .await
+            .unwrap();
+        assert!(status.unwrap().success());
+        return;
+    }
+    let end = bank::shared::rollover::last_instant(business_date(state.business_time));
+    base.state.clock.set(end).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rpc = "tier2-recovery-rpc";
+    let client =
+        bank::core_rpc::CoreClient::new(format!("http://{}", listener.local_addr().unwrap()), rpc)
+            .unwrap();
+    base.state.core_rpc_token = Some(rpc.into());
+    let core = bank::core_rpc::router().with_state(base.state.clone());
+    let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
+    let service = recovery_service(&client).await;
+    let mut pending = Vec::new();
+    for (domain, op, posted) in [
+        ("savings", "contribute", true),
+        ("savings", "contribute", false),
+        ("savings", "close", true),
+        ("savings", "close", false),
+        ("investment", "deposit", true),
+        ("investment", "deposit", false),
+        ("investment", "withdraw", true),
+        ("investment", "withdraw", false),
+    ] {
+        let credit = matches!(op, "close" | "withdraw");
+        let a = customer(&base, 2_000_000).await;
+        let account = a.account.clone();
+        let owner: i64 = base
+            .state
+            .db
+            .run(move |s| s.query_row(&PENSION_OWNER, &[&account]))
+            .await
+            .unwrap();
+        let savings = domain == "savings";
+        let (root, field, open) = if savings {
+            (
+                "/savings/v1/plans",
+                "plan_no",
+                json!({"idempotency_key":new_id(),"linked_account_no":a.account,"monthly_amount":100_000,"term_months":3}),
+            )
+        } else {
+            (
+                "/investment/v1/accounts",
+                "inv_account_no",
+                json!({"idempotency_key":new_id(),"linked_account_no":a.account,"initial_deposit":100_000}),
+            )
+        };
+        let (status, opened) = call(
+            &service,
+            "POST",
+            root,
+            &new_id(),
+            Some(&a.token),
+            Some(open),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        let no = opened[field].as_str().unwrap().to_owned();
+        if op == "close" {
+            let (status, plan) = call(
+                &service,
+                "GET",
+                &format!("{root}/{no}"),
+                &new_id(),
+                Some(&a.token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{plan}");
+            assert_eq!(plan["total_paid_amount"], 100_000);
+        }
+        let key = new_id();
+        let derived = hex(&Sha256::digest(
+            json!([domain, op, owner, no, key]).to_string(),
+        ));
+        let mut body = json!({"idempotency_key":key});
+        if !savings {
+            body["amount"] = json!(100_000);
+        }
+        let (stmt, serialized) = if savings {
+            (
+                SqlStmt {
+                    name: "test.reserve_savings",
+                    sql: include_str!("../src/features/savings/sql/reserve.sql"),
+                },
+                json!({(if credit { "Close" } else { "Contribute" }):body}),
+            )
+        } else {
+            (
+                SqlStmt {
+                    name: "test.reserve_investment",
+                    sql: include_str!("../src/features/investment/sql/reserve.sql"),
+                },
+                json!({(if credit { "Withdraw" } else { "Deposit" }):body}),
+            )
+        };
+        let reserve_key = derived.clone();
+        let lock = no.clone();
+        base.state
+            .db
+            .run(move |s| {
+                s.execute(&stmt, &[&reserve_key, &lock, &serialized.to_string(), &end])?;
+                s.commit()
+            })
+            .await
+            .unwrap();
+        if posted {
+            let command = MovementCommand {
+                ctx: RequestContext {
+                    request_id: new_id(),
+                    listener: Listener::Public,
+                    human: true,
+                    ip: None,
+                    region: None,
+                    device_id: None,
+                },
+                now: end,
+                amount: 100_000,
+                kind: if credit {
+                    MovementKind::Credit
+                } else {
+                    MovementKind::Debit
+                },
+                reason: if op == "close" {
+                    MovementReason::SavingsPayout
+                } else if op == "withdraw" {
+                    MovementReason::InvestmentWithdrawal
+                } else if savings {
+                    MovementReason::SavingsContribution
+                } else {
+                    MovementReason::InvestmentDeposit
+                },
+                source_account_no: (!credit).then(|| a.account.clone()),
+                target_account_no: credit.then(|| a.account.clone()),
+                product_domain: domain.into(),
+                product_ref: no.clone(),
+                idempotency_key: derived.clone(),
+                caller_kind: CallerKind::ProductService,
+                caller_id: domain.into(),
+                print_content: None,
+            };
+            let token = product_token("tier2-recovery-key", domain, domain);
+            assert!(
+                client
+                    .post_movement(
+                        &command.ctx.request_id,
+                        &RequestStats::default(),
+                        &command,
+                        &token
+                    )
+                    .await
+                    .unwrap()
+                    .record
+                    .transfer_id
+                    .is_some()
+            );
+        }
+        pending.push((
+            savings,
+            posted,
+            a.token,
+            format!("{root}/{no}"),
+            op,
+            body,
+            derived,
+        ));
+    }
+    drop(service);
+    assert!(base.state.clock.advance(1).await.unwrap().rolled_through >= business_date(end));
+    let service = recovery_service(&client).await;
+    for (savings, posted, token, path, op, body, derived) in pending {
+        let (status, result) = call(
+            &service,
+            "POST",
+            &format!("{path}/{op}"),
+            &new_id(),
+            Some(&token),
+            Some(body),
+        )
+        .await;
+        assert_eq!(
+            status,
+            if posted {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            },
+            "{result}"
+        );
+        let effects = if savings {
+            SqlStmt {
+                name: "test.savings_effects",
+                sql: "SELECT (SELECT COUNT(*) FROM transfer t JOIN transaction_request r ON r.request_id=t.request_id WHERE r.idem_key=o.operation_key) FROM savings_operation o WHERE operation_key=:1 AND result IS NOT NULL",
+            }
+        } else {
+            SqlStmt {
+                name: "test.investment_effects",
+                sql: "SELECT (SELECT COUNT(*) FROM transfer t JOIN transaction_request r ON r.request_id=t.request_id WHERE r.idem_key=o.operation_key) FROM investment_operation o WHERE operation_key=:1 AND result IS NOT NULL",
+            }
+        };
+        let count: i64 = base
+            .state
+            .db
+            .run(move |s| s.query_row(&effects, &[&derived]))
+            .await
+            .unwrap();
+        assert_eq!(count, i64::from(posted));
+        if matches!(op, "close" | "withdraw") {
+            let (status, detail) =
+                call(&service, "GET", &path, &new_id(), Some(&token), None).await;
+            assert_eq!(status, StatusCode::OK, "{detail}");
+            if savings {
+                assert_eq!(detail["status"], if posted { "CLOSED" } else { "ACTIVE" });
+                if posted {
+                    continue;
+                }
+            } else {
+                assert_eq!(detail["cash_balance"], if posted { 0 } else { 100_000 });
+            }
+        }
+        let (next, body) = if op == "withdraw" {
+            (
+                if posted { "deposit" } else { "withdraw" },
+                json!({"idempotency_key":new_id(),"amount":1000}),
+            )
+        } else if savings {
+            ("close", json!({"idempotency_key":new_id()}))
+        } else if posted {
+            (
+                "trades",
+                json!({"idempotency_key":new_id(),"side":"BUY","symbol_code":"KR001","symbol_name":"Example","quantity":1,"unit_price":1000}),
+            )
+        } else {
+            ("deposit", json!({"idempotency_key":new_id(),"amount":1000}))
+        };
+        let (status, result) = call(
+            &service,
+            "POST",
+            &format!("{path}/{next}"),
+            &new_id(),
+            Some(&token),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
     }
     task.abort();
 }

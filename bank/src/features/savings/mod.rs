@@ -147,6 +147,7 @@ enum Action {
     Close(Payment),
 }
 struct Prepared {
+    is_retry: bool,
     key: String,
     no: String,
     account: String,
@@ -249,6 +250,7 @@ impl Action {
         }
         s.commit()?;
         Ok(Start::Run(Prepared {
+            is_retry: saved.is_some(),
             key,
             no,
             account,
@@ -286,7 +288,9 @@ async fn process(
         Start::Replay(value) => return respond(&ctx, value),
     };
     let credit = matches!(action, Action::Close(_));
-    let movement = {
+    let (movement, closed_day_rejected) = if credit && p.amount == 0 {
+        (None, false)
+    } else {
         let command = MovementCommand {
             ctx: ctx.clone(),
             now: p.decided,
@@ -310,18 +314,22 @@ async fn process(
             caller_id: "savings".into(),
             print_content: None,
         };
-        product_movement::execute(&state, &stats, command)
+        match product_movement::execute_or_recover(&state, &stats, command, p.is_retry)
             .await
             .map_err(|e| match e {
                 MovementError::Db(e) => database(&ctx, e),
                 MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
                 MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
-            })?
-            .record
+            })? {
+            product_movement::DispatchOutcome::Recorded(record) => (Some(record), false),
+            product_movement::DispatchOutcome::ClosedDayNotPosted => (None, true),
+        }
     };
     let body = state
         .db
-        .run_in(&stats, move |s| finish(s, c, &action, &p, movement))
+        .run_in(&stats, move |s| {
+            finish(s, c, &action, &p, movement, closed_day_rejected)
+        })
         .await
         .map_err(|e| database(&ctx, e))?;
     respond(&ctx, body)
@@ -331,20 +339,28 @@ fn finish(
     c: i64,
     action: &Action,
     p: &Prepared,
-    movement: crate::core_rpc::movements::MovementRecord,
+    movement: Option<crate::core_rpc::movements::MovementRecord>,
+    closed_day_rejected: bool,
 ) -> Result<Value, DbError> {
     s.query_row::<i64>(&OWNER, &[&c])?;
     let (_, _, saved): (String, Time, Option<String>) = s.query_row(&OPERATION, &[&p.key])?;
     if let Some(result) = saved {
         return parse(result);
     }
-    let at = movement.occurred_at;
-    let body = if movement.status == MovementStatus::Rejected {
+    let body = if closed_day_rejected
+        || movement
+            .as_ref()
+            .is_some_and(|m| m.status == MovementStatus::Rejected)
+    {
         json!({"movement_rejected":true})
     } else {
+        let at = movement.as_ref().map_or(p.decided, |m| m.occurred_at);
         let transfer = movement
-            .transfer_id
-            .ok_or_else(|| DbError::Config("missing savings transfer".into()))?;
+            .map(|m| {
+                m.transfer_id
+                    .ok_or_else(|| DbError::Config("missing savings transfer".into()))
+            })
+            .transpose()?;
         match action {
             Action::Enroll(x) => {
                 let date = |months| {
@@ -376,7 +392,7 @@ fn finish(
                             &date(n - 1)?,
                             &p.amount,
                             &if first { "PAID" } else { "SCHEDULED" },
-                            &first.then_some(transfer),
+                            &if first { transfer } else { None },
                             &first.then_some(at),
                             &p.no,
                         ],
