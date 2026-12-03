@@ -631,6 +631,22 @@ FIXTURES = [
     }, "PRODUCT", outcome="completed"),
     envelope("product.movement", {
         "version": 1,
+        "status": "DONE",
+        "rejection_reason": None,
+        "transfer_id": 42,
+        "kind": "debit",
+        "reason": "SAVINGS_CONTRIBUTION",
+        "amount": 500000,
+        "source_account_no": "110123456789",
+        "target_account_no": None,
+        "balances_after": {"110123456789": 1500000},
+        "product_domain": "savings",
+        "product_ref": "plan-1",
+        "idempotency_key": "contribute-1",
+        "occurred_at": "2026-12-02T09:00:00+09:00",
+    }, "PRODUCT", outcome="completed"),
+    envelope("product.movement", {
+        "version": 1,
         "status": "REJECTED",
         "rejection_reason": "INSUFFICIENT_BALANCE",
         "transfer_id": None,
@@ -689,6 +705,22 @@ class EventContracts(unittest.TestCase):
         for index, event in enumerate(FIXTURES):
             with self.subTest(kind=event["event_type"], fixture=index):
                 self.validate_event(event)
+
+    def test_invalid_product_movement_values(self):
+        for event in FIXTURES:
+            if event["event_type"] != "product.movement":
+                continue
+            payload = event["payload"]
+            account_field = "source_account_no" if payload["kind"] == "debit" else "target_account_no"
+            account = payload[account_field]
+            for field, value in (
+                (account_field, "ACCT1234"),
+                ("balances_after", {account: "1500000"}),
+                ("balances_after", {account: 1500.5}),
+            ):
+                with self.subTest(reason=payload["reason"], field=field, value=value):
+                    with self.assertRaises(ValidationError):
+                        self.validate_event({**event, "payload": {**payload, field: value}})
 
     def test_missing_required_field(self):
         payload = SESSION_EXPIRED.copy()
