@@ -690,3 +690,148 @@ async fn preflight_checks_status_and_classification() {
         );
     }
 }
+
+#[test]
+fn mydata_operations_match_openapi() {
+    let documents = BTreeMap::from(
+        [
+            (
+                "mydata",
+                include_str!("../../../contracts/openapi/mydata.yaml"),
+            ),
+            (
+                "installment",
+                include_str!("../../../contracts/openapi/installment.yaml"),
+            ),
+            (
+                "insurance",
+                include_str!("../../../contracts/openapi/insurance.yaml"),
+            ),
+            (
+                "savings",
+                include_str!("../../../contracts/openapi/savings.yaml"),
+            ),
+            (
+                "investment",
+                include_str!("../../../contracts/openapi/investment.yaml"),
+            ),
+            (
+                "pension",
+                include_str!("../../../contracts/openapi/pension.yaml"),
+            ),
+        ]
+        .map(|(name, yaml)| {
+            (
+                name,
+                serde_yaml::from_str::<serde_yaml::Value>(yaml).unwrap(),
+            )
+        }),
+    );
+    let source = include_str!("../../src/shared/bank/mydata.rs");
+    let mut methods: BTreeMap<_, _> = source
+        .split("pub async fn ")
+        .skip(1)
+        .map(|method| (method.split_once('(').unwrap().0, method))
+        .collect();
+    for (name, method, path) in [
+        ("mydata_institutions", "GET", "/mydata/v1/institutions"),
+        ("mydata_accounts", "GET", "/mydata/v1/accounts"),
+        (
+            "mydata_transactions",
+            "GET",
+            "/mydata/v1/accounts/{account_no}/transactions",
+        ),
+        ("installment_open", "POST", "/installment/v1/contracts"),
+        (
+            "installment_repay",
+            "POST",
+            "/installment/v1/contracts/{contract_no}/repay",
+        ),
+        ("insurance_enroll", "POST", "/insurance/v1/policies"),
+        (
+            "insurance_pay_premium",
+            "POST",
+            "/insurance/v1/policies/{policy_no}/premiums/pay",
+        ),
+        (
+            "insurance_claim",
+            "POST",
+            "/insurance/v1/policies/{policy_no}/claims",
+        ),
+        ("savings_open", "POST", "/savings/v1/plans"),
+        (
+            "savings_contribute",
+            "POST",
+            "/savings/v1/plans/{plan_no}/contribute",
+        ),
+        ("savings_close", "POST", "/savings/v1/plans/{plan_no}/close"),
+        ("investment_open", "POST", "/investment/v1/accounts"),
+        (
+            "investment_deposit",
+            "POST",
+            "/investment/v1/accounts/{inv_account_no}/deposit",
+        ),
+        (
+            "investment_trade",
+            "POST",
+            "/investment/v1/accounts/{inv_account_no}/trades",
+        ),
+        (
+            "investment_withdraw",
+            "POST",
+            "/investment/v1/accounts/{inv_account_no}/withdraw",
+        ),
+        ("pension_open", "POST", "/pension/v1/accounts"),
+        (
+            "pension_contribute",
+            "POST",
+            "/pension/v1/accounts/{pension_no}/contribute",
+        ),
+        (
+            "pension_withdraw",
+            "POST",
+            "/pension/v1/accounts/{pension_no}/withdraw",
+        ),
+    ] {
+        let body = methods.remove(name).unwrap();
+        let operation = body
+            .split_once("let op = Operation {")
+            .unwrap()
+            .1
+            .split_once("};")
+            .unwrap()
+            .0;
+        let fields: Vec<_> = operation
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert!(
+            fields.contains(&format!("method: Method::{method},").as_str()),
+            "{name}"
+        );
+        assert!(
+            fields.contains(&format!("path: \"{path}\",").as_str()),
+            "{name}"
+        );
+        let spec = name.split_once('_').unwrap().0;
+        let responses = documents[spec]["paths"][path][method.to_ascii_lowercase()]["responses"]
+            .as_mapping()
+            .unwrap_or_else(|| panic!("missing {method} {path}"));
+        let mut successes = responses
+            .keys()
+            .map(|key| key.as_str().unwrap().parse::<u16>().unwrap())
+            .filter(|code| (200..300).contains(code))
+            .collect::<Vec<_>>();
+        successes.sort_unstable();
+        assert!(
+            fields.contains(&format!("statuses: &{successes:?},").as_str()),
+            "{name}"
+        );
+    }
+    assert!(
+        methods.is_empty(),
+        "uncovered methods: {:?}",
+        methods.keys()
+    );
+}
