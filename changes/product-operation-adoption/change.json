@@ -17,6 +17,7 @@
     "bank/src/features/insurance/mod.rs",
     "bank/src/features/investment/mod.rs",
     "bank/src/features/installment/mod.rs",
+    "bank/src/features/installment/sql/repayment.sql",
     "bank/tests/mydata_tier1.rs",
     "bank/tests/mydata_tier2.rs"
   ],
@@ -25,9 +26,9 @@
       "artifact": "plan.md",
       "sha256": "sha256:36536f838905cb1aaffb3a75b3a92561740feea1b5472684534dd098927544c2",
       "by": "ckh",
-      "at": "2026-12-03T07:16:35Z",
-      "write_scope_sha256": "sha256:dbc33275fda0f7a8d6d2c2f1fa97770e70cafe1b1c0f7ac5106e35c342fb9274",
-      "note": "\uc2b9\uc778"
+      "at": "2026-12-03T07:31:59Z",
+      "write_scope_sha256": "sha256:2ceab5001186d09f013015277eca382734063981805f4a4e582927bb3f97d065",
+      "note": "\uc2b9\uc778 (repayment.sql write_scope \ud655\uc7a5)"
     }
   ]
 }

@@ -296,7 +296,7 @@ async fn repay(
     }
     let number = no.clone();
     let saved_key = client.clone();
-    let (id, account, mut transfer, is_retry) = state
+    let (id, account, mut transfer, is_retry, decided) = state
         .db
         .run_in(&stats, move |s| {
             let Some((id, account, remaining)) =
@@ -304,11 +304,14 @@ async fn repay(
             else {
                 return Ok(Err(StatusCode::NOT_FOUND));
             };
-            if let Some((saved, t, rejected)) =
-                s.query_opt::<(i64, Option<i64>, i64)>(&REPAYMENT, &[&id, &saved_key])?
+            if let Some((saved, t, rejected, repaid_at)) =
+                s.query_opt::<(i64, Option<i64>, i64, DateTime<FixedOffset>)>(
+                    &REPAYMENT,
+                    &[&id, &saved_key],
+                )?
             {
                 return Ok(if saved == amount && rejected == 0 {
-                    Ok((id, account, t, t.is_none()))
+                    Ok((id, account, t, t.is_none(), repaid_at))
                 } else {
                     Err(StatusCode::CONFLICT)
                 });
@@ -321,7 +324,7 @@ async fn repay(
             }
             s.execute(&RESERVE, &[&id, &customer, &saved_key, &amount, &now])?;
             s.commit()?;
-            Ok(Ok((id, account, None, false)))
+            Ok(Ok((id, account, None, false, now)))
         })
         .await
         .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?
@@ -329,7 +332,7 @@ async fn repay(
     if transfer.is_none() {
         let command = MovementCommand {
             ctx: ctx.clone(),
-            now,
+            now: decided,
             kind: MovementKind::Debit,
             amount,
             source_account_no: Some(account),
