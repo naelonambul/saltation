@@ -29,13 +29,25 @@ async fn mydata_tier2_end_to_end() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{inst}");
-    let services = inst["services"].as_array().unwrap();
-    for expected in ["SAVINGS", "INVESTMENT", "PENSION"] {
-        assert!(
-            services.iter().any(|v| v == expected),
-            "missing service {expected} in {inst}"
-        );
-    }
+    let contract: serde_json::Value =
+        serde_yaml::from_str(include_str!("../../contracts/openapi/mydata.yaml")).unwrap();
+    let declared = contract
+        .pointer("/paths/~1mydata~1v1~1institutions/get/responses/200/content/application~1json/schema/properties/services/items/enum")
+        .unwrap();
+    assert_eq!(
+        declared,
+        &json!([
+            "DEMAND",
+            "TERM",
+            "LOAN",
+            "INSTALLMENT",
+            "INSURANCE",
+            "SAVINGS",
+            "INVESTMENT",
+            "PENSION"
+        ])
+    );
+    assert_eq!(&inst["services"], declared);
 
     let sav_key = format!("sav-open-{}", new_id());
     let sav_body = json!({

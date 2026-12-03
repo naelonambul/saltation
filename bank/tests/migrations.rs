@@ -317,9 +317,13 @@ async fn populated_admin_upgrade() {
     assert_eq!(before.4, 20);
     assert!(before.0 > 0 && before.1 > 0 && before.3 > 0);
 
-    assert_eq!(db.migrate().await.unwrap(), 4);
+    let expected_head = MIGRATIONS.len() as i64;
+    assert_eq!(db.migrate().await.unwrap(), MIGRATIONS.len() - 20);
     let after: Snapshot = db.run(|s| s.query_row(&ADMIN_SNAPSHOT, &[])).await.unwrap();
-    assert_eq!(after, (before.0, before.1, before.2, before.3, 24));
+    assert_eq!(
+        after,
+        (before.0, before.1, before.2, before.3, expected_head)
+    );
     let current: Vec<Token> = db.run(|s| s.query_all(&ADMIN_TOKENS, &[])).await.unwrap();
     assert!(current == tokens, "existing access tokens changed");
     let objects: (i64, i64) = db.run(|s| s.query_row(&ADMIN_SCHEMA, &[])).await.unwrap();

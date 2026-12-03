@@ -9,6 +9,7 @@ from saltation_pipelines.bronze_yarn import (
     ingest,
     merge_batch,
     parse_args,
+    parse_envelope,
     project_envelope,
     read_snapshot,
 )
@@ -60,6 +61,42 @@ def test_envelope_retains_exact_raw_and_exposes_bronze_columns(event):
         "raw_json": raw,
     }
     assert json.loads(projected["payload"]) == event["payload"]
+
+
+@pytest.mark.parametrize(
+    ("reason", "domain", "kind", "status", "outcome", "rejection"),
+    [
+        ("LOAN_DISBURSEMENT", "extended_loan", "credit", "DONE", "completed", None),
+        ("SAVINGS_CONTRIBUTION", "savings", "debit", "DONE", "completed", None),
+        ("INSURANCE_PREMIUM", "insurance", "debit", "REJECTED", "rejected", "INSUFFICIENT_BALANCE"),
+    ],
+)
+def test_parse_product_movement(event, reason, domain, kind, status, outcome, rejection):
+    account = "110123456789"
+    payload = {
+        "version": 1,
+        "status": status,
+        "rejection_reason": rejection,
+        "transfer_id": 42 if status == "DONE" else None,
+        "kind": kind,
+        "reason": reason,
+        "amount": 500000,
+        "source_account_no": account if kind == "debit" else None,
+        "target_account_no": account if kind == "credit" else None,
+        "balances_after": {account: 100000},
+        "product_domain": domain,
+        "product_ref": "contract-1",
+        "idempotency_key": "movement-1",
+        "occurred_at": event["occurred_at"],
+    }
+    event.update(event_type="product.movement", channel="PRODUCT", outcome=outcome, payload=payload)
+    raw = json.dumps(event, indent=2) + "\n"
+    parsed = parse_envelope(raw.encode())
+    assert parsed["event_type"] == "product.movement"
+    assert parsed["channel"] == "PRODUCT"
+    assert parsed["raw_json"] == raw
+    assert json.loads(parsed["raw_json"])["outcome"] == outcome
+    assert json.loads(parsed["payload"]) == payload
 
 
 @pytest.mark.parametrize(

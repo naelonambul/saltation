@@ -929,16 +929,21 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "pattern": "^[0-9]{1,16}$"
         },
         "target_account_no": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "pattern": "^[0-9]{1,16}$"
         },
         "balances_after": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         },
         "product_domain": {
           "type": "string",

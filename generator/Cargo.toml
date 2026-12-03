@@ -26,3 +26,6 @@ syn = { version = "2", features = ["full", "visit"] }
 
 [profile.release]
 lto = "thin"
+
+[lints.rust]
+unsafe_code = "forbid"
