@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
 use axum::{Extension, Router};
+pub use bank_core::features::auth::AuthSessionExpiryJob;
 use chrono::{DateTime, Duration, FixedOffset};
 use serde::Deserialize;
 use serde_json::json;
@@ -16,9 +17,8 @@ use crate::app::AppState;
 use crate::shared::api::{self, ApiError, codes};
 use crate::shared::auth::{self, AuthCustomer, CUSTOMER_SCOPE, SESSION_IDLE};
 use crate::shared::context::{BusinessTime, RequestContext};
-use crate::shared::db::{Db, DbError, SqlStmt};
+use crate::shared::db::{DbError, SqlStmt};
 use crate::shared::outbox::{self, Event};
-use crate::shared::rollover::{JobFuture, RolloverJob};
 use crate::shared::telemetry::RequestStats;
 use crate::sql_stmt;
 
@@ -38,59 +38,6 @@ const END_SESSION: SqlStmt = sql_stmt!("auth.end_session", "sql/end_session.sql"
 
 const LOCK_FOR: Duration = Duration::minutes(30);
 const CHANNEL: &str = "MOBILE";
-
-pub struct AuthSessionExpiryJob;
-
-impl RolloverJob for AuthSessionExpiryJob {
-    fn name(&self) -> &'static str {
-        "auth_session_expiry"
-    }
-
-    fn run<'a>(
-        &'a self,
-        db: &'a Db,
-        _date: chrono::NaiveDate,
-        at: DateTime<FixedOffset>,
-    ) -> JobFuture<'a> {
-        Box::pin(async move {
-            const CANDIDATES: SqlStmt =
-                sql_stmt!("auth.expiry_candidates", "sql/expiry_candidates.sql");
-            const EXPIRY_BATCH_SIZE: i64 = 200;
-            type Candidate = (String, String, Option<String>, DateTime<FixedOffset>);
-            let cutoff = at - SESSION_IDLE;
-            loop {
-                let processed = db
-                    .run(move |s| {
-                        let rows =
-                            s.query_all::<Candidate>(&CANDIDATES, &[&cutoff, &EXPIRY_BATCH_SIZE])?;
-                        let count = rows.len();
-                        for (session_id, customer_no, device_id, last_seen) in rows {
-                            auth::expire_session_with_ended_at(
-                                s,
-                                &session_id,
-                                cutoff,
-                                last_seen + SESSION_IDLE,
-                                || {
-                                    Event::system("session.expired", at, "completed")
-                                        .customer(customer_no)
-                                        .session(&session_id)
-                                        .device(device_id)
-                                },
-                            )?;
-                        }
-                        if count > 0 {
-                            s.commit()?;
-                        }
-                        Ok(count)
-                    })
-                    .await?;
-                if processed < EXPIRY_BATCH_SIZE as usize {
-                    return Ok(());
-                }
-            }
-        })
-    }
-}
 
 pub fn router() -> Router<AppState> {
     Router::new()

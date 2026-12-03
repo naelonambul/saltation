@@ -10,25 +10,23 @@ use crate::shared::context::{BusinessTime, RequestContext};
 use crate::shared::outcome;
 use crate::shared::telemetry::RequestStats;
 
-impl Decision {
-    fn respond(self, ctx: &RequestContext, replayed: bool) -> Response {
-        let (bank_code, message) = self.bank_result();
-        let body = json!({
-            "approved": self.decline.is_none(),
-            "decline_reason": self.decline,
-            "krw_amount": self.krw_amount.to_string(),
-            "bank_rsp_code": bank_code,
-            "bank_rsp_message": message,
-        });
-        let mut response = api::respond(ctx, self.status(), self.code(), message, body);
-        outcome::annotate(
-            &mut response,
-            self.account_no,
-            Some(REQUEST_TYPE.into()),
-            Some(replayed),
-        );
-        response
-    }
+fn respond(decision: Decision, ctx: &RequestContext, replayed: bool) -> Response {
+    let (bank_code, message) = decision.bank_result();
+    let body = json!({
+        "approved": decision.decline.is_none(),
+        "decline_reason": decision.decline,
+        "krw_amount": decision.krw_amount.to_string(),
+        "bank_rsp_code": bank_code,
+        "bank_rsp_message": message,
+    });
+    let mut response = api::respond(ctx, decision.status(), decision.code(), message, body);
+    outcome::annotate(
+        &mut response,
+        decision.account_no,
+        Some(REQUEST_TYPE.into()),
+        Some(replayed),
+    );
+    response
 }
 
 pub(super) async fn authorize(
@@ -70,8 +68,8 @@ pub(super) async fn authorize(
     }
     .map_err(|error| outcome::map_db_error(&ctx, "card payment", &error))?;
     match result {
-        Attempt::Executed(result) => Ok(result.respond(&ctx, false)),
-        Attempt::Replay(result) => Ok(result.respond(&ctx, true)),
+        Attempt::Executed(result) => Ok(respond(result, &ctx, false)),
+        Attempt::Replay(result) => Ok(respond(result, &ctx, true)),
         Attempt::Conflict => Err(ApiError::new(
             &ctx,
             StatusCode::CONFLICT,

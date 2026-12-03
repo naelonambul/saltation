@@ -156,25 +156,7 @@ async fn main() -> anyhow::Result<()> {
     if role != Role::Service {
         let applied = db.migrate().await.context("apply migrations")?;
         tracing::info!(applied, "migrations up to date");
-        registry.register(std::sync::Arc::new(
-            bank::features::auth::AuthSessionExpiryJob,
-        ));
-        registry.register(std::sync::Arc::new(
-            bank::features::atm::AtmSessionExpiryJob,
-        ));
-        registry.register(std::sync::Arc::new(bank::features::deposits::MaturityJob));
-        registry.register(std::sync::Arc::new(
-            bank::features::installment::InstallmentOverdueJob,
-        ));
-        registry.register(std::sync::Arc::new(
-            bank::features::savings::SavingsMissedJob,
-        ));
-        for job in bank::features::accounts_lifecycle::jobs() {
-            registry.register(job);
-        }
-        registry.register(std::sync::Arc::new(
-            bank::features::daily_close::DailyCloseJob,
-        ));
+        bank_core::features::register_jobs(&mut registry);
     }
     let clock = if role == Role::Service {
         Clock::init_readonly(db.clone())

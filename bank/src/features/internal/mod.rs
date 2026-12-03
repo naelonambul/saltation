@@ -3,20 +3,18 @@
 //! account seeding.
 
 use axum::extract::{State, rejection::JsonRejection};
-use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use chrono::{DateTime, FixedOffset};
+use bank_core::features::internal::{ClockAdvance, ClockSet, bad_request, clock_error, db_error};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::app::AppState;
 use crate::shared::api::fields::BANK_CODE;
-use crate::shared::api::{self, ApiError, codes};
+use crate::shared::api::{self, ApiError};
 use crate::shared::auth;
-use crate::shared::clock::ClockError;
 use crate::shared::context::{BusinessTime, RequestContext};
 use crate::shared::db::{DbError, SqlStmt};
 use crate::shared::ledger::{self, Kind, LedgerError, Leg, Movement};
@@ -63,29 +61,6 @@ pub fn router() -> Router<AppState> {
             "/internal/v1/seed/counterparties",
             post(seed_counterparties),
         )
-}
-
-fn db_error(ctx: &RequestContext, e: &DbError) -> ApiError {
-    tracing::error!(request_id = %ctx.request_id, error = %e, "internal database error");
-    match e.ora_code() {
-        Some(1) => ApiError::new(
-            ctx,
-            StatusCode::CONFLICT,
-            codes::DUPLICATE_REQUEST,
-            "이미 존재합니다",
-        ),
-        _ if matches!(e, DbError::Busy) => ApiError::busy(ctx),
-        _ => ApiError::internal(ctx),
-    }
-}
-
-fn bad_request(ctx: &RequestContext, message: &str) -> ApiError {
-    ApiError::new(
-        ctx,
-        StatusCode::BAD_REQUEST,
-        codes::INVALID_PARAMETER,
-        message,
-    )
 }
 
 async fn read_clock(
@@ -316,24 +291,6 @@ mod tests {
         assert_eq!(fintech_use_num(7), "998000000000000000000007");
         assert_eq!(fintech_use_num(7).len(), 24);
     }
-}
-
-pub(crate) fn clock_error(ctx: &RequestContext, error: ClockError) -> ApiError {
-    match error {
-        ClockError::Busy => ApiError::busy(ctx),
-        ClockError::Db(e) => db_error(ctx, &e),
-        other => bad_request(ctx, &other.to_string()),
-    }
-}
-
-#[derive(Deserialize, serde::Serialize)]
-pub(crate) struct ClockSet {
-    pub(crate) business_time: DateTime<FixedOffset>,
-}
-
-#[derive(Deserialize, serde::Serialize)]
-pub(crate) struct ClockAdvance {
-    pub(crate) seconds: i64,
 }
 
 async fn set_clock(

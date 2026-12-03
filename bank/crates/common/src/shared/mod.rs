@@ -4,6 +4,7 @@ pub mod clock;
 pub mod context;
 pub mod db;
 pub mod limits;
+pub mod outbox;
 pub mod outcome;
 pub mod rollover;
 pub mod telemetry;

@@ -4,7 +4,6 @@ use crate::shared::db::{DbError, Session, SqlStmt, ToSql};
 use crate::shared::outbox::{self, Event};
 use crate::sql_stmt;
 use chrono::{DateTime, FixedOffset};
-use serde_json::json;
 
 const SELECT_EXPIRED_TOKEN: SqlStmt =
     sql_stmt!("auth.select_expired_token", "sql/select_expired_token.sql");
@@ -28,27 +27,7 @@ pub(crate) fn expire_session(
     Ok(())
 }
 
-pub(crate) fn expire_session_with_ended_at(
-    s: &mut Session,
-    session_id: &str,
-    cutoff: DateTime<FixedOffset>,
-    ended_at: DateTime<FixedOffset>,
-    event: impl FnOnce() -> Event,
-) -> Result<(), DbError> {
-    if s.execute(&EXPIRE_SESSION, &[&session_id, &cutoff])? == 1 {
-        outbox::record(s, &event().payload(expiry_payload(session_id, ended_at)))?;
-    }
-    Ok(())
-}
-
-fn expiry_payload(session_id: &str, ended_at: DateTime<FixedOffset>) -> serde_json::Value {
-    json!({
-        "session_id": session_id,
-        "ended_at": ended_at.to_rfc3339(),
-        "end_reason": "expired"
-    })
-}
-
+use bank_core::features::auth::expiry_payload;
 fn expire_presented_token(
     s: &mut Session,
     hash: &str,

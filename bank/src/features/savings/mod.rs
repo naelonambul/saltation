@@ -11,7 +11,6 @@ const SCHEDULE: SqlStmt = crate::sql_stmt!("savings.schedule", "sql/schedule.sql
 const PAY: SqlStmt = crate::sql_stmt!("savings.pay", "sql/pay.sql");
 const TOTAL: SqlStmt = crate::sql_stmt!("savings.total", "sql/total.sql");
 const CLOSE: SqlStmt = crate::sql_stmt!("savings.close", "sql/close.sql");
-const MISSED: SqlStmt = crate::sql_stmt!("savings.missed", "sql/missed.sql");
 const PLAN: SqlStmt = crate::sql_stmt!("savings.plan", "sql/plan.sql");
 const PLANS: SqlStmt = crate::sql_stmt!("savings.plans", "sql/plans.sql");
 const SCHEDULES: SqlStmt = crate::sql_stmt!("savings.schedules", "sql/schedules.sql");
@@ -36,7 +35,8 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use chrono::{DateTime, FixedOffset, Months, NaiveDate};
+pub use bank_core::features::savings::SavingsMissedJob;
+use chrono::{DateTime, FixedOffset, Months};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -471,24 +471,4 @@ async fn close(
     Json(x): Json<Payment>,
 ) -> Reply {
     process(state, ctx, stats, who, now, no, Action::Close(x)).await
-}
-
-use crate::shared::{
-    db::Db,
-    rollover::{JobFuture, RolloverJob},
-};
-pub struct SavingsMissedJob;
-impl RolloverJob for SavingsMissedJob {
-    fn name(&self) -> &'static str {
-        "savings_missed"
-    }
-    fn run<'a>(&'a self, db: &'a Db, date: NaiveDate, _at: DateTime<FixedOffset>) -> JobFuture<'a> {
-        Box::pin(async move {
-            db.run(move |s| {
-                s.execute(&MISSED, &[&date])?;
-                s.commit()
-            })
-            .await
-        })
-    }
 }

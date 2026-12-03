@@ -2,10 +2,9 @@ use crate::shared::{
     api::{self, ApiError, Path, fields::BANK_CODE},
     auth::{AuthCustomer, hex},
     context::{BusinessTime, RequestContext},
-    db::{Db, SqlStmt},
+    db::SqlStmt,
     outcome,
     product_movement::{self, DispatchOutcome},
-    rollover::{JobFuture, RolloverJob},
     telemetry::RequestStats,
 };
 use crate::{app::AppState, core_rpc::movements::*, sql_stmt};
@@ -16,6 +15,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+pub use bank_core::features::installment::InstallmentOverdueJob;
 use chrono::{DateTime, FixedOffset, Months, NaiveDate};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,7 +41,6 @@ const CANCEL: SqlStmt = sql_stmt!("installment.cancel", "sql/cancel.sql");
 const UNPAID: SqlStmt = sql_stmt!("installment.unpaid", "sql/unpaid.sql");
 const PAY: SqlStmt = sql_stmt!("installment.pay", "sql/pay.sql");
 const BALANCE: SqlStmt = sql_stmt!("installment.balance", "sql/balance.sql");
-const OVERDUE: SqlStmt = sql_stmt!("installment.overdue", "sql/overdue.sql");
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/installment/v1/contracts", get(list).post(open))
@@ -431,21 +430,6 @@ async fn repay(
         &ctx,
         json!({"contract_no":no,"transfer_id":transfer,"amount":amount}),
     ))
-}
-pub struct InstallmentOverdueJob;
-impl RolloverJob for InstallmentOverdueJob {
-    fn name(&self) -> &'static str {
-        "installment_overdue"
-    }
-    fn run<'a>(&'a self, db: &'a Db, date: NaiveDate, _at: DateTime<FixedOffset>) -> JobFuture<'a> {
-        Box::pin(async move {
-            db.run(move |s| {
-                s.execute(&OVERDUE, &[&date])?;
-                s.commit()
-            })
-            .await
-        })
-    }
 }
 #[cfg(test)]
 mod tests {

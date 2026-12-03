@@ -19,32 +19,7 @@ pub(super) fn krw_amount(currency: &str, amount: u64) -> Option<u64> {
     (1..=MAX_KRW).contains(&converted).then_some(converted)
 }
 
-#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub(super) struct CardFields {
-    pub idempotency_key: String,
-    pub card_no: String,
-    pub amount: String,
-    pub currency: String,
-    pub merchant_name: String,
-    pub mcc: String,
-    pub country: String,
-    pub entry_mode: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub latitude: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub longitude: Option<String>,
-}
-
-#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub(super) struct Validated {
-    pub message: CardFields,
-    pub amount: u64,
-    pub krw_amount: u64,
-    /// Millionths of a degree, preserving exact decimal precision.
-    pub latitude: Option<i64>,
-    pub longitude: Option<i64>,
-}
-
+pub(super) use bank_core::features::cards::fx::{CardFields, Validated};
 fn text<'a>(message: &'a Value, field: &'static str) -> Result<&'a str, &'static str> {
     message.get(field).and_then(Value::as_str).ok_or(field)
 }
