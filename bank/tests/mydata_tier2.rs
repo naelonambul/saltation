@@ -833,14 +833,6 @@ async fn pension_rollover_recovery_split_core() {
     }
     let end = bank::shared::rollover::last_instant(business_date(state.business_time));
     base.state.clock.set(end).await.unwrap();
-    let a = customer(&base, 2_000_000).await;
-    let account = a.account.clone();
-    let owner: i64 = base
-        .state
-        .db
-        .run(move |s| s.query_row(&PENSION_OWNER, &[&account]))
-        .await
-        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rpc = "pension-recovery-rpc";
     let client =
@@ -850,27 +842,35 @@ async fn pension_rollover_recovery_split_core() {
     let core = bank::core_rpc::router().with_state(base.state.clone());
     let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
     let mut service = pension_service(&client).await;
-    let open = json!({
-        "idempotency_key": new_id(),
-        "linked_account_no": a.account,
-        "pension_type": "IRP",
-        "initial_contribution": 500_000
-    });
-    let (status, account) = call(
-        &service,
-        "POST",
-        "/pension/v1/accounts",
-        &new_id(),
-        Some(&a.token),
-        Some(open),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{account}");
-    let no = account["pension_no"].as_str().unwrap().to_owned();
-    let path = format!("/pension/v1/accounts/{no}/contribute");
     let decided = end;
-    let mut balance = 500_000;
+    let mut pending = Vec::new();
     for scenario in ["same-day", "posted", "unposted"] {
+        let a = customer(&base, 2_000_000).await;
+        let account = a.account.clone();
+        let owner: i64 = base
+            .state
+            .db
+            .run(move |s| s.query_row(&PENSION_OWNER, &[&account]))
+            .await
+            .unwrap();
+        let open = json!({
+            "idempotency_key": new_id(),
+            "linked_account_no": a.account,
+            "pension_type": "IRP",
+            "initial_contribution": 500_000
+        });
+        let (status, account) = call(
+            &service,
+            "POST",
+            "/pension/v1/accounts",
+            &new_id(),
+            Some(&a.token),
+            Some(open),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        let no = account["pension_no"].as_str().unwrap().to_owned();
+        let path = format!("/pension/v1/accounts/{no}/contribute");
         let key = new_id();
         let body = json!({"idempotency_key":key,"amount":100});
         let derived = hex(&Sha256::digest(
@@ -951,6 +951,9 @@ async fn pension_rollover_recovery_split_core() {
                 );
             }
         }
+        pending.push((scenario, a.token, path, body, derived));
+    }
+    for (scenario, token, path, body, derived) in pending {
         if scenario == "posted" {
             drop(service);
             assert!(
@@ -959,15 +962,8 @@ async fn pension_rollover_recovery_split_core() {
             service = pension_service(&client).await;
         }
         let retry_id = new_id();
-        let (status, result) = call(
-            &service,
-            "POST",
-            &path,
-            &retry_id,
-            Some(&a.token),
-            Some(body),
-        )
-        .await;
+        let (status, result) =
+            call(&service, "POST", &path, &retry_id, Some(&token), Some(body)).await;
         let rejected = scenario == "unposted";
         let expected = i64::from(!rejected);
         let (postings, tx, saved): (i64, i64, String) = base
@@ -978,6 +974,7 @@ async fn pension_rollover_recovery_split_core() {
             .unwrap();
         assert_eq!((postings, tx), (expected, expected));
         let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let mut balance = 500_000;
         if rejected {
             assert_eq!(status, StatusCode::CONFLICT);
             assert_eq!(saved, json!({"movement_rejected":true}));
@@ -1005,7 +1002,7 @@ async fn pension_rollover_recovery_split_core() {
             "POST",
             &path,
             &new_id(),
-            Some(&a.token),
+            Some(&token),
             Some(json!({"idempotency_key":new_id(),"amount":1})),
         )
         .await;

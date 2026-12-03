@@ -65,9 +65,9 @@ fn movement_error(error: CoreMovementRpcError) -> MovementError {
     match error {
         CoreMovementRpcError::Invalid => MovementError::Invalid,
         CoreMovementRpcError::Conflict => MovementError::Conflict,
-        CoreMovementRpcError::ClosedBusinessDay | CoreMovementRpcError::Busy => {
-            MovementError::Db(DbError::Busy)
-        }
+        CoreMovementRpcError::ClosedBusinessDay
+        | CoreMovementRpcError::Transport(_)
+        | CoreMovementRpcError::Busy => MovementError::Db(DbError::Busy),
         CoreMovementRpcError::Unauthorized => {
             MovementError::Db(DbError::Config("Core RPC unauthorized".into()))
         }
@@ -127,9 +127,11 @@ pub async fn execute_or_recover(
         {
             Ok(Err(CoreMovementRpcError::ClosedBusinessDay))
         } else {
-            Ok(Ok(
-                movements::execute(&state.db, stats, command.clone()).await?
-            ))
+            match movements::execute(&state.db, stats, command.clone()).await {
+                Ok(response) => Ok(Ok(response)),
+                Err(MovementError::Db(DbError::Busy)) => Ok(Err(CoreMovementRpcError::Busy)),
+                Err(error) => Err(error),
+            }
         }
     };
     coordinate(&command, is_retry, find, dispatch).await
@@ -161,7 +163,7 @@ async fn coordinate<F: Future<Output = Result<Option<MovementRecord>, MovementEr
     let closed = match dispatch.await? {
         Ok(response) => return Ok(DispatchOutcome::Recorded(response.record)),
         Err(CoreMovementRpcError::ClosedBusinessDay) => true,
-        Err(CoreMovementRpcError::Busy) => false,
+        Err(CoreMovementRpcError::Busy | CoreMovementRpcError::Transport(_)) => false,
         Err(error) => return Err(movement_error(error)),
     };
     match recover().await? {
@@ -231,6 +233,37 @@ mod tests {
             });
         }
     }
+    #[tokio::test]
+    async fn ambiguous_dispatch_checks_lookup() {
+        let (command, record) = fixture();
+        for hit in [true, false] {
+            for error in [
+                CoreMovementRpcError::Busy,
+                CoreMovementRpcError::Transport("reset".into()),
+            ] {
+                let looked_up = std::cell::Cell::new(false);
+                let result = coordinate(
+                    &command,
+                    false,
+                    || {
+                        looked_up.set(true);
+                        std::future::ready(Ok(hit.then(|| record.clone())))
+                    },
+                    async { Ok(Err(error)) },
+                )
+                .await;
+                assert!(looked_up.get());
+                if hit {
+                    assert!(
+                        matches!(result, Ok(DispatchOutcome::Recorded(found)) if found == record)
+                    );
+                } else {
+                    assert!(matches!(result, Err(MovementError::Db(DbError::Busy))));
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn lookup_miss_after_dispatch() {
         let (command, _) = fixture();

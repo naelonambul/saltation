@@ -971,13 +971,16 @@ pub enum CoreMovementRpcError {
     Busy,
     Unauthorized,
     Config(String),
+    Transport(String),
 }
 impl CoreMovementRpcError {
     fn transport(error: reqwest::Error) -> Self {
         if error.is_timeout() || error.is_connect() {
             Self::Busy
-        } else {
+        } else if error.is_builder() {
             Self::Config(error.without_url().to_string())
+        } else {
+            Self::Transport(error.without_url().to_string())
         }
     }
     fn status(status: StatusCode, closed: bool) -> Self {
@@ -1056,11 +1059,14 @@ impl CoreClient {
             .map_err(CoreMovementRpcError::transport)?;
         let status = response.status();
         if status.is_success() {
-            return Ok(response
-                .json::<RpcResponse<movements::MovementResponse>>()
+            let body = response
+                .bytes()
                 .await
-                .map_err(CoreMovementRpcError::transport)?
-                .into_outcome(stats));
+                .map_err(CoreMovementRpcError::transport)?;
+            let decoded: RpcResponse<movements::MovementResponse> =
+                serde_json::from_slice(&body)
+                    .map_err(|error| CoreMovementRpcError::Config(error.to_string()))?;
+            return Ok(decoded.into_outcome(stats));
         }
         let closed = response
             .headers()
@@ -1523,6 +1529,23 @@ fn transport_error(error: reqwest::Error) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interrupted_response_body_is_transport() {
+        use http_body_util::{BodyExt, Full};
+        let partial = Full::new(axum::body::Bytes::from_static(b"{"))
+            .map_err(|never| match never {})
+            .with_trailers(async {
+                Some(Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)))
+            });
+        let response =
+            reqwest::Response::from(axum::http::Response::new(reqwest::Body::wrap(partial)));
+        let error = response.bytes().await.unwrap_err();
+        assert!(matches!(
+            CoreMovementRpcError::transport(error),
+            CoreMovementRpcError::Transport(_) | CoreMovementRpcError::Busy
+        ));
+    }
 
     #[test]
     fn movement_rpc_failure_status() {
