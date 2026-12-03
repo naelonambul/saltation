@@ -755,6 +755,7 @@ browser_dates() {
   local start gen roster phone password to_account
   start=$(( ($(date +%s) % 90000) * 1000 ))
   gen=("${compose[@]}" --profile tools run --rm generator)
+  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null 2>&1 || true
   reset_schema
   ensure_bank_image
   ensure_web_image
@@ -877,7 +878,7 @@ if [[ "$restored_outbox_mode" != 0 ]]; then
   exit "$rc"
 fi
 
-if [ "$target" = all ]; then
+if [ "$target" = all ] || [ "$target" = all-with-browser-dates ]; then
   host_load start
   time_oracle_phase mongo-users run_target mongo-users
   time_oracle_phase migrations run_target migrations
@@ -891,6 +892,9 @@ if [ "$target" = all ]; then
   time_oracle_phase generator-behavior run_target generator-behavior
   time_oracle_phase generator-scenarios run_target generator-scenarios
   time_oracle_phase generator-lifecycle run_target generator-lifecycle
+  if [ "$target" = all-with-browser-dates ]; then
+    time_oracle_phase browser-dates run_target browser-dates
+  fi
   host_load end
 else
   time_oracle_phase "$target" run_target "$target"
