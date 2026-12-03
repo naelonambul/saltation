@@ -2,7 +2,7 @@
 
 ## Summary
 
-This specification defines the **data foundation** — the Rust bank, its Open-Banking-shaped API, the simulated ATM channel, the simulated card network channel, the customer mobile web app, the analyst admin web app, the Python synthetic generator with ground truth, the Oracle 19c EE ledger, operational event logs, monitoring, the OCI ARM64 Docker Compose environment (`infra/compose/`), and the Docker-free x86-64 Terraform + Ansible VMware lab (`infra/lab/`) — together with the target **Kafka streaming, Apache Iceberg on Hadoop HDFS, Spark on Hadoop YARN, real-time FDS (`detect/`), offline medallion pipelines (`pipelines/`), and offline ML/ONNX workflows (`ml/`)** architecture delivered in subsequent stages.
+This specification defines the **data foundation** — the Rust bank, its Open-Banking-shaped API, the simulated ATM channel, the simulated card network channel, the customer mobile web app, the analyst admin web app, the Rust synthetic generator with ground truth, the Oracle 19c EE ledger, operational event logs, monitoring, the OCI ARM64 Docker Compose environment (`infra/compose/`), and the Docker-free x86-64 Terraform + Ansible VMware lab (`infra/lab/`) — together with the target **Kafka streaming, Apache Iceberg on Hadoop HDFS, Spark on Hadoop YARN, real-time FDS (`detect/`), offline medallion pipelines (`pipelines/`), and offline ML/ONNX workflows (`ml/`)** architecture delivered in subsequent stages.
 
 The data foundation stages (1–8) fix the hooks downstream stages rely on: a transactional outbox, request and session correlation, versioned event payload contracts (`contracts/schemas/event-payloads.schema.json`), an `fds_detect`-shaped alert contract, and isolated `truth` storage.
 
