@@ -115,6 +115,8 @@ jobs:
     needs: status
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "4"
     steps:
       - name: Record documentation-only result
         if: needs.status.outputs.verification_mode == 'docs-only'
