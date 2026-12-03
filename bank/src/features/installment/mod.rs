@@ -3,7 +3,8 @@ use crate::shared::{
     auth::{AuthCustomer, hex},
     context::{BusinessTime, RequestContext},
     db::{Db, SqlStmt},
-    outcome, product_movement,
+    outcome,
+    product_movement::{self, DispatchOutcome},
     rollover::{JobFuture, RolloverJob},
     telemetry::RequestStats,
 };
@@ -184,7 +185,7 @@ async fn open(
     let number = no.clone();
     let target = account.clone();
     let saved_key = client.clone();
-    let reservation = state
+    let (account_id, existing_transfer, is_retry) = state
         .db
         .run_in(&stats, move |s| {
             let _: i64 = s.query_row(&OWNER, &[&customer])?;
@@ -195,7 +196,7 @@ async fn open(
                 s.query_opt::<(String, i64, i64, Option<i64>)>(&EXISTING, &[&customer, &saved_key])?
             {
                 return Ok(if (a, p, c) == (target, principal, count) {
-                    Ok((id, t))
+                    Ok((id, t, true))
                 } else {
                     Err(StatusCode::CONFLICT)
                 });
@@ -205,12 +206,12 @@ async fn open(
                 &[&customer, &saved_key, &target, &principal, &count],
             )?;
             s.commit()?;
-            Ok(Ok((id, None)))
+            Ok(Ok((id, None, false)))
         })
         .await
         .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?
         .map_err(|s| error(&ctx, s))?;
-    if reservation.1.is_none() {
+    if existing_transfer.is_none() {
         let command = MovementCommand {
             ctx: ctx.clone(),
             now,
@@ -226,14 +227,16 @@ async fn open(
             caller_id: "installment-service".into(),
             print_content: None,
         };
-        let record = product_movement::execute(&state, &stats, command)
+        let record = match product_movement::execute_or_recover(&state, &stats, command, is_retry)
             .await
             .map_err(|e| movement_error(&ctx, e))?
-            .record;
+        {
+            DispatchOutcome::Recorded(record) => record,
+            DispatchOutcome::ClosedDayNotPosted => return Err(error(&ctx, StatusCode::CONFLICT)),
+        };
         let transfer = record
             .transfer_id
             .ok_or_else(|| error(&ctx, StatusCode::CONFLICT))?;
-        let account_id = reservation.0;
         state
             .db
             .run_in(&stats, move |s| {
@@ -293,7 +296,7 @@ async fn repay(
     }
     let number = no.clone();
     let saved_key = client.clone();
-    let (id, account, mut transfer) = state
+    let (id, account, mut transfer, is_retry) = state
         .db
         .run_in(&stats, move |s| {
             let Some((id, account, remaining)) =
@@ -305,7 +308,7 @@ async fn repay(
                 s.query_opt::<(i64, Option<i64>, i64)>(&REPAYMENT, &[&id, &saved_key])?
             {
                 return Ok(if saved == amount && rejected == 0 {
-                    Ok((id, account, t))
+                    Ok((id, account, t, t.is_none()))
                 } else {
                     Err(StatusCode::CONFLICT)
                 });
@@ -318,7 +321,7 @@ async fn repay(
             }
             s.execute(&RESERVE, &[&id, &customer, &saved_key, &amount, &now])?;
             s.commit()?;
-            Ok(Ok((id, account, None)))
+            Ok(Ok((id, account, None, false)))
         })
         .await
         .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?
@@ -339,11 +342,16 @@ async fn repay(
             caller_id: "installment-service".into(),
             print_content: None,
         };
-        let record = product_movement::execute(&state, &stats, command)
+        let posted = match product_movement::execute_or_recover(&state, &stats, command, is_retry)
             .await
             .map_err(|e| movement_error(&ctx, e))?
-            .record;
-        if record.status == MovementStatus::Rejected {
+        {
+            DispatchOutcome::Recorded(record) => {
+                record.transfer_id.map(|t| (t, record.occurred_at))
+            }
+            DispatchOutcome::ClosedDayNotPosted => None,
+        };
+        let Some((t, at)) = posted else {
             state
                 .db
                 .run_in(&stats, move |s| {
@@ -353,12 +361,8 @@ async fn repay(
                 .await
                 .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?;
             return Err(error(&ctx, StatusCode::CONFLICT));
-        }
-        let t = record
-            .transfer_id
-            .ok_or_else(|| error(&ctx, StatusCode::CONFLICT))?;
+        };
         transfer = Some(t);
-        let at = record.occurred_at;
         let number = no.clone();
         state
             .db
