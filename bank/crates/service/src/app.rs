@@ -9,7 +9,7 @@ use serde_json::json;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::features;
-use crate::shared::clock::Clock;
+use crate::shared::clock::ReadClock;
 use crate::shared::context::{self, Listener};
 use crate::shared::db::{Db, SqlStmt};
 use crate::shared::telemetry;
@@ -124,7 +124,7 @@ async fn internal_guard(req: Request, next: Next) -> Response {
 pub struct ServiceState {
     pub ingress: IngressAuth,
     pub db: Db,
-    pub clock: Clock,
+    pub clock: ReadClock,
     pub limits: crate::shared::limits::Limits,
     pub core: std::sync::Arc<dyn bank_common::core_rpc::CoreOps>,
     pub maintenance_minutes: u32,

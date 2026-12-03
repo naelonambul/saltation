@@ -1295,7 +1295,7 @@ async fn backfill_sequence() {
         db,
         clock,
         limits: Default::default(),
-        core_client: None,
+        core_target: bank::app::CoreTarget::Local,
         core_rpc_token: None,
         ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,

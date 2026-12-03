@@ -145,25 +145,6 @@ async fn main() -> anyhow::Result<()> {
 
     let db = Db::connect(&DbConfig::from_env().context("database configuration")?)
         .context("connect to Oracle")?;
-    let mut registry = Registry::default();
-    if !remote {
-        let applied = db.migrate().await.context("apply migrations")?;
-        tracing::info!(applied, "migrations up to date");
-        bank_core::features::register_jobs(&mut registry);
-    }
-    let clock = if remote {
-        Clock::init_readonly(db.clone())
-            .await
-            .context("initialise readonly clock")?
-    } else {
-        Clock::init(db.clone(), registry)
-            .await
-            .context("initialise the clock")?
-    };
-    if !remote {
-        clock.catch_up().await.context("catch up rollover")?;
-        clock.spawn_live_scheduler();
-    }
     let maintenance_minutes = match std::env::var("SALTATION_MAINTENANCE_MINUTES") {
         Ok(raw) if !raw.trim().is_empty() => {
             let minutes: u32 = raw
@@ -179,54 +160,72 @@ async fn main() -> anyhow::Result<()> {
         _ => 30,
     };
     tracing::info!(maintenance_minutes, "daily maintenance window configured");
-    if let Some((mongo, kafka_config, iggy_config)) = relay_config {
-        let iggy_sink = match iggy_config {
-            Some(cfg) => {
-                tracing::info!(
-                    http_url = %cfg.http_url,
-                    stream = %cfg.stream,
-                    topic = %cfg.topic,
-                    partitions = cfg.partitions_count,
-                    message_expiry_micros = cfg.message_expiry_micros,
-                    max_topic_size = cfg.max_topic_size,
-                    "outbox relay dual-sink enabled for Apache Iggy"
-                );
-                Some(iggy::IggySink::new(cfg).context("initialize Iggy HTTP client")?)
-            }
-            None => None,
-        };
-        match (mongo, kafka_config) {
-            (Ok(uri), Some(cfg)) => {
-                tracing::info!(topic = %cfg.topic, "outbox relay dual-sink enabled for Apache Kafka");
-                let sink = kafka::KafkaSink::new(cfg).context("initialize Kafka producer")?;
-                tokio::spawn(outbox_relay::run_with_kafka(db.clone(), uri, sink));
-            }
-            (Ok(uri), None) => {
-                tokio::spawn(outbox_relay::run_with_iggy(db.clone(), uri, iggy_sink));
-            }
-            (Err(_), _) => tracing::warn!("MONGO_URI is not set; the outbox relay is not running"),
-        }
-    }
     let metrics = serve(
         "metrics",
         addr("SALTATION_METRICS_ADDR", "0.0.0.0:9100")?,
         app::metrics_router(metrics),
     );
-    let core: std::sync::Arc<dyn bank_common::core_rpc::CoreOps> = match role {
-        Role::All => std::sync::Arc::new(bank_core::LocalCoreOps::new(db.clone(), clock.clone())),
-        Role::Service(client) => std::sync::Arc::new(client),
-        Role::Core(token) => {
-            let core = serve(
-                "core",
-                addr("SALTATION_CORE_RPC_ADDR", "0.0.0.0:8082")?,
-                bank_core::core_rpc::router().with_state(bank_core::core_rpc::CoreState {
-                    db,
-                    clock,
-                    core_rpc_token: Some(token),
-                }),
-            );
-            tokio::try_join!(core, metrics)?;
-            return Ok(());
+    let (clock, core): (_, std::sync::Arc<dyn bank_common::core_rpc::CoreOps>) = match role {
+        Role::Service(client) => (
+            bank_common::shared::clock::ReadClock::init_readonly(db.clone()).await?,
+            std::sync::Arc::new(client),
+        ),
+        role => {
+            let applied = db.migrate().await.context("apply migrations")?;
+            tracing::info!(applied, "migrations up to date");
+            let mut registry = Registry::default();
+            bank_core::features::register_jobs(&mut registry);
+            let clock = Clock::init(db.clone(), registry).await?;
+            clock.catch_up().await?;
+            clock.spawn_live_scheduler();
+            if let Some((mongo, kafka_config, iggy_config)) = relay_config {
+                let iggy_sink = match iggy_config {
+                    Some(cfg) => {
+                        tracing::info!(
+                            http_url = %cfg.http_url,
+                            stream = %cfg.stream,
+                            topic = %cfg.topic,
+                            partitions = cfg.partitions_count,
+                            message_expiry_micros = cfg.message_expiry_micros,
+                            max_topic_size = cfg.max_topic_size,
+                            "outbox relay dual-sink enabled for Apache Iggy"
+                        );
+                        Some(iggy::IggySink::new(cfg).context("initialize Iggy HTTP client")?)
+                    }
+                    None => None,
+                };
+                match (mongo, kafka_config) {
+                    (Ok(uri), Some(cfg)) => {
+                        tracing::info!(topic = %cfg.topic, "outbox relay dual-sink enabled for Apache Kafka");
+                        let sink =
+                            kafka::KafkaSink::new(cfg).context("initialize Kafka producer")?;
+                        tokio::spawn(outbox_relay::run_with_kafka(db.clone(), uri, sink));
+                    }
+                    (Ok(uri), None) => {
+                        tokio::spawn(outbox_relay::run_with_iggy(db.clone(), uri, iggy_sink));
+                    }
+                    (Err(_), _) => {
+                        tracing::warn!("MONGO_URI is not set; the outbox relay is not running")
+                    }
+                }
+            }
+            if let Role::Core(token) = role {
+                let core = serve(
+                    "core",
+                    addr("SALTATION_CORE_RPC_ADDR", "0.0.0.0:8082")?,
+                    bank_core::core_rpc::router().with_state(bank_core::core_rpc::CoreState {
+                        db,
+                        clock,
+                        core_rpc_token: Some(token),
+                    }),
+                );
+                tokio::try_join!(core, metrics)?;
+                return Ok(());
+            }
+            (
+                clock.read_clock(),
+                std::sync::Arc::new(bank_core::LocalCoreOps::new(db.clone(), clock)),
+            )
         }
     };
     let state = bank_service::app::ServiceState {

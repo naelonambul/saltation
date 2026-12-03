@@ -1,4 +1,4 @@
-pub use bank_common::shared::{api, clock, db, limits, outbox, rollover, telemetry};
+pub use bank_common::shared::{api, clock, db, limits, outbox, telemetry};
 pub mod auth;
 pub mod context;
 pub mod outcome;

@@ -585,7 +585,7 @@ async fn mydata_tier2_split_service_and_core_http_movements() {
     let core_client =
         bank::core_rpc::CoreClient::new(format!("http://{core_addr}"), rpc_token).unwrap();
     let mut service_state = base.state.clone();
-    service_state.core_client = Some(core_client.clone());
+    service_state.core_target = bank::app::CoreTarget::Remote(core_client.clone());
     let service_router = bank::app::service_router(service_state);
 
     let (status, sav) = call(
@@ -780,14 +780,13 @@ const PENSION_RECOVERY_EFFECTS: SqlStmt = SqlStmt {
 
 async fn recovery_service(client: &bank::core_rpc::CoreClient) -> axum::Router {
     let db = Db::connect(&DbConfig::from_env().unwrap()).unwrap();
-    let clock = bank::shared::clock::Clock::init_readonly(db.clone())
+    let clock = bank::shared::clock::ReadClock::init_readonly(db.clone())
         .await
         .unwrap();
-    bank::app::service_router(bank::app::AppState {
-        db,
+    bank_service::app::service_router(bank::app::ServiceState {
+        db: db.into(),
         clock,
-        core_client: Some(client.clone()),
-        core_rpc_token: None,
+        core: std::sync::Arc::new(client.clone()),
         ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         limits: Default::default(),
         maintenance_minutes: 0,

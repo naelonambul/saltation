@@ -19,7 +19,7 @@ async fn state() -> AppState {
         db,
         clock,
         limits: Default::default(),
-        core_client: None,
+        core_target: bank::app::CoreTarget::Local,
         core_rpc_token: None,
         ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
@@ -245,8 +245,9 @@ async fn control_credentials() {
     );
     let server = tokio::spawn(async move { axum::serve(core, clock_rpc).await.unwrap() });
     let router = app::service_router(state.clone());
-    state.core_client =
-        Some(bank::core_rpc::CoreClient::new(format!("http://{address}"), "test-core").unwrap());
+    state.core_target = bank::app::CoreTarget::Remote(
+        bank::core_rpc::CoreClient::new(format!("http://{address}"), "test-core").unwrap(),
+    );
     let clock_router = app::service_router(state);
     for path in [
         "clock",

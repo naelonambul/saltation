@@ -1,1 +1,1 @@
-pub use bank_common::shared::clock::*;
+pub use bank_core::shared::clock::*;
