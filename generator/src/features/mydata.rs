@@ -36,18 +36,26 @@ impl Actor<'_> {
     async fn drive(&mut self, bank: &BankClient, row: &Document, index: u32) -> Result<()> {
         let customer = row.get_str("customer_no")?;
         let account = row.get_str("account_no")?;
+        let phone = row.get_str("phone")?;
+        let password = row.get_str("password")?;
         let ctx = home_context(customer);
         let token = bank
             .login(
                 &self.request("customer", customer).await?,
-                row.get_str("phone")?,
-                row.get_str("password")?,
+                phone,
+                password,
                 &ctx,
             )
             .await?;
         macro_rules! call {
             ($method:ident $(,$arg:expr)*) => {{
                 let id = self.request("account", account).await?;
+                bank.$method(&id, &token, $($arg,)* &ctx).await?.1
+            }};
+        }
+        macro_rules! customer_call {
+            ($method:ident $(,$arg:expr)*) => {{
+                let id = self.request("customer", customer).await?;
                 bank.$method(&id, &token, $($arg,)* &ctx).await?.1
             }};
         }
@@ -67,7 +75,7 @@ impl Actor<'_> {
                     100_000
                 );
             } else {
-                call!(mydata_accounts);
+                customer_call!(mydata_accounts);
             }
         }
         if normal || matches!(self.label, "M1" | "M2") {
@@ -162,8 +170,8 @@ impl Actor<'_> {
             );
         }
         if normal {
-            call!(mydata_institutions);
-            call!(mydata_accounts);
+            customer_call!(mydata_institutions);
+            customer_call!(mydata_accounts);
             call!(mydata_transactions, account);
         }
         Ok(())

@@ -445,13 +445,18 @@ async fn full_run_labels_each_request_before_dispatch() {
             assert_eq!(label.get_str("scenario"),Ok(scenario));
             assert_eq!(label.get_str("scenario_instance_id").unwrap(),format!("r1:{scenario}:0"));
         }
-        if req.target=="/v2.0/ext/auth/login"{
-            assert_eq!(label.get_str("subject_type"),Ok("customer"));
-            assert_eq!(label.get_str("subject_id").unwrap(),format!("C{account}"));
-            assert_eq!(req.json()["phone"],account);
-        }else{
-            assert_eq!(label.get_str("subject_type"),Ok("account"));
-            assert_eq!(label.get_str("subject_id"),Ok(account));
+        if matches!(
+            req.target.as_str(),
+            "/v2.0/ext/auth/login" | "/mydata/v1/institutions" | "/mydata/v1/accounts"
+        ) {
+            assert_eq!(label.get_str("subject_type"), Ok("customer"));
+            assert_eq!(label.get_str("subject_id").unwrap(), format!("C{account}"));
+            if req.target == "/v2.0/ext/auth/login" {
+                assert_eq!(req.json()["phone"], account);
+            }
+        } else {
+            assert_eq!(label.get_str("subject_type"), Ok("account"));
+            assert_eq!(label.get_str("subject_id"), Ok(account));
         }
         json!({"access_token":TOKEN,"institution_code":"998","contract_no":"contract","policy_no":"policy","opened_at":"2026-01-01T12:00:00+09:00","plan_no":"plan","inv_account_no":"investment","pension_no":"pension"})
     }).await;
