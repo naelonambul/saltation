@@ -2,7 +2,7 @@ use super::*;
 use crate::shared::clock::business_date;
 use crate::shared::db::Db;
 use crate::shared::ledger::{self, Kind, LedgerError, Leg, Movement};
-use serde::Serialize;
+pub use bank_common::core_rpc::atm::*;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -12,68 +12,6 @@ const FINISH: SqlStmt = sql_stmt!("atm.cash_finish", "sql/cash_finish.sql");
 const ACCOUNT: SqlStmt = sql_stmt!("atm.operation_account", "sql/operation_account.sql");
 type Stored = (String, String, String, Option<String>);
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub enum Operation {
-    Withdraw,
-    Deposit,
-    Balance,
-}
-impl Operation {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Withdraw => "withdraw",
-            Self::Deposit => "deposit",
-            Self::Balance => "balance",
-        }
-    }
-    pub fn kind(self) -> &'static str {
-        match self {
-            Self::Withdraw => "ATM_WITHDRAW",
-            Self::Deposit => "ATM_DEPOSIT",
-            Self::Balance => "ATM_BALANCE",
-        }
-    }
-    pub fn cash(self) -> bool {
-        !matches!(self, Self::Balance)
-    }
-    fn endpoint(self) -> &'static str {
-        match self {
-            Self::Withdraw => "/atm/v1/cash/withdraw",
-            Self::Deposit => "/atm/v1/cash/deposit",
-            Self::Balance => "/atm/v1/balance",
-        }
-    }
-}
-#[derive(Deserialize, Serialize)]
-pub struct Cash {
-    idempotency_key: String,
-    amount: String,
-}
-#[derive(Serialize, Deserialize)]
-pub struct Plan {
-    pub ctx: RequestContext,
-    pub now: At,
-    pub terminal_digest: String,
-    pub hash: Option<String>,
-    pub op: Operation,
-    pub cash: Option<Cash>,
-    pub atm_withdraw: i64,
-    pub atm_withdraw_daily: i64,
-}
-impl Plan {
-    pub fn is_cash(&self) -> bool {
-        self.op.cash()
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Attempt {
-    pub status: u16,
-    pub code: String,
-    pub body: Value,
-    pub replayed: bool,
-    pub identity: Option<(String, String, String)>,
-}
 struct ResultRow {
     status: StatusCode,
     code: &'static str,

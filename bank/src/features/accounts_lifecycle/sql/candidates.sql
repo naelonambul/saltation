@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/accounts_lifecycle/sql/candidates.sql

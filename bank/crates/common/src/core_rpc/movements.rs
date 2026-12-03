@@ -189,3 +189,9 @@ pub struct MovementResponse {
     pub record: MovementRecord,
     pub replayed: bool,
 }
+
+pub enum MovementError {
+    Invalid,
+    Conflict,
+    Db(crate::shared::db::DbError),
+}

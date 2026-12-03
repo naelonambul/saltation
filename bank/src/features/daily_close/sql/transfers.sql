@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/daily_close/sql/transfers.sql

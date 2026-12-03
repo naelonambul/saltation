@@ -1135,7 +1135,7 @@ async fn savings_and_investment_rollover_recovery_split_core() {
             (
                 SqlStmt {
                     name: "test.reserve_savings",
-                    sql: include_str!("../src/features/savings/sql/reserve.sql"),
+                    sql: include_str!("../crates/service/src/features/savings/sql/reserve.sql"),
                 },
                 json!({(if credit { "Close" } else { "Contribute" }):body}),
             )
@@ -1143,7 +1143,7 @@ async fn savings_and_investment_rollover_recovery_split_core() {
             (
                 SqlStmt {
                     name: "test.reserve_investment",
-                    sql: include_str!("../src/features/investment/sql/reserve.sql"),
+                    sql: include_str!("../crates/service/src/features/investment/sql/reserve.sql"),
                 },
                 json!({(if credit { "Withdraw" } else { "Deposit" }):body}),
             )

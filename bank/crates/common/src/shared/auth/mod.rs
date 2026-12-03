@@ -674,6 +674,14 @@ impl<S: AuthState> FromRequestParts<S> for AuthAnalyst {
     }
 }
 
+pub fn expiry_payload(session_id: &str, ended_at: DateTime<FixedOffset>) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session_id,
+        "ended_at": ended_at.to_rfc3339(),
+        "end_reason": "expired"
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

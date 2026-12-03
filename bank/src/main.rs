@@ -1,7 +1,8 @@
+#![forbid(unsafe_code)]
 use std::net::SocketAddr;
 
 use anyhow::Context;
-use bank::app::{self, AppState};
+use bank::app;
 use bank::features::outbox_relay::{self, iggy, kafka};
 use bank::shared::clock::Clock;
 use bank::shared::db::{Db, DbConfig};
@@ -70,11 +71,10 @@ fn mongo_uri() -> Result<String, std::env::VarError> {
     ))
 }
 
-#[derive(PartialEq, Eq)]
 enum Role {
     All,
-    Core,
-    Service,
+    Core(String),
+    Service(bank_service::core_rpc::CoreClient),
 }
 
 fn required(name: &str) -> anyhow::Result<String> {
@@ -99,26 +99,19 @@ async fn main() -> anyhow::Result<()> {
         .context("invalid trusted proxy IP")?;
     let role = match std::env::var("SALTATION_ROLE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("all") => Role::All,
-        Ok("core") => Role::Core,
-        Ok("service") => Role::Service,
+        Ok("core") => Role::Core(required("SALTATION_CORE_RPC_TOKEN")?),
+        Ok("service") => Role::Service(
+            bank_service::core_rpc::CoreClient::new(
+                required("SALTATION_CORE_RPC_URL")?,
+                required("SALTATION_CORE_RPC_TOKEN")?,
+            )
+            .context("configure Core RPC client")?,
+        ),
         Ok(other) => anyhow::bail!("SALTATION_ROLE must be one of all, core, service; got {other}"),
         Err(e) => anyhow::bail!("invalid SALTATION_ROLE: {e}"),
     };
-    let (core_client, core_rpc_token) = match role {
-        Role::All => (None, None),
-        Role::Core => (None, Some(required("SALTATION_CORE_RPC_TOKEN")?)),
-        Role::Service => (
-            Some(
-                bank::core_rpc::CoreClient::new(
-                    required("SALTATION_CORE_RPC_URL")?,
-                    required("SALTATION_CORE_RPC_TOKEN")?,
-                )
-                .context("configure Core RPC client")?,
-            ),
-            None,
-        ),
-    };
-    let relay_config = if role != Role::Service {
+    let remote = matches!(role, Role::Service(_));
+    let relay_config = if !remote {
         let iggy_config = iggy::IggyConfig::from_env()
             .map_err(anyhow::Error::msg)
             .context("iggy configuration")?;
@@ -153,12 +146,12 @@ async fn main() -> anyhow::Result<()> {
     let db = Db::connect(&DbConfig::from_env().context("database configuration")?)
         .context("connect to Oracle")?;
     let mut registry = Registry::default();
-    if role != Role::Service {
+    if !remote {
         let applied = db.migrate().await.context("apply migrations")?;
         tracing::info!(applied, "migrations up to date");
         bank_core::features::register_jobs(&mut registry);
     }
-    let clock = if role == Role::Service {
+    let clock = if remote {
         Clock::init_readonly(db.clone())
             .await
             .context("initialise readonly clock")?
@@ -167,7 +160,7 @@ async fn main() -> anyhow::Result<()> {
             .await
             .context("initialise the clock")?
     };
-    if role != Role::Service {
+    if !remote {
         clock.catch_up().await.context("catch up rollover")?;
         clock.spawn_live_scheduler();
     }
@@ -186,15 +179,6 @@ async fn main() -> anyhow::Result<()> {
         _ => 30,
     };
     tracing::info!(maintenance_minutes, "daily maintenance window configured");
-    let state = AppState {
-        ingress,
-        db: db.clone(),
-        clock,
-        limits,
-        core_client,
-        core_rpc_token,
-        maintenance_minutes,
-    };
     if let Some((mongo, kafka_config, iggy_config)) = relay_config {
         let iggy_sink = match iggy_config {
             Some(cfg) => {
@@ -215,10 +199,10 @@ async fn main() -> anyhow::Result<()> {
             (Ok(uri), Some(cfg)) => {
                 tracing::info!(topic = %cfg.topic, "outbox relay dual-sink enabled for Apache Kafka");
                 let sink = kafka::KafkaSink::new(cfg).context("initialize Kafka producer")?;
-                tokio::spawn(outbox_relay::run_with_kafka(db, uri, sink));
+                tokio::spawn(outbox_relay::run_with_kafka(db.clone(), uri, sink));
             }
             (Ok(uri), None) => {
-                tokio::spawn(outbox_relay::run_with_iggy(db, uri, iggy_sink));
+                tokio::spawn(outbox_relay::run_with_iggy(db.clone(), uri, iggy_sink));
             }
             (Err(_), _) => tracing::warn!("MONGO_URI is not set; the outbox relay is not running"),
         }
@@ -228,19 +212,35 @@ async fn main() -> anyhow::Result<()> {
         addr("SALTATION_METRICS_ADDR", "0.0.0.0:9100")?,
         app::metrics_router(metrics),
     );
-    if role == Role::Core {
-        let core = serve(
-            "core",
-            addr("SALTATION_CORE_RPC_ADDR", "0.0.0.0:8082")?,
-            bank::core_rpc::router().with_state(state),
-        );
-        tokio::try_join!(core, metrics)?;
-        return Ok(());
-    }
+    let core: std::sync::Arc<dyn bank_common::core_rpc::CoreOps> = match role {
+        Role::All => std::sync::Arc::new(bank_core::LocalCoreOps::new(db.clone(), clock.clone())),
+        Role::Service(client) => std::sync::Arc::new(client),
+        Role::Core(token) => {
+            let core = serve(
+                "core",
+                addr("SALTATION_CORE_RPC_ADDR", "0.0.0.0:8082")?,
+                bank_core::core_rpc::router().with_state(bank_core::core_rpc::CoreState {
+                    db,
+                    clock,
+                    core_rpc_token: Some(token),
+                }),
+            );
+            tokio::try_join!(core, metrics)?;
+            return Ok(());
+        }
+    };
+    let state = bank_service::app::ServiceState {
+        db: db.into(),
+        clock,
+        core,
+        ingress,
+        limits,
+        maintenance_minutes,
+    };
     let public = serve(
         "public",
         addr("SALTATION_PUBLIC_ADDR", "0.0.0.0:8080")?,
-        app::service_router(state),
+        bank_service::app::service_router(state),
     );
     tokio::try_join!(public, metrics)?;
     Ok(())

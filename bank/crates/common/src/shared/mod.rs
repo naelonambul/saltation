@@ -1,4 +1,5 @@
 pub mod api;
+pub mod atm;
 pub mod auth;
 pub mod clock;
 pub mod context;

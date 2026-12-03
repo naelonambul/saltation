@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/payees/sql/insert_payee.sql

@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/transfers/sql/registered.sql

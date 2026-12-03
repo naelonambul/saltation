@@ -3,7 +3,7 @@ use super::*;
 
 const BACKLOG: SqlStmt = sql_stmt!(
     "outbox.select_backlog",
-    "../../src/shared/outbox/sql/select_backlog.sql"
+    "../../crates/common/src/shared/outbox/sql/select_backlog.sql"
 );
 const PREVIOUS: SqlStmt = sql_stmt!(
     "test.outbox_tune_previous",

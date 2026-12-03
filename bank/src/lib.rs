@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Saltation bank server library. The binary in `main.rs` wires it together;
 //! integration tests build the same routers through [`app`].
 

@@ -81,7 +81,7 @@ fn fixed(api: &Api, sequence: Vec<String>) -> (Router, Arc<AtomicUsize>) {
     .layer(from_fn(|req, next| {
         context::attach(Listener::Generator, req, next)
     }))
-    .with_state(api.state.clone());
+    .with_state(api.state.clone().service_state());
     (router, calls)
 }
 #[test]
@@ -91,8 +91,10 @@ fn country_codes_mirror_contract_and_numbers_pass_luhn() {
         &std::fs::read_to_string(format!("{dir}/codes/countries.json")).unwrap(),
     )
     .unwrap();
-    let embedded: Vec<String> =
-        serde_json::from_str(include_str!("../src/features/cards/countries.json")).unwrap();
+    let embedded: Vec<String> = serde_json::from_str(include_str!(
+        "../crates/service/src/features/cards/countries.json"
+    ))
+    .unwrap();
     assert_eq!(contract, embedded);
     assert_eq!(contract.len(), 249);
     assert_eq!(contract.iter().collect::<HashSet<_>>().len(), 249);

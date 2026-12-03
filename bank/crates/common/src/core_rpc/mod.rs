@@ -145,3 +145,51 @@ pub struct MovementQuery {
     pub product_domain: String,
     pub caller_id: String,
 }
+pub mod accounts;
+pub mod atm;
+pub mod cards;
+pub mod deposits;
+pub mod inbound;
+pub mod internal;
+pub mod loans;
+mod ops;
+pub mod payees;
+pub mod transfers;
+pub use ops::{CoreFuture, CoreHealth, CoreOps};
+pub fn product_token(signing_key: &str, product_domain: &str, caller_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut key = [0u8; 64];
+    let secret = signing_key.as_bytes();
+    if secret.len() > key.len() {
+        key[..32].copy_from_slice(&Sha256::digest(secret));
+    } else {
+        key[..secret.len()].copy_from_slice(secret);
+    }
+    let inner = Sha256::new()
+        .chain_update(key.map(|b| b ^ 0x36))
+        .chain_update((product_domain.len() as u64).to_be_bytes())
+        .chain_update(product_domain)
+        .chain_update(caller_id)
+        .finalize();
+    format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(key.map(|b| b ^ 0x5c))
+            .chain_update(inner)
+            .finalize()
+    )
+}
+
+#[derive(Debug)]
+pub enum CoreMovementRpcError {
+    Invalid,
+    Conflict,
+    ClosedBusinessDay,
+    Busy,
+    Unauthorized,
+    Config(String),
+    Transport(String),
+}
+mod failure;
+pub mod routes;
+pub use failure::RpcFailure;

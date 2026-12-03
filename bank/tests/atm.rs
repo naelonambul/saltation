@@ -1633,7 +1633,7 @@ async fn successful_uncommitted_run_releases_session_lock() {
     api.state.db = bank::shared::db::Db::connect(&config).unwrap();
     const LOCK: SqlStmt = sql_stmt!(
         "test.atm_lock_session",
-        "../src/features/atm/sql/lock_session.sql"
+        "../crates/common/src/shared/atm/sql/lock_session.sql"
     );
     const TRANSACTION: SqlStmt = sql_stmt!(
         "test.atm_local_transaction",
@@ -1756,7 +1756,7 @@ async fn open_session_lookup_serializes_end() {
     let token = open_for(&api, &terminal, &customer.account).await;
     const OPEN: SqlStmt = sql_stmt!(
         "test.atm_open_session",
-        "../src/features/atm/sql/open_session.sql"
+        "../crates/service/src/features/atm/sql/open_session.sql"
     );
     let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();

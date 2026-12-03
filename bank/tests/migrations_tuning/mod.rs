@@ -36,15 +36,15 @@ const PREVIOUS: SqlStmt = sql_stmt!("test.tune_previous", "../sql/accounts_tune_
 const ACCESS: SqlStmt = sql_stmt!("test.tune_access_plan", "../sql/tune_access_plan.sql");
 const REGISTERED: SqlStmt = sql_stmt!(
     "transfers.registered",
-    "../../src/features/transfers/sql/registered.sql"
+    "../../crates/core/src/features/transfers/sql/registered.sql"
 );
 const RESET: SqlStmt = sql_stmt!(
     "password_reset.peek_code",
-    "../../src/features/password_reset/sql/peek_code.sql"
+    "../../crates/service/src/features/password_reset/sql/peek_code.sql"
 );
 const REPORT: SqlStmt = sql_stmt!(
     "daily_close.report",
-    "../../src/features/daily_close/sql/report.sql"
+    "../../crates/core/src/features/daily_close/sql/report.sql"
 );
 
 fn access(s: &mut Session) -> Result<Vec<IndexAccess>, bank::shared::db::DbError> {

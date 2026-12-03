@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/atm/sql/select_lock_status.sql

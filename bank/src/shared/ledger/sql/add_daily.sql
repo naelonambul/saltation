@@ -1,1 +1,0 @@
-../../../../crates/core/src/shared/ledger/sql/add_daily.sql

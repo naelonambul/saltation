@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/accounts/sql/select_transactions_desc.sql

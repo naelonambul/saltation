@@ -394,7 +394,7 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
 
 const TIER1_RESERVE_POLICY: SqlStmt = SqlStmt {
     name: "test.tier1_reserve_policy",
-    sql: include_str!("../src/features/insurance/sql/reserve.sql"),
+    sql: include_str!("../crates/service/src/features/insurance/sql/reserve.sql"),
 };
 
 const TIER1_RESERVE_CONTRACT: SqlStmt = SqlStmt {

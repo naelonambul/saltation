@@ -282,7 +282,25 @@ dependencies = [
 name = "bank-service"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "argon2",
+ "axum",
  "bank-common",
+ "base64 0.22.1",
+ "chrono",
+ "http-body-util",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+ "ulid",
 ]
 
 [[package]]

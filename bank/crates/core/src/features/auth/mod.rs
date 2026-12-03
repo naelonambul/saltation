@@ -8,7 +8,6 @@ use crate::{
     sql_stmt,
 };
 use chrono::{DateTime, FixedOffset};
-use serde_json::json;
 pub struct AuthSessionExpiryJob;
 
 impl RolloverJob for AuthSessionExpiryJob {
@@ -75,12 +74,6 @@ fn expire_session_with_ended_at(
     Ok(())
 }
 
-pub fn expiry_payload(session_id: &str, ended_at: DateTime<FixedOffset>) -> serde_json::Value {
-    json!({
-        "session_id": session_id,
-        "ended_at": ended_at.to_rfc3339(),
-        "end_reason": "expired"
-    })
-}
+pub use bank_common::shared::auth::expiry_payload;
 
 const EXPIRE_SESSION: SqlStmt = sql_stmt!("auth.expire_session", "sql/expire_session.sql");

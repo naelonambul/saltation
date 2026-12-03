@@ -1698,7 +1698,7 @@ async fn card_payment_reconciliation(api: &Api) {
 
     const AUDIT: SqlStmt = sql_stmt!(
         "test.card_payment_close_audit",
-        "../src/features/daily_close/sql/transfers.sql"
+        "../crates/core/src/features/daily_close/sql/transfers.sql"
     );
     const SELECT_ID: SqlStmt = sql_stmt!(
         "test.card_payment_transfer_id",

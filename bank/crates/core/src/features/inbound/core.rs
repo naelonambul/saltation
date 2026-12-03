@@ -1,13 +1,11 @@
-use super::{DepositRequest, ENDPOINT};
 use crate::shared::api::{codes, fields};
-use crate::shared::context::RequestContext;
 use crate::shared::db::{Db, DbError, Session, SqlStmt};
 use crate::shared::ledger::{self, Kind, Leg, Movement};
 use crate::shared::outbox::{self, Event};
 use crate::shared::outcome::{self, StoredResolution};
 use crate::shared::telemetry::RequestStats;
 use crate::sql_stmt;
-use serde::{Deserialize, Serialize};
+pub use bank_common::core_rpc::inbound::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -16,25 +14,6 @@ const SELECT_RECEIVER: SqlStmt = sql_stmt!("inbound.select_receiver", "sql/selec
 const INSERT_REQUEST: SqlStmt = sql_stmt!("inbound.insert_request", "sql/insert_request.sql");
 const SELECT_STORED: SqlStmt = sql_stmt!("inbound.select_stored", "sql/select_stored.sql");
 const FINISH_REQUEST: SqlStmt = sql_stmt!("inbound.finish_request", "sql/finish_request.sql");
-
-#[derive(Serialize, Deserialize)]
-pub struct Plan {
-    pub req: DepositRequest,
-    pub amount: i64,
-    pub hash: String,
-    pub scope: String,
-    pub institution_code: String,
-    pub ctx: RequestContext,
-    pub now: chrono::DateTime<chrono::FixedOffset>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum Attempt {
-    Done { success: bool, body: Value },
-    Stored(String, String, Option<String>),
-    Conflict,
-    InvalidSender,
-}
 
 pub async fn execute(db: &Db, stats: &RequestStats, plan: Plan) -> Result<Attempt, DbError> {
     let plan = Arc::new(plan);

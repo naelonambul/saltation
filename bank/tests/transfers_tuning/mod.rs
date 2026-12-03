@@ -9,7 +9,7 @@ const PREVIOUS: SqlStmt = sql_stmt!(
 const ACCESS: SqlStmt = sql_stmt!("test.ledger_tune_access", "../sql/ledger_tune_access.sql");
 const ADD_DAILY: SqlStmt = sql_stmt!(
     "ledger.add_daily",
-    "../../src/shared/ledger/sql/add_daily.sql"
+    "../../crates/core/src/shared/ledger/sql/add_daily.sql"
 );
 
 #[tokio::test]

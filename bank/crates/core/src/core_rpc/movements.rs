@@ -13,12 +13,6 @@ const STORED: SqlStmt = sql_stmt!("movements.stored", "sql/stored_movement.sql")
 const ACCOUNT: SqlStmt = sql_stmt!("movements.account", "sql/movement_account.sql");
 const FINISH: SqlStmt = sql_stmt!("movements.finish", "sql/finish_movement.sql");
 
-pub enum MovementError {
-    Invalid,
-    Conflict,
-    Db(DbError),
-}
-
 fn parse(saved: &str) -> Result<MovementRecord, DbError> {
     serde_json::from_str(saved).map_err(|e| DbError::Config(format!("stored movement: {e}")))
 }

@@ -1,15 +1,8 @@
+pub use bank_common::core_rpc::cards::*;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
-use chrono::{DateTime, FixedOffset};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
-use super::fx::Validated;
-use crate::shared::api::codes;
-use crate::shared::auth;
-use crate::shared::context::RequestContext;
 use crate::shared::db::{Db, DbError, Session, SqlStmt};
 use crate::shared::ledger::{self, Kind, LedgerError, Leg, Movement};
 use crate::shared::outbox::{self, Event};
@@ -18,95 +11,12 @@ use crate::shared::telemetry::RequestStats;
 use crate::sql_stmt;
 
 const CHANNEL: &str = "CARD";
-pub const REQUEST_TYPE: &str = "CARD_PAYMENT";
+
 const CLAIM: SqlStmt = sql_stmt!("cards.claim_payment", "sql/claim_payment.sql");
 const STORED: SqlStmt = sql_stmt!("cards.stored_payment", "sql/stored_payment.sql");
 const LOCK_CARD: SqlStmt = sql_stmt!("cards.lock_card", "sql/lock_card.sql");
 const INSERT: SqlStmt = sql_stmt!("cards.insert_authorization", "sql/insert_authorization.sql");
 const FINISH: SqlStmt = sql_stmt!("cards.finish_payment", "sql/finish_payment.sql");
-
-#[derive(Deserialize, Serialize)]
-pub struct Plan {
-    pub ctx: RequestContext,
-    pub now: DateTime<FixedOffset>,
-    pub client_id: String,
-    pub scope: String,
-    pub validated: Validated,
-}
-
-impl Plan {
-    fn hash(&self) -> String {
-        let canonical = json!([
-            REQUEST_TYPE,
-            self.validated.message.card_no.as_str(),
-            self.validated.amount,
-            self.validated.message.currency.as_str(),
-            self.validated.message.merchant_name.as_str(),
-            self.validated.message.mcc.as_str(),
-            self.validated.message.country.as_str(),
-            self.validated.message.entry_mode.as_str(),
-            self.validated.latitude,
-            self.validated.longitude,
-        ]);
-        auth::hex(&Sha256::digest(canonical.to_string()))
-    }
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Decline {
-    UnknownCard,
-    BlockedCard,
-    ClosedAccount,
-    InsufficientBalance,
-}
-
-impl Decline {
-    fn bank_result(self) -> (&'static str, &'static str) {
-        match self {
-            Self::UnknownCard => ("404", "카드를 찾을 수 없습니다"),
-            Self::BlockedCard => ("403", "사용 정지된 카드입니다"),
-            Self::ClosedAccount => ("403", "계좌 상태 오류"),
-            Self::InsufficientBalance => ("405", "잔액 부족"),
-        }
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct Decision {
-    pub krw_amount: u64,
-    pub decline: Option<Decline>,
-    pub account_no: Option<String>,
-}
-
-impl Decision {
-    pub fn status(&self) -> StatusCode {
-        if self.decline.is_some() {
-            StatusCode::UNPROCESSABLE_ENTITY
-        } else {
-            StatusCode::OK
-        }
-    }
-
-    pub fn code(&self) -> &'static str {
-        if self.decline.is_some() {
-            codes::BANK_REJECTED
-        } else {
-            codes::SUCCESS
-        }
-    }
-
-    pub fn bank_result(&self) -> (&'static str, &'static str) {
-        self.decline.map_or(("000", ""), Decline::bank_result)
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-pub enum Attempt {
-    Executed(Decision),
-    Replay(Decision),
-    Conflict,
-}
 
 fn previous(s: &mut Session, p: &Plan, key: &str, hash: &str) -> Result<Attempt, DbError> {
     s.rollback()?;

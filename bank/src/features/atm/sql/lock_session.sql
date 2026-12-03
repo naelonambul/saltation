@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/atm/sql/lock_session.sql

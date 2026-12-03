@@ -1,9 +1,7 @@
-use chrono::{DateTime, FixedOffset};
-use serde::{Deserialize, Serialize};
+pub use bank_common::core_rpc::payees::*;
 use serde_json::json;
 
 use crate::shared::api::{codes, fields::BANK_CODE};
-use crate::shared::context::RequestContext;
 use crate::shared::db::{Db, DbError, Session, SqlStmt};
 use crate::shared::outbox::{self, Event};
 use crate::shared::telemetry::RequestStats;
@@ -16,69 +14,6 @@ const LIST_PAYEES: SqlStmt = sql_stmt!("payees.list_payees", "sql/list_payees.sq
 const SELECT_PAYEE: SqlStmt = sql_stmt!("payees.select_payee", "sql/select_payee.sql");
 const DELETE_PAYEE: SqlStmt = sql_stmt!("payees.delete_payee", "sql/delete_payee.sql");
 const CHANNEL: &str = "MOBILE";
-
-type PayeeRow = (i64, String, String, String, String, Option<String>, String);
-
-#[derive(Serialize, Deserialize)]
-pub struct PayeeRecord {
-    pub id: i64,
-    pub bank_code: String,
-    pub bank_name: String,
-    pub account_num: String,
-    pub holder_name: String,
-    pub alias: Option<String>,
-    pub registered_dtime: String,
-}
-
-impl PayeeRecord {
-    fn from_row(row: PayeeRow) -> Self {
-        let (id, bank_code, bank_name, account_num, holder_name, alias, registered_dtime) = row;
-        Self {
-            id,
-            bank_code,
-            bank_name,
-            account_num,
-            holder_name,
-            alias,
-            registered_dtime,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct RegisterPayeeCommand {
-    pub customer_id: i64,
-    pub customer_no: String,
-    pub session_id: String,
-    pub bank_code: String,
-    pub account_num: String,
-    pub alias: Option<String>,
-    pub ctx: RequestContext,
-    pub now: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct DeletePayeeCommand {
-    pub customer_id: i64,
-    pub customer_no: String,
-    pub session_id: String,
-    pub payee_id: i64,
-    pub ctx: RequestContext,
-    pub now: DateTime<FixedOffset>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum RecipientRejection {
-    InvalidState,
-    NotFound,
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum RegisterPayeeOutcome {
-    Registered(PayeeRecord),
-    Rejected(RecipientRejection),
-    Duplicate,
-}
 
 fn resolve(
     s: &mut Session,

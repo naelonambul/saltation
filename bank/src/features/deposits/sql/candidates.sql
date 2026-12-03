@@ -1,1 +1,0 @@
-../../../../crates/core/src/features/deposits/sql/candidates.sql
