@@ -141,7 +141,7 @@ impl MovementCommand {
             && [&self.source_account_no, &self.target_account_no]
                 .into_iter()
                 .flatten()
-                .all(|s| (1..=16).contains(&s.len()))
+                .all(|s| (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
             && self
                 .print_content
                 .as_ref()
@@ -417,6 +417,13 @@ mod tests {
             "caller_id":"Loans-1"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn rejects_non_digit_account_number() {
+        let mut c = command();
+        c.target_account_no = Some("ACCT1234".into());
+        assert!(!c.valid_payload());
     }
 
     #[test]

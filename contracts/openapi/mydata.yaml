@@ -16,7 +16,7 @@ paths:
                   institution_code: {type: string, enum: ["998"]}
                   institution_name: {type: string, enum: [살테이션은행]}
                   institution_type: {type: string, enum: [SALTATION]}
-                  services: {type: array, items: {type: string, enum: [DEMAND, TERM, LOAN, INSTALLMENT, INSURANCE]}}
+                  services: {type: array, items: {type: string, enum: [DEMAND, TERM, LOAN, INSTALLMENT, INSURANCE, SAVINGS, INVESTMENT, PENSION]}}
                   products:
                     type: array
                     items:
