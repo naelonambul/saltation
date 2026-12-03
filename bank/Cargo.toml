@@ -1,3 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["."]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
 [package]
 name = "bank"
 version = "0.1.0"
@@ -12,6 +23,9 @@ name = "bank"
 path = "src/main.rs"
 
 [dependencies]
+bank-common = { path = "crates/common" }
+bank-core = { path = "crates/core" }
+bank-service = { path = "crates/service" }
 anyhow = "1"
 argon2 = "0.5"
 base64 = "0.22"
@@ -41,11 +55,8 @@ http-body-util = "0.1"
 jsonschema = "0.61.1"
 serde_yaml = "0.9.34"
 
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
+[lints]
+workspace = true
 
 [profile.dev]
 debug = "line-tables-only"

@@ -204,6 +204,9 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "bank-common",
+ "bank-core",
+ "bank-service",
  "base64 0.22.1",
  "chrono",
  "http-body-util",
@@ -227,6 +230,24 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "ulid",
+]
+
+[[package]]
+name = "bank-common"
+version = "0.1.0"
+
+[[package]]
+name = "bank-core"
+version = "0.1.0"
+dependencies = [
+ "bank-common",
+]
+
+[[package]]
+name = "bank-service"
+version = "0.1.0"
+dependencies = [
+ "bank-common",
 ]
 
 [[package]]
