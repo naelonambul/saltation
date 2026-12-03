@@ -7,14 +7,18 @@ use bank::features::savings::SavingsMissedJob;
 use bank::shared::auth::hex;
 use bank::shared::clock::business_date;
 use bank::shared::context::{Listener, RequestContext};
+use bank::shared::db::{Db, DbConfig, SqlStmt};
 use bank::shared::rollover::RolloverJob;
 use bank::shared::telemetry::RequestStats;
+use chrono::{DateTime, FixedOffset};
 use common::{api, call, customer, new_id};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+static CLOCK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn mydata_tier2_end_to_end() {
+    let _clock = CLOCK_TEST.lock().await;
     let api = api().await;
     let a = customer(&api, 2_000_000).await;
     let b = customer(&api, 200_000).await;
@@ -540,6 +544,7 @@ async fn mydata_tier2_end_to_end() {
 
 #[tokio::test]
 async fn mydata_tier2_split_service_and_core_http_movements() {
+    let _clock = CLOCK_TEST.lock().await;
     if std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
         .ok()
         .is_none_or(|v| v.trim().is_empty())
@@ -744,4 +749,269 @@ async fn mydata_tier2_split_service_and_core_http_movements() {
         .unwrap();
     assert_eq!(demand["balance_amt"], 450_000);
     core_task.abort();
+}
+
+const PENSION_CLOCK_SNAPSHOT: SqlStmt = SqlStmt {
+    name: "test.pension_clock_snapshot",
+    sql: "SELECT business_time, TO_CHAR(rolled_through,'YYYY-MM-DD'), last_advanced_at FROM sim_clock WHERE id='X'",
+};
+
+const RESTORE_PENSION_CLOCK: SqlStmt = SqlStmt {
+    name: "test.restore_pension_clock",
+    sql: "UPDATE sim_clock SET business_time=:1, rolled_through=TO_DATE(:2,'YYYY-MM-DD'), last_advanced_at=:3 WHERE id='X'",
+};
+
+const PENSION_OWNER: SqlStmt = SqlStmt {
+    name: "test.pension_owner",
+    sql: "SELECT customer_id FROM account WHERE account_no=:1",
+};
+
+const RESERVE_PENSION: SqlStmt = SqlStmt {
+    name: "test.reserve_pension",
+    sql: "INSERT INTO pension_operation(operation_key,pension_lock,request_body,decided_at) VALUES(:1,:2,:3,:4)",
+};
+
+const PENSION_RECOVERY_EFFECTS: SqlStmt = SqlStmt {
+    name: "test.pension_recovery_effects",
+    sql: "SELECT (SELECT COUNT(*) FROM transfer t JOIN transaction_request r ON r.request_id=t.request_id WHERE r.idem_key=o.operation_key), (SELECT COUNT(*) FROM pension_transaction p WHERE p.idem_key=o.operation_key), o.result FROM pension_operation o WHERE o.operation_key=:1 AND o.pension_lock IS NULL",
+};
+
+async fn pension_service(client: &bank::core_rpc::CoreClient) -> axum::Router {
+    let db = Db::connect(&DbConfig::from_env().unwrap()).unwrap();
+    let clock = bank::shared::clock::Clock::init_readonly(db.clone())
+        .await
+        .unwrap();
+    bank::app::service_router(bank::app::AppState {
+        db,
+        clock,
+        core_client: Some(client.clone()),
+        core_rpc_token: None,
+        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
+        limits: Default::default(),
+        maintenance_minutes: 0,
+    })
+}
+
+#[tokio::test]
+async fn pension_rollover_recovery_split_core() {
+    let _clock = CLOCK_TEST.lock().await;
+    let mut base = api().await;
+    let state = base.state.clock.state().await.unwrap();
+    if state.mode == bank::shared::clock::ClockMode::Live {
+        assert_eq!(
+            std::env::var("SALTATION_TEST_EXPECT_LIVE").as_deref(),
+            Ok("1")
+        );
+        return;
+    }
+    if std::env::var("PENSION_RECOVERY_CHILD").is_err() {
+        let (time, rolled, advanced): (DateTime<FixedOffset>, String, DateTime<FixedOffset>) = base
+            .state
+            .db
+            .run(|s| s.query_row(&PENSION_CLOCK_SNAPSHOT, &[]))
+            .await
+            .unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("PENSION_RECOVERY_CHILD", "1")
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", "pension-recovery-key")
+            .args([
+                "--exact",
+                "pension_rollover_recovery_split_core",
+                "--nocapture",
+            ])
+            .status();
+        base.state
+            .db
+            .run(move |s| {
+                s.execute(&RESTORE_PENSION_CLOCK, &[&time, &rolled, &advanced])?;
+                s.commit()
+            })
+            .await
+            .unwrap();
+        assert!(status.unwrap().success());
+        return;
+    }
+    let end = bank::shared::rollover::last_instant(business_date(state.business_time));
+    base.state.clock.set(end).await.unwrap();
+    let a = customer(&base, 2_000_000).await;
+    let account = a.account.clone();
+    let owner: i64 = base
+        .state
+        .db
+        .run(move |s| s.query_row(&PENSION_OWNER, &[&account]))
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rpc = "pension-recovery-rpc";
+    let client =
+        bank::core_rpc::CoreClient::new(format!("http://{}", listener.local_addr().unwrap()), rpc)
+            .unwrap();
+    base.state.core_rpc_token = Some(rpc.into());
+    let core = bank::core_rpc::router().with_state(base.state.clone());
+    let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
+    let mut service = pension_service(&client).await;
+    let open = json!({
+        "idempotency_key": new_id(),
+        "linked_account_no": a.account,
+        "pension_type": "IRP",
+        "initial_contribution": 500_000
+    });
+    let (status, account) = call(
+        &service,
+        "POST",
+        "/pension/v1/accounts",
+        &new_id(),
+        Some(&a.token),
+        Some(open),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{account}");
+    let no = account["pension_no"].as_str().unwrap().to_owned();
+    let path = format!("/pension/v1/accounts/{no}/contribute");
+    let decided = end;
+    let mut balance = 500_000;
+    for scenario in ["same-day", "posted", "unposted"] {
+        let key = new_id();
+        let body = json!({"idempotency_key":key,"amount":100});
+        let derived = hex(&Sha256::digest(
+            json!(["pension", "contribute", owner, no, key]).to_string(),
+        ));
+        let reserve = (
+            derived.clone(),
+            no.clone(),
+            json!({"Contribute":body}).to_string(),
+        );
+        base.state
+            .db
+            .run(move |s| {
+                s.execute(
+                    &RESERVE_PENSION,
+                    &[&reserve.0, &reserve.1, &reserve.2, &decided],
+                )?;
+                s.commit()
+            })
+            .await
+            .unwrap();
+        if scenario != "unposted" {
+            let command = MovementCommand {
+                ctx: RequestContext {
+                    request_id: new_id(),
+                    listener: Listener::Public,
+                    human: true,
+                    ip: None,
+                    region: None,
+                    device_id: None,
+                },
+                now: decided,
+                amount: 100,
+                kind: MovementKind::Debit,
+                reason: MovementReason::PensionContribution,
+                source_account_no: Some(a.account.clone()),
+                target_account_no: None,
+                product_domain: "pension".into(),
+                product_ref: no.clone(),
+                idempotency_key: derived.clone(),
+                caller_kind: CallerKind::ProductService,
+                caller_id: "pension".into(),
+                print_content: None,
+            };
+            let token = product_token("pension-recovery-key", "pension", "pension");
+            assert!(
+                client
+                    .post_movement(
+                        &command.ctx.request_id,
+                        &RequestStats::default(),
+                        &command,
+                        &token
+                    )
+                    .await
+                    .unwrap()
+                    .record
+                    .transfer_id
+                    .is_some()
+            );
+        }
+        if scenario == "same-day" {
+            for conflict in [
+                json!({"idempotency_key":key,"amount":101}),
+                json!({"idempotency_key":new_id(),"amount":100}),
+            ] {
+                assert_eq!(
+                    call(
+                        &service,
+                        "POST",
+                        &path,
+                        &new_id(),
+                        Some(&a.token),
+                        Some(conflict)
+                    )
+                    .await
+                    .0,
+                    StatusCode::CONFLICT
+                );
+            }
+        }
+        if scenario == "posted" {
+            drop(service);
+            assert!(
+                base.state.clock.advance(1).await.unwrap().rolled_through >= business_date(decided)
+            );
+            service = pension_service(&client).await;
+        }
+        let retry_id = new_id();
+        let (status, result) = call(
+            &service,
+            "POST",
+            &path,
+            &retry_id,
+            Some(&a.token),
+            Some(body),
+        )
+        .await;
+        let rejected = scenario == "unposted";
+        let expected = i64::from(!rejected);
+        let (postings, tx, saved): (i64, i64, String) = base
+            .state
+            .db
+            .run(move |s| s.query_row(&PENSION_RECOVERY_EFFECTS, &[&derived]))
+            .await
+            .unwrap();
+        assert_eq!((postings, tx), (expected, expected));
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        if rejected {
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(saved, json!({"movement_rejected":true}));
+        } else {
+            assert_eq!(status, StatusCode::OK, "{result}");
+            assert_eq!(result, saved);
+            assert_eq!(result["request_id"], retry_id);
+            assert!(
+                result["api_tran_id"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<ulid::Ulid>()
+                    .is_ok()
+            );
+            assert_eq!(result["rsp_code"], "A0000");
+            assert_eq!(
+                result["api_tran_dtm"],
+                decided.format("%Y%m%d%H%M%S%3f").to_string()
+            );
+            balance += 100;
+            assert_eq!(result["balance"], balance);
+        }
+        let (status, next) = call(
+            &service,
+            "POST",
+            &path,
+            &new_id(),
+            Some(&a.token),
+            Some(json!({"idempotency_key":new_id(),"amount":1})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{next}");
+        balance += 1;
+        assert_eq!(next["balance"], balance);
+    }
+    task.abort();
 }
