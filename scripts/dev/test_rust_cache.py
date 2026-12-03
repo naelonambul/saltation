@@ -100,6 +100,21 @@ class Freshness(unittest.TestCase):
                 self.source(label)
                 self.run_guard(label, profile)
 
+    def test_workspace_member_old_timestamps(self):
+        member = self.bank / 'support'
+        (self.root / 'support').rename(member)
+        manifest = self.bank / 'Cargo.toml'
+        manifest.write_text(manifest.read_text().replace('../support', 'support')
+                            + '[workspace]\nmembers=["support"]\n')
+        for label in ('A', 'B', 'A'):
+            source = member / 'src/lib.rs'
+            source.write_text(f"""pub fn suffix() -> &'static str {{ "{label}" }}\n""")
+            os.utime(source, (946684800, 946684800))
+            result = subprocess.run(self.command(), env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), 'A:' + label)
+            self.assertIn('Compiling cache_support', result.stderr)
+
     def test_debug_success_does_not_bless_release(self):
         self.run_guard('A', 'release')
         self.source('B')

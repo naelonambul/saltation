@@ -90,6 +90,7 @@
       "paths": [
         "contracts/**",
         "bank/src/**",
+        "bank/crates/**",
         "scripts/ops/test_event_contracts.py",
         "checks.json"
       ],

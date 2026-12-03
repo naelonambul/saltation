@@ -316,9 +316,12 @@ tune_outbox_cursor_snapshot() {
   sql_text="$(python3 -c '
 from pathlib import Path
 import sys
-sql = Path(sys.argv[1]).read_text().rstrip("\r\n")
+bank = Path(sys.argv[1])
+sources = [bank / "src", *(bank / "crates" / crate / "src" for crate in ("common", "core", "service"))]
+path, = (match for source in sources for match in source.glob("features/outbox_relay/sql/select_batch.sql"))
+sql = path.read_text().rstrip("\r\n")
 print(" || CHR(10) || ".join(chr(39) + line.replace(chr(39), chr(39)*2) + chr(39) for line in sql.split("\n")))
-' "$root/bank/src/features/outbox_relay/sql/select_batch.sql")" || return
+' "$root/bank")" || return
   {
     if [[ "$phase" == start ]]; then
       printf '%s\n' "$logons"

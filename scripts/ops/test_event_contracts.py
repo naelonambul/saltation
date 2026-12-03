@@ -9,8 +9,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "contracts"
-RUST_SOURCE = ROOT / "bank/src"
-ATM = Path("features/atm")
+RUST_SOURCES = [ROOT / "bank/src", *(ROOT / "bank/crates" / crate / "src" for crate in ("common", "core", "service"))]
+ATM = Path("shared/atm")
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
 KEYWORDS = {
     "$schema", "$id", "$defs", "$ref", "title", "description",
@@ -414,7 +414,7 @@ def remember_binding(statement, scope):
 
 
 def producer_literals(source, path):
-    atm_helper = path.is_relative_to(ATM)
+    atm_helper = path.is_relative_to(ATM) or path.is_relative_to("features/atm")
 
     def walk(tokens, scope, event_names, forwarded=None):
         tokens = list(production_tokens(tokens))
@@ -683,8 +683,8 @@ class EventContracts(unittest.TestCase):
         self.assertEqual(self.catalog, set(self.definitions))
         self.assertTrue(self.catalog)
         producers = {}
-        for path in sorted(RUST_SOURCE.rglob("*.rs")):
-            relative = path.relative_to(RUST_SOURCE)
+        for source, path in sorted((source, path) for source in RUST_SOURCES for path in source.rglob("*.rs")):
+            relative = path.relative_to(source)
             for kind in producer_literals(path.read_text(encoding="utf-8"), relative):
                 producers.setdefault(kind, []).append(relative.as_posix())
         unknown_locations = {kind: producers[kind] for kind in sorted(producers.keys() - self.catalog)}

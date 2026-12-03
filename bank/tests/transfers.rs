@@ -156,8 +156,9 @@ async fn customer_mutations_work_over_core_rpc() {
     let core_server = tokio::spawn(async move { axum::serve(core_listener, core).await.unwrap() });
 
     let mut service_state = api.state.clone();
-    service_state.core_client =
-        Some(CoreClient::new(format!("http://{core_addr}"), "test-core-secret").unwrap());
+    service_state.core_target = bank::app::CoreTarget::Remote(
+        CoreClient::new(format!("http://{core_addr}"), "test-core-secret").unwrap(),
+    );
     let service = common::generator_router(service_state);
     let service_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let service_addr = service_listener.local_addr().unwrap();

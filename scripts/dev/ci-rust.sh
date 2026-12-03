@@ -15,14 +15,16 @@ run() {
     "$image" "$@"
 }
 case "${1:-}" in
-  fmt)    run cargo fmt --check ;;
-  fmt-write) run cargo fmt ;;
-  clippy) run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo clippy --locked --all-targets -- -D warnings ;;
+  fmt)    run cargo fmt --all --check ;;
+  fmt-write) run cargo fmt --all ;;
+  clippy) run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo clippy --workspace --locked --all-targets -- -D warnings ;;
   test)
     run python3 /repo-scripts/test_rust_cache.py
     python3 "$root/scripts/dev/test_rust_cache_image.py"
     bash "$root/scripts/dev/test_cargo_container.sh"
-    run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked --lib --bins
+    tree="$(run cargo tree --locked -p bank-service --all-features --target all -e normal,build --prefix none --format '{p}')"
+    awk '$1 ~ /^(bank|bank-core|rdkafka|rdkafka-sys|mongodb)$/ { print "Forbidden bank-service dependency:", $1 > "/dev/stderr"; exit 1 }' <<<"$tree"
+    run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --workspace --locked --lib --bins
     ;;
   lock)   run cargo generate-lockfile ;;
   *) echo "usage: $0 fmt|fmt-write|clippy|test|lock" >&2; exit 2 ;;

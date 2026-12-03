@@ -5,7 +5,7 @@
 FROM oraclelinux:9 AS dev
 ENV ORA_SDTZ=+09:00
 ARG RUST_VERSION=1.99.1
-RUN dnf -y install gcc gcc-c++ lld make zlib-devel && dnf clean all
+RUN dnf -y install python3 gcc gcc-c++ lld make zlib-devel && dnf clean all
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION" -c rustfmt -c clippy
 ENV PATH="/root/.cargo/bin:${PATH}" CARGO_TARGET_DIR=/target
@@ -15,7 +15,10 @@ FROM dev AS build
 ARG CARGO_BUILD_JOBS=1
 COPY . .
 RUN --mount=type=cache,target=/root/.cargo/registry --mount=type=cache,id=saltation-bank-build-guarded-v1,target=/target,sharing=locked \
-    cargo clean --release --package bank --locked && CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --release --locked && cp /target/release/bank /bank
+    cargo metadata --locked --no-deps --format-version 1 > /tmp/workspace.json && \
+    members="$(python3 -c 'import json; m=json.load(open("/tmp/workspace.json")); names={p["id"]:p["name"] for p in m["packages"]}; print(*[names[i] for i in m["workspace_members"]])')" && \
+    for member in $members; do cargo clean --release --package "$member" --locked || exit 1; done && \
+    CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --release --locked -p bank --bin bank && cp /target/release/bank /bank
 
 FROM oraclelinux:9-slim AS runtime
 ENV ORA_SDTZ=+09:00 \

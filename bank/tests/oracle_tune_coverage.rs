@@ -12,12 +12,14 @@ type PayeeRow = (i64, String, String, String, String, Option<String>, String);
 // Both the statement name and its bytes are the production ones. Report only
 // after the adapter has executed (and, for queries, fetched) successfully.
 macro_rules! production {
-    ($s:expr, $method:ident, $feature:literal, $file:literal, $binds:expr) => {{
+    ($s:expr, $method:ident, $owner:literal, $feature:literal, $file:literal, $binds:expr) => {{
         let result = $s.$method(
             &SqlStmt {
                 name: concat!($feature, ".", $file),
                 sql: include_str!(concat!(
-                    "../src/features/",
+                    "../crates/",
+                    $owner,
+                    "/",
                     $feature,
                     "/sql/",
                     $file,
@@ -30,7 +32,9 @@ macro_rules! production {
             $s,
             concat!("features/", $feature, "/sql/", $file, ".sql"),
             include_str!(concat!(
-                "../src/features/",
+                "../crates/",
+                $owner,
+                "/",
                 $feature,
                 "/sql/",
                 $file,
@@ -187,6 +191,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     let rows: Vec<TransactionRow> = production!(
         s,
         query_all,
+        "core/src/features",
         "accounts",
         "select_transactions_asc",
         &[
@@ -211,13 +216,20 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     let failures = production!(
         s,
         insert_returning_id,
+        "service/src/features",
         "auth",
         "record_failure",
         &[&(now + Duration::minutes(30)), &customer]
     );
     assert_eq!(failures, 5);
-    let (_, _, _, stored_failures, locked): (i64, String, String, i64, Option<At>) =
-        production!(s, query_row, "auth", "select_login", &[&phone]);
+    let (_, _, _, stored_failures, locked): (i64, String, String, i64, Option<At>) = production!(
+        s,
+        query_row,
+        "service/src/features",
+        "auth",
+        "select_login",
+        &[&phone]
+    );
     assert_eq!(stored_failures, failures);
     assert_eq!(locked, Some(now + Duration::minutes(30)));
 
@@ -244,46 +256,100 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
             &unique,
         ],
     )?;
-    let session: (String, String, At, Option<At>, String, String) =
-        production!(s, query_row, "atm", "lock_session", &[&token_hash]);
+    let session: (String, String, At, Option<At>, String, String) = production!(
+        s,
+        query_row,
+        "common/src/shared",
+        "atm",
+        "lock_session",
+        &[&token_hash]
+    );
     assert_eq!(session.0, unique);
     assert_eq!(session.1, account_no);
     assert_eq!(session.2, expires);
     assert!(session.3.is_none());
     assert_eq!(session.4, unique);
     assert_eq!(session.5, terminal);
-    let credential: (String, i64, Option<At>) =
-        production!(s, query_row, "atm", "lock_credential", &[&account_no]);
+    let credential: (String, i64, Option<At>) = production!(
+        s,
+        query_row,
+        "service/src/features",
+        "atm",
+        "lock_credential",
+        &[&account_no]
+    );
     assert_eq!(credential, ("ACTIVE".into(), 0, None));
-    let locked: Option<At> = production!(s, query_row, "atm", "select_lock_status", &[&account_no]);
+    let locked: Option<At> = production!(
+        s,
+        query_row,
+        "core/src/features",
+        "atm",
+        "select_lock_status",
+        &[&account_no]
+    );
     assert!(locked.is_none());
 
-    let _: (i64, String) =
-        production!(s, query_row, "password_reset", "select_customer", &[&phone]);
+    let _: (i64, String) = production!(
+        s,
+        query_row,
+        "service/src/features",
+        "password_reset",
+        "select_customer",
+        &[&phone]
+    );
     production!(
         s,
         execute,
+        "service/src/features",
         "password_reset",
         "insert_code",
         &[&customer, &hash, &now, &expires]
     );
-    let (reset, _): (i64, String) =
-        production!(s, query_row, "password_reset", "peek_code", &[&phone]);
-    let selected: (i64, Option<At>, At, i64) =
-        production!(s, query_row, "password_reset", "select_code", &[&customer]);
+    let (reset, _): (i64, String) = production!(
+        s,
+        query_row,
+        "service/src/features",
+        "password_reset",
+        "peek_code",
+        &[&phone]
+    );
+    let selected: (i64, Option<At>, At, i64) = production!(
+        s,
+        query_row,
+        "service/src/features",
+        "password_reset",
+        "select_code",
+        &[&customer]
+    );
     assert_eq!(selected.0, reset);
-    production!(s, execute, "password_reset", "fail_code", &[&reset]);
     production!(
         s,
         execute,
+        "service/src/features",
+        "password_reset",
+        "fail_code",
+        &[&reset]
+    );
+    production!(
+        s,
+        execute,
+        "service/src/features",
         "password_reset",
         "change_password",
         &[&hash, &now, &customer]
     );
-    production!(s, execute, "password_reset", "use_code", &[&now, &reset]);
     production!(
         s,
         execute,
+        "service/src/features",
+        "password_reset",
+        "use_code",
+        &[&now, &reset]
+    );
+    production!(
+        s,
+        execute,
+        "service/src/features",
         "password_reset",
         "revoke_tokens",
         &[&now, &customer]
@@ -291,6 +357,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     production!(
         s,
         execute,
+        "service/src/features",
         "password_reset",
         "end_sessions",
         &[&now, &customer]
@@ -298,15 +365,24 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     production!(
         s,
         execute,
+        "service/src/features",
         "password_reset",
         "insert_sms",
         &[&phone, &"coverage", &now]
     );
-    let _: (String, At) = production!(s, query_row, "password_reset", "select_sms", &[&phone]);
+    let _: (String, At) = production!(
+        s,
+        query_row,
+        "service/src/features",
+        "password_reset",
+        "select_sms",
+        &[&phone]
+    );
 
     let payee: i64 = production!(
         s,
         insert_returning_id,
+        "core/src/features",
         "payees",
         "insert_payee",
         &[
@@ -325,6 +401,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
         production!(
             s,
             insert_returning_id,
+            "core/src/features",
             "payees",
             "insert_payee",
             &[
@@ -339,11 +416,31 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
             ]
         );
     }
-    let payees: Vec<PayeeRow> = production!(s, query_all, "payees", "list_payees", &[&customer]);
+    let payees: Vec<PayeeRow> = production!(
+        s,
+        query_all,
+        "core/src/features",
+        "payees",
+        "list_payees",
+        &[&customer]
+    );
     assert!(payees.iter().any(|row| row.0 == payee));
-    let _: PayeeRow = production!(s, query_row, "payees", "select_payee", &[&payee, &customer]);
-    let _: (String, String, String) =
-        production!(s, query_row, "payees", "select_internal", &[&account_no]);
+    let _: PayeeRow = production!(
+        s,
+        query_row,
+        "core/src/features",
+        "payees",
+        "select_payee",
+        &[&payee, &customer]
+    );
+    let _: (String, String, String) = production!(
+        s,
+        query_row,
+        "core/src/features",
+        "payees",
+        "select_internal",
+        &[&account_no]
+    );
     let (bank, external): (String, String) = s.query_row(
         &SqlStmt {
             name: "tune.coverage.counterparty",
@@ -354,6 +451,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     let _: String = production!(
         s,
         query_row,
+        "core/src/features",
         "payees",
         "select_external",
         &[&bank, &external]
@@ -363,6 +461,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     let deposit: i64 = production!(
         s,
         insert_returning_id,
+        "core/src/features",
         "deposits",
         "insert_account",
         &[&deposit_no, &customer, &2i64, &now]
@@ -370,6 +469,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     production!(
         s,
         execute,
+        "core/src/features",
         "deposits",
         "insert_detail",
         &[&deposit, &account, &1i64, &date]
@@ -382,6 +482,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
         let extra = production!(
             s,
             insert_returning_id,
+            "core/src/features",
             "deposits",
             "insert_account",
             &[&number, &customer, &2i64, &now]
@@ -389,17 +490,30 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
         production!(
             s,
             execute,
+            "core/src/features",
             "deposits",
             "insert_detail",
             &[&extra, &account, &1i64, &maturity]
         );
     }
-    let deposits: Vec<(i64, i64, i64, String)> =
-        production!(s, query_all, "deposits", "candidates", &[&date]);
+    let deposits: Vec<(i64, i64, i64, String)> = production!(
+        s,
+        query_all,
+        "core/src/features",
+        "deposits",
+        "candidates",
+        &[&date]
+    );
     assert!(deposits.iter().any(|row| row.0 == deposit));
 
-    let violations: Vec<(i64, String, Option<i64>)> =
-        production!(s, query_all, "daily_close", "transfers", &[&start, &end]);
+    let violations: Vec<(i64, String, Option<i64>)> = production!(
+        s,
+        query_all,
+        "core/src/features",
+        "daily_close",
+        "transfers",
+        &[&start, &end]
+    );
     assert!(violations.iter().any(|row| row.0 == transfer));
     assert_eq!(
         violations
@@ -443,6 +557,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     production!(
         s,
         execute_batch,
+        "core/src/features",
         "daily_close",
         "mark_transfer_violations",
         &updates
@@ -465,8 +580,14 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
         .and_hms_opt(0, 0, 0)
         .expect("midnight")
         - Duration::hours(9);
-    let dormant: Vec<i64> =
-        production!(s, query_all, "accounts_lifecycle", "candidates", &[&cutoff]);
+    let dormant: Vec<i64> = production!(
+        s,
+        query_all,
+        "core/src/features",
+        "accounts_lifecycle",
+        "candidates",
+        &[&cutoff]
+    );
     assert!(dormant.contains(&account));
     let _: i64 = s.query_row(
         &SqlStmt {
@@ -478,6 +599,7 @@ fn cover(s: &mut Session) -> Result<(), DbError> {
     let eligible: i64 = production!(
         s,
         query_row,
+        "core/src/features",
         "accounts_lifecycle",
         "eligible",
         &[&account, &cutoff]

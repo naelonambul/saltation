@@ -4,7 +4,7 @@ use bank::shared::db::{DbError, Session};
 
 const HISTORY_ACCOUNT: SqlStmt = sql_stmt!(
     "accounts.select_history_account",
-    "../../src/features/accounts/sql/select_history_account.sql"
+    "../../crates/core/src/features/accounts/sql/select_history_account.sql"
 );
 
 const OWNER: SqlStmt = sql_stmt!("test.accounts_tune_owner", "../sql/accounts_tune_owner.sql");
@@ -15,15 +15,15 @@ const PREVIOUS: SqlStmt = sql_stmt!(
 const PLAN: SqlStmt = sql_stmt!("test.accounts_tune_plan", "../sql/accounts_tune_plan.sql");
 const ASC: SqlStmt = sql_stmt!(
     "accounts.select_transactions_asc",
-    "../../src/features/accounts/sql/select_transactions_asc.sql"
+    "../../crates/core/src/features/accounts/sql/select_transactions_asc.sql"
 );
 const DESC: SqlStmt = sql_stmt!(
     "accounts.select_transactions_desc",
-    "../../src/features/accounts/sql/select_transactions_desc.sql"
+    "../../crates/core/src/features/accounts/sql/select_transactions_desc.sql"
 );
 const BALANCE: SqlStmt = sql_stmt!(
     "accounts.select_balance",
-    "../../src/features/accounts/sql/select_balance.sql"
+    "../../crates/core/src/features/accounts/sql/select_balance.sql"
 );
 
 type At = DateTime<FixedOffset>;

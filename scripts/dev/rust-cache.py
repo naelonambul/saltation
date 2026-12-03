@@ -270,16 +270,25 @@ def main(children):
             source, profile, 'yes' if invalidated else 'no'), file=sys.stderr)
         children.check()
         if invalidated:
-            clean = ['cargo', 'clean', '--package', 'bank', '--locked']
+            status, output = children.run(
+                ['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'],
+                bank, env, capture=True)
+            if status or children.interrupted:
+                return status or 128 + children.interrupted
+            metadata = json.loads(output)
+            names = {package['id']: package['name'] for package in metadata['packages']}
+            clean = []
             if profile == 'release':
                 clean.append('--release')
             elif profile != 'debug':
                 clean.extend(['--profile', actual])
             if targets:
                 clean.extend(['--target', targets[0]])
-            status, _ = children.run(clean, bank, env)
-            if status or children.interrupted:
-                return status or 128 + children.interrupted
+            for member in metadata['workspace_members']:
+                args = ['cargo', 'clean', '--package', names[member], '--locked', *clean]
+                status, _ = children.run(args, bank, env)
+                if status or children.interrupted:
+                    return status or 128 + children.interrupted
         status, _ = children.run(command, bank, env)
         if status or children.interrupted:
             return status or 128 + children.interrupted

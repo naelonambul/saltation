@@ -173,43 +173,38 @@ The code is organised **by feature** (vertical slices): the Rust server follows 
 
 **Bank server layout**
 
+`bank/` is a four-package Cargo workspace (`members = ["crates/*"]`, `default-members = ["."]`, resolver 3, single root `Cargo.lock`, workspace-inherited `#![forbid(unsafe_code)]` and Clippy deny lints) that enforces the Service/Core role boundary at compile time while shipping one `bank` composition executable (`SALTATION_ROLE=all|core|service`):
+
 ```text
 bank/
-├── migrations/            # numbered plain-SQL schema migrations
-└── src/
-    ├── main.rs            # config, wiring, listeners
-    ├── app.rs             # composes feature routers per listener; registers rollover jobs
-    ├── shared/
-    │   ├── db/            # pool, transaction helper, statement runner (timing, logging)
-    │   ├── ledger/        # the only writer of balances, transaction rows, TRANSFER, daily totals
-    │   ├── clock/         # simulated clock, mode, operation barrier
-    │   ├── rollover/      # rollover job registry
-    │   ├── outbox/        # event envelope and outbox insert
-    │   ├── auth/          # token, session and client-credential extractors
-    │   ├── context/       # request ID and simulated context (valid simulation token required)
-    │   ├── api/           # response envelope, Open Banking codes, errors
-    │   └── telemetry/     # app.log writer, metrics
-    └── features/
-        ├── auth/          # login, logout, sessions, devices, password reset, SMS outbox
-        ├── accounts/      # user info, account list, balance, transaction history
-        ├── transfers/     # recipient inquiry, transfer, transfer result, limits
-        ├── inbound/       # inbound deposits from counterparty clients
-        ├── payees/
-        ├── deposits/      # term deposits, maturity rollover job
-        ├── loans/
-        ├── mydata/        # MyData read projection across fixed institution 998 and channels
-        ├── installment/   # principal-only integer installment finance + overdue rollover job
-        ├── insurance/     # synthetic insurance policies, integer premiums and claim payouts
-        ├── atm/           # ATM sessions and cash
-        ├── cards/         # debit cards and card network payments
-        ├── accounts_lifecycle/  # dormancy rollover job, status history
-        ├── daily_close/   # daily close rollover job and reports
-        ├── admin/         # analyst login and read-only queries
-        ├── internal/      # seeding, clock control, mode switch
-        └── outbox_relay/  # delivery of outbox events to MongoDB
+├── Cargo.toml             # workspace root + `bank` composition package (default member)
+├── migrations/            # numbered plain-SQL schema migrations (embedded by `bank-core`)
+├── src/
+│   ├── main.rs            # config, role selection (All/Core/Service), wiring, listeners
+│   ├── app.rs             # role router composition and test-facing AppState wiring
+│   └── lib.rs             # composition & test-facing facade re-exports
+├── tests/                 # 29 named integration test targets against `bank`
+└── crates/
+    ├── common/            # `bank-common`: role-neutral Oracle pool/values/sql_stmt!, request context,
+    │                      # telemetry, shared API/domain/auth/limit types, readonly clock primitives,
+    │                      # and typed Core RPC wire/operation trait contracts (no workspace deps)
+    ├── core/              # `bank-core` (-> `bank-common`): private Core RPC router, in-process Core
+    │                      # ops implementation, Core feature operations & SQL, `shared::ledger`
+    │                      # (sole writer of balances/tx rows/TRANSFER/daily totals), `outbox_relay`
+    │                      # (`rdkafka`, `mongodb`), migrations, writable clock & rollover jobs
+    └── service/           # `bank-service` (-> `bank-common`): public HTTP router, ingress middleware,
+                           # Service feature handlers & SQL (auth, accounts, transfers, inbound, payees,
+                           # deposits, loans, mydata, installment, insurance, savings, investment,
+                           # pension, atm, cards, admin, internal), outbound HTTP CoreClient,
+                           # and `product_movement` orchestration
 ```
 
-Each feature folder holds its router, handlers, rules, repository and its own `sql/` directory of hand-written Oracle statements.
+- **Allowed dependency direction:** `bank` → (`bank-service`, `bank-core`, `bank-common`), `bank-service` → `bank-common`, `bank-core` → `bank-common`. `bank-service` and `bank-core` never depend on each other.
+- **Unreachable internals:** `bank-service` has zero compile-time dependency on `bank`, `bank-core`, `rdkafka`, `rdkafka-sys`, `mongodb`, `shared::ledger`, `outbox_relay`, migrations, or writable clock/rollover job execution. CI enforces this via `cargo tree` on `bank-service`.
+- **Where a new feature goes:** Public HTTP routes, request validation, and Service-side SQL live under `bank/crates/service/src/features/<capability>/`; any ledger posting, Core RPC handler, or rollover job for that capability lives under `bank/crates/core/src/features/<capability>/`; only wire DTOs or operation traits shared across the boundary go in `bank-common`.
+- **Combined (`all`) vs split (`core`/`service`) composition:** `bank-service` accepts a required typed Core operations handle rather than a nullable fallback. Root `bank` injects the HTTP `CoreClient` in `Role::Service` and the in-process `bank-core` implementation (sharing the same `Clock` and operation barrier) in `Role::All`.
+
+Each feature folder holds its router/handlers or Core operations, rules, repository and its own `sql/` directory of hand-written Oracle statements.
 
 **Web app layout** (both apps): `src/app/` → `src/features/<feature>/` (`api/`, `components/`, `hooks/`, `types.ts`, `index.ts`) → `src/shared/`. Mobile features: auth, accounts, transfers, payees, deposits, loans. Admin features: auth, customer-lookup, account-transactions, transfer-detail, daily-close.
 
