@@ -20,6 +20,7 @@
     "bank/src/features/investment/mod.rs",
     "bank/src/features/installment/mod.rs",
     "bank/src/features/installment/sql/**",
+    "bank/tests/migrations.rs",
     "bank/tests/mydata_tier1.rs",
     "bank/tests/mydata_tier2.rs"
   ],
@@ -28,9 +29,9 @@
       "artifact": "plan.md",
       "sha256": "sha256:8cb0c0a981acb0a20aea88143dd01259c85fe3c513e1796def8ef513bc1edcd2",
       "by": "ckh",
-      "at": "2026-12-03T07:38:51Z",
-      "write_scope_sha256": "sha256:9e5673b93af83325e362dfd28c5020e3896a4dafb549bad7f853357d476e5df1",
-      "note": "\uc2b9\uc778 (installment open 0031 \ub9c8\uc774\uadf8\ub808\uc774\uc158 + \ub204\ub77d 4\uac1c \ub864\uc624\ubc84 \ud14c\uc2a4\ud2b8)"
+      "at": "2026-12-03T07:51:04Z",
+      "write_scope_sha256": "sha256:9d941dce4ebabeff64c0bcb8a00131ddba4883c155a47374fc214b180acb9dfb",
+      "note": "\uc2b9\uc778 (migrations.rs v31 write_scope)"
     }
   ]
 }
