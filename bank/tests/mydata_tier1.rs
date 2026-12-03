@@ -1,14 +1,26 @@
+#![forbid(unsafe_code)]
+
 mod common;
 
 use axum::http::StatusCode;
+use bank::core_rpc::movements::{CallerKind, MovementCommand, MovementKind, MovementReason};
+use bank::core_rpc::product_token;
 use bank::features::installment::InstallmentOverdueJob;
+use bank::shared::auth::hex;
 use bank::shared::clock::business_date;
+use bank::shared::context::{Listener, RequestContext};
+use bank::shared::db::{Db, DbConfig, SqlStmt};
 use bank::shared::rollover::RolloverJob;
+use bank::shared::telemetry::RequestStats;
+use chrono::{DateTime, FixedOffset};
 use common::{api, call, customer, new_id};
 use serde_json::json;
+use sha2::{Digest, Sha256};
+static CLOCK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn mydata_installment_and_insurance_tier1_end_to_end() {
+    let _clock = CLOCK_TEST.lock().await;
     let api = api().await;
     let a = customer(&api, 500_000).await;
     let b = customer(&api, 100_000).await;
@@ -284,6 +296,7 @@ async fn mydata_installment_and_insurance_tier1_end_to_end() {
 
 #[tokio::test]
 async fn mydata_tier1_split_service_and_core_http_movements() {
+    let _clock = CLOCK_TEST.lock().await;
     if std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
         .ok()
         .is_none_or(|v| v.trim().is_empty())
@@ -377,4 +390,287 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
     assert_eq!(demand["balance_amt"], 460_000);
     assert_eq!(demand["withdrawable_amt"], 460_000);
     core_task.abort();
+}
+
+const TIER1_RESERVE_POLICY: SqlStmt = SqlStmt {
+    name: "test.tier1_reserve_policy",
+    sql: include_str!("../src/features/insurance/sql/reserve.sql"),
+};
+
+const TIER1_RESERVE_CONTRACT: SqlStmt = SqlStmt {
+    name: "test.tier1_reserve_contract",
+    sql: "INSERT INTO installment_repayment(contract_id,customer_id,idem_key,amount,occurred_at) VALUES(:1,:2,:3,100,:4)",
+};
+
+const TIER1_POSTINGS: SqlStmt = SqlStmt {
+    name: "test.tier1_postings",
+    sql: "SELECT COUNT(*) FROM transfer t JOIN transaction_request r ON r.request_id=t.request_id WHERE r.idem_key=:1",
+};
+
+const TIER1_POLICY_FINAL: SqlStmt = SqlStmt {
+    name: "test.tier1_policy_final",
+    sql: "SELECT COUNT(*) FROM insurance_operation WHERE operation_key=:1 AND result IS NOT NULL AND policy_lock IS NULL",
+};
+
+const TIER1_CONTRACT_FINAL: SqlStmt = SqlStmt {
+    name: "test.tier1_contract_final",
+    sql: "SELECT transfer_id,rejected,(SELECT SUM(paid_amt) FROM installment_schedule WHERE contract_id=r.contract_id) FROM installment_repayment r WHERE contract_id=:1 AND idem_key=:2",
+};
+
+const TIER1_CLOCK_SNAPSHOT: SqlStmt = SqlStmt {
+    name: "test.tier1_clock_snapshot",
+    sql: "SELECT business_time, TO_CHAR(rolled_through,'YYYY-MM-DD'), last_advanced_at FROM sim_clock WHERE id='X'",
+};
+
+const RESTORE_TIER1_CLOCK: SqlStmt = SqlStmt {
+    name: "test.restore_tier1_clock",
+    sql: "UPDATE sim_clock SET business_time=:1, rolled_through=TO_DATE(:2,'YYYY-MM-DD'), last_advanced_at=:3 WHERE id='X'",
+};
+
+async fn tier1_service(client: &bank::core_rpc::CoreClient) -> axum::Router {
+    let db = Db::connect(&DbConfig::from_env().unwrap()).unwrap();
+    let clock = bank::shared::clock::Clock::init_readonly(db.clone())
+        .await
+        .unwrap();
+    bank::app::service_router(bank::app::AppState {
+        db,
+        clock,
+        core_client: Some(client.clone()),
+        core_rpc_token: None,
+        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
+        limits: Default::default(),
+        maintenance_minutes: 0,
+    })
+}
+
+#[tokio::test]
+async fn tier1_rollover_recovery_split_core() {
+    let _clock = CLOCK_TEST.lock().await;
+    let mut base = api().await;
+    let state = base.state.clock.state().await.unwrap();
+    if std::env::var("SALTATION_TEST_EXPECT_LIVE").as_deref() == Ok("1") {
+        assert_eq!(state.mode, bank::shared::clock::ClockMode::Live);
+        return;
+    }
+    if std::env::var("TIER1_RECOVERY_CHILD").is_err() {
+        let (time, rolled, advanced): (DateTime<FixedOffset>, String, DateTime<FixedOffset>) = base
+            .state
+            .db
+            .run(|s| s.query_row(&TIER1_CLOCK_SNAPSHOT, &[]))
+            .await
+            .unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("TIER1_RECOVERY_CHILD", "1")
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", "tier1-recovery-key")
+            .args([
+                "--exact",
+                "tier1_rollover_recovery_split_core",
+                "--nocapture",
+            ])
+            .status();
+        base.state
+            .db
+            .run(move |s| {
+                s.execute(&RESTORE_TIER1_CLOCK, &[&time, &rolled, &advanced])?;
+                s.commit()
+            })
+            .await
+            .unwrap();
+        assert!(status.unwrap().success());
+        return;
+    }
+    let end = bank::shared::rollover::last_instant(business_date(state.business_time));
+    base.state.clock.set(end).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rpc = "tier1-recovery-rpc";
+    let client =
+        bank::core_rpc::CoreClient::new(format!("http://{}", listener.local_addr().unwrap()), rpc)
+            .unwrap();
+    base.state.core_rpc_token = Some(rpc.into());
+    let core = bank::core_rpc::router().with_state(base.state.clone());
+    let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
+    let service = tier1_service(&client).await;
+    let mut pending = Vec::new();
+    for posted in [true, false] {
+        let a = customer(&base, 300_000).await;
+        for insurance in [true, false] {
+            let (domain, op, caller, collection, field, suffix, open, identity) = if insurance {
+                (
+                    "insurance",
+                    "premium",
+                    "insurance-service",
+                    "/insurance/v1/policies",
+                    "policy_no",
+                    "premiums/pay",
+                    json!({"idempotency_key":new_id(),"linked_account_no":a.account,"product_code":"LIFE","monthly_premium":40_000,"coverage_limit":1_000_000,"term_months":12}),
+                    SqlStmt {
+                        name: "test.tier1_policy",
+                        sql: "SELECT customer_id,policy_id FROM insurance_policy WHERE policy_no=:1",
+                    },
+                )
+            } else {
+                (
+                    "installment",
+                    "repay",
+                    "installment-service",
+                    "/installment/v1/contracts",
+                    "contract_no",
+                    "repay",
+                    json!({"idempotency_key":new_id(),"linked_account_no":a.account,"principal":200_000,"installment_count":2}),
+                    SqlStmt {
+                        name: "test.tier1_contract",
+                        sql: "SELECT customer_id,contract_id FROM installment_contract WHERE contract_no=:1",
+                    },
+                )
+            };
+            let (status, opened) = call(
+                &service,
+                "POST",
+                collection,
+                &new_id(),
+                Some(&a.token),
+                Some(open),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{opened}");
+            let no = opened[field].as_str().unwrap().to_owned();
+            let number = no.clone();
+            let (owner, id): (i64, i64) = base
+                .state
+                .db
+                .run(move |s| s.query_row(&identity, &[&number]))
+                .await
+                .unwrap();
+            let key = new_id();
+            let derived = hex(&Sha256::digest(
+                json!([domain, op, owner, id, key]).to_string(),
+            ));
+            let mut body = json!({"idempotency_key":key});
+            if !insurance {
+                body["amount"] = json!(100);
+            }
+            let saved_body = json!({"Premium":body}).to_string();
+            let reserve_key = key.clone();
+            let movement_key = derived.clone();
+            let number = no.clone();
+            base.state
+                .db
+                .run(move |s| {
+                    if insurance {
+                        s.execute(
+                            &TIER1_RESERVE_POLICY,
+                            &[&movement_key, &number, &saved_body, &end],
+                        )?;
+                    } else {
+                        s.execute(&TIER1_RESERVE_CONTRACT, &[&id, &owner, &reserve_key, &end])?;
+                    }
+                    s.commit()
+                })
+                .await
+                .unwrap();
+            if posted {
+                let command = MovementCommand {
+                    ctx: RequestContext {
+                        request_id: new_id(),
+                        listener: Listener::Public,
+                        human: true,
+                        ip: None,
+                        region: None,
+                        device_id: None,
+                    },
+                    now: end,
+                    amount: if insurance { 40_000 } else { 100 },
+                    kind: MovementKind::Debit,
+                    reason: if insurance {
+                        MovementReason::InsurancePremium
+                    } else {
+                        MovementReason::LoanRepayment
+                    },
+                    source_account_no: Some(a.account.clone()),
+                    target_account_no: None,
+                    product_domain: domain.into(),
+                    product_ref: no.clone(),
+                    idempotency_key: derived.clone(),
+                    caller_kind: CallerKind::ProductService,
+                    caller_id: caller.into(),
+                    print_content: None,
+                };
+                let token = product_token("tier1-recovery-key", domain, caller);
+                assert!(
+                    client
+                        .post_movement(
+                            &command.ctx.request_id,
+                            &RequestStats::default(),
+                            &command,
+                            &token
+                        )
+                        .await
+                        .unwrap()
+                        .record
+                        .transfer_id
+                        .is_some()
+                );
+            }
+            pending.push((
+                posted,
+                insurance,
+                a.token.clone(),
+                format!("{collection}/{no}/{suffix}"),
+                body,
+                derived,
+                key,
+                id,
+            ));
+        }
+    }
+    drop(service);
+    let rolled = base.state.clock.advance(1).await.unwrap();
+    assert!(business_date(rolled.business_time) > business_date(end));
+    let service = tier1_service(&client).await;
+    for (posted, insurance, token, path, mut body, derived, key, id) in pending {
+        let (status, result) = call(
+            &service,
+            "POST",
+            &path,
+            &new_id(),
+            Some(&token),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            if posted {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            },
+            "{result}"
+        );
+        let count = i64::from(posted);
+        base.state
+            .db
+            .run(move |s| {
+                let postings: i64 = s.query_row(&TIER1_POSTINGS, &[&derived])?;
+                assert_eq!(postings, count);
+                if insurance {
+                    let finalized: i64 = s.query_row(&TIER1_POLICY_FINAL, &[&derived])?;
+                    assert_eq!(finalized, 1);
+                } else {
+                    let (transfer, rejected, paid): (Option<i64>, i64, i64) =
+                        s.query_row(&TIER1_CONTRACT_FINAL, &[&id, &key])?;
+                    assert_eq!(
+                        (transfer.is_some(), rejected, paid),
+                        (posted, 1 - count, 100 * count)
+                    );
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        body["idempotency_key"] = json!(new_id());
+        let (status, result) =
+            call(&service, "POST", &path, &new_id(), Some(&token), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+    }
+    task.abort();
 }
