@@ -227,7 +227,6 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
- "tracing-appender",
  "tracing-subscriber",
  "ulid",
 ]
@@ -235,6 +234,26 @@ dependencies = [
 [[package]]
 name = "bank-common"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "oracledb",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "ulid",
+]
 
 [[package]]
 name = "bank-core"

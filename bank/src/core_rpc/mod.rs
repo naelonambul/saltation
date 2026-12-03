@@ -3,7 +3,7 @@ pub mod movements;
 use axum::Extension;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
 
 use axum::extract::{FromRequestParts, Path, Query, State};
@@ -21,7 +21,6 @@ use crate::features::accounts::core::{
 use crate::features::internal::{ClockAdvance, ClockSet, clock_error};
 use crate::features::{atm, cards, deposits, inbound, loans, payees, transfers};
 use crate::shared::api::{self, ApiError};
-use crate::shared::auth::PendingTouch;
 use crate::shared::clock::business_date;
 use crate::shared::context::{Listener, RequestContext};
 use crate::shared::db::{DbError, StatementStats};
@@ -213,126 +212,7 @@ impl FromRequestParts<AppState> for CoreToken {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct ListRequest {
-    customer_id: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-struct BalanceRequest {
-    customer_id: i64,
-    fintech_use_num: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct TransferResultsRequest {
-    customer_id: i64,
-    org_bank_tran_ids: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct RecipientRequest {
-    bank_code: String,
-    account_num: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct ProductAccountRequest {
-    id: i64,
-    customer_id: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-struct MutationRequest<T> {
-    command: T,
-    touch: Option<SessionTouch>,
-    endpoint: Option<String>,
-    method: Option<String>,
-    elapsed: Option<Duration>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SessionTouch {
-    token_hash: String,
-    session_id: String,
-    now: DateTime<FixedOffset>,
-}
-
-impl<T> MutationRequest<T> {
-    fn new(command: T, stats: &RequestStats) -> Self {
-        let stats = stats.lock().unwrap_or_else(|e| e.into_inner());
-        Self {
-            command,
-            touch: stats.pending_touch.as_ref().map(|touch| SessionTouch {
-                token_hash: touch.token_hash.clone(),
-                session_id: touch.session_id.clone(),
-                now: touch.now,
-            }),
-            endpoint: stats.outcome_endpoint.clone(),
-            method: stats.outcome_method.clone(),
-            elapsed: stats.outcome_arrival.map(|arrival| arrival.elapsed()),
-        }
-    }
-
-    fn into_parts(self) -> (T, RequestStats) {
-        let stats = StatementStats {
-            pending_touch: self
-                .touch
-                .map(|touch| PendingTouch::detached(touch.token_hash, touch.session_id, touch.now)),
-            outcome_endpoint: self.endpoint,
-            outcome_method: self.method,
-            outcome_arrival: self
-                .elapsed
-                .and_then(|elapsed| Instant::now().checked_sub(elapsed)),
-            ..StatementStats::default()
-        };
-        (self.command, Arc::new(Mutex::new(stats)))
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct RpcResponse<T> {
-    outcome: T,
-    statement_count: u32,
-    slowest_statement: Option<String>,
-    slowest_nanos: Option<u64>,
-    completion_committed: bool,
-}
-
-impl<T> RpcResponse<T> {
-    fn new(outcome: T, stats: &RequestStats) -> Self {
-        let stats = stats.lock().unwrap_or_else(|e| e.into_inner());
-        Self {
-            outcome,
-            statement_count: stats.count,
-            slowest_statement: stats.slowest.as_ref().map(|(name, _)| name.to_string()),
-            slowest_nanos: stats
-                .slowest
-                .as_ref()
-                .map(|(_, d)| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
-            completion_committed: stats.completion_committed,
-        }
-    }
-
-    fn into_outcome(self, stats: &RequestStats) -> T {
-        stats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .merge(&StatementStats {
-                count: self.statement_count,
-                slowest: self
-                    .slowest_statement
-                    .zip(self.slowest_nanos)
-                    .map(|(name, nanos)| {
-                        (std::borrow::Cow::Owned(name), Duration::from_nanos(nanos))
-                    }),
-                completion_committed: self.completion_committed,
-                ..StatementStats::default()
-            });
-        self.outcome
-    }
-}
-
+pub use bank_common::core_rpc::*;
 fn db_status(error: DbError) -> StatusCode {
     match error {
         DbError::Busy => StatusCode::SERVICE_UNAVAILABLE,
@@ -346,18 +226,6 @@ fn money_db_status(error: DbError) -> StatusCode {
     } else {
         db_status(error)
     }
-}
-
-#[derive(Serialize, Deserialize)]
-struct CompletedRequest {
-    request_id: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct CompletedResponse {
-    #[serde(default)]
-    in_flight: bool,
-    committed: bool,
 }
 
 async fn completed(
@@ -830,14 +698,6 @@ async fn inbound_deposits(
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MovementQuery {
-    dot_key: Option<String>,
-    product_domain: String,
-    caller_id: String,
 }
 
 const PRODUCT_TOKEN_HEADER: &str = "x-core-product-token";
