@@ -51,19 +51,23 @@ impl Actor<'_> {
         Ok(op)
     }
 
-    async fn save_handles(&mut self, name: &str, response: &Value) -> Result<()> {
+    async fn save_handles(&mut self, name: &str, method: &str, response: &Value) -> Result<()> {
         let mut handles = Document::new();
-        for key in [
-            "contract_no",
-            "policy_no",
-            "opened_at",
-            "plan_no",
-            "inv_account_no",
-            "pension_no",
-        ] {
-            if let Some(value) = response[key].as_str() {
-                handles.insert(key, value);
+        let required: &[&str] = match method {
+            "installment_open" => &["contract_no"],
+            "insurance_enroll" => &["policy_no", "opened_at"],
+            "savings_open" => &["plan_no"],
+            "investment_open" => &["inv_account_no"],
+            "pension_open" => &["pension_no"],
+            _ => &[],
+        };
+        for &key in required {
+            let value = field(response, key)?;
+            ensure!(!value.is_empty(), "empty {key}");
+            if key == "opened_at" {
+                ensure!(value.get(..10).is_some(), "invalid policy opening date");
             }
+            handles.insert(key, value);
         }
         self.progress.insert(name, handles);
         self.journal.save_progress(self.progress.clone()).await?;
@@ -96,7 +100,7 @@ impl Actor<'_> {
                     let op = self.begin(&name, $subject, $id).await?;
                     $(let $key = op.get_str("idempotency_key")?;)?
                     let result = bank.$method(op.get_str("request_id")?, token.as_deref().context("missing login")?, $($arg,)* &ctx).await?.1;
-                    self.save_handles(&name, &result).await?;
+                    self.save_handles(&name, stringify!($method), &result).await?;
                     result
                 }
             }};
@@ -290,8 +294,13 @@ pub async fn run_with_recovery(
         run,
     )
     .await;
-    journal.release().await?;
-    result
+    match (result, journal.release().await) {
+        (Err(err), Err(rel_err)) => Err(anyhow::anyhow!(
+            "{err:#}; journal release failed: {rel_err}"
+        )),
+        (result, Ok(())) => result,
+        (Ok(_), Err(err)) => Err(err.into()),
+    }
 }
 
 async fn drive_run(

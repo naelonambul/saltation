@@ -433,7 +433,15 @@ fn mongo_reply(database: &Database, request: &Document) -> Document {
         _ => panic!("unexpected MongoDB command {command}"),
     }
 }
-async fn mongo_connection(mut stream: TcpStream, database: Database) -> anyhow::Result<()> {
+const STEP: &str = "a2_1_insurance_enroll";
+type Gate = Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>;
+
+async fn mongo_connection(
+    mut stream: TcpStream,
+    database: Database,
+    mode: Option<&str>,
+    gate: Gate,
+) -> anyhow::Result<()> {
     loop {
         let mut header = [0; 16];
         stream.read_exact(&mut header).await?;
@@ -465,6 +473,31 @@ async fn mongo_connection(mut stream: TcpStream, database: Database) -> anyhow::
             }
             request.insert(key, values);
             reader.set_position((end - start) as u64);
+        }
+        let fields = request.get_array("updates").ok().and_then(|updates| {
+            updates
+                .first()?
+                .as_document()?
+                .get_document("u")
+                .ok()?
+                .get_document("$set")
+                .ok()
+        });
+        let interrupt = fields.is_some_and(|fields| match mode {
+            Some("planned") => fields.get_str(format!("operations.{STEP}.state")) == Ok("sent"),
+            Some("sent") => fields
+                .get_document("progress")
+                .is_ok_and(|progress| progress.contains_key(STEP)),
+            _ => false,
+        });
+        if interrupt {
+            let sender = gate.lock().unwrap().take();
+            if let Some(sender) = sender {
+                sender.send(()).unwrap();
+                let mut byte = [0];
+                stream.read_exact(&mut byte).await?;
+                return Ok(());
+            }
         }
         let reply = mongodb::bson::to_vec(&mongo_reply(&database, &request))?;
         let mut wire = Vec::new();
@@ -498,7 +531,12 @@ async fn resume_at_response_before_progress() {
     exercise_run(Some("sent")).await;
 }
 
-async fn exercise_run(crash_state: Option<&str>) {
+#[tokio::test]
+async fn resume_after_missing_opened_at() {
+    exercise_run(Some("malformed")).await;
+}
+
+async fn exercise_run(crash_state: Option<&'static str>) {
     use saltation_gen::{features::mydata, shared::truth::TruthStore};
     let db = Database::default();
     db.lock().unwrap().insert("roster".into(), ["2","1"].map(|id|doc!{"customer_no":format!("C{id}"),"account_no":id,"phone":id,"password":"synthetic"}).to_vec());
@@ -508,23 +546,36 @@ async fn exercise_run(crash_state: Option<&str>) {
         listener.local_addr().unwrap()
     );
     let mongo = db.clone();
+    let (signal, interrupted) = tokio::sync::oneshot::channel();
+    let gate = Arc::new(Mutex::new(Some(signal)));
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
-            tokio::spawn(mongo_connection(socket, mongo.clone()));
+            tokio::spawn(mongo_connection(
+                socket,
+                mongo.clone(),
+                crash_state,
+                gate.clone(),
+            ));
         }
     });
     let truth = TruthStore::new(&uri).await.unwrap();
-    let snapshot = Arc::new(Mutex::new(None));
-    let capture = snapshot.clone();
+    let policies = Arc::new(Mutex::new(BTreeMap::new()));
+    let committed = policies.clone();
+    let dispatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed_dispatches = dispatches.clone();
     let observed = db.clone();
-    let (bank,traffic)=fake(40,move |req|{
+    let extra = match crash_state {
+        None => 0,
+        Some("planned") => 1,
+        _ => 2,
+    };
+    let (bank,traffic)=fake(40 + extra,move |req|{
+        observed_dispatches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mongo=observed.lock().unwrap();
         let labels=&mongo["labels"];
-        let label=labels.last().unwrap();
-        assert_eq!(label.get_str("request_id").unwrap(), req.headers["x-request-id"]);
-        let index=labels.len()-1;
-        if index==25 {*capture.lock().unwrap()=Some(mongo.clone());}
+        let index=labels.iter().position(|label| label.get_str("request_id")==Ok(&req.headers["x-request-id"])).unwrap();
+        let label=&labels[index];
         let (scenario,account)=match index {
             0..20=>("normal","1"),20..24=>("M1","2"),24..27=>("M2","1"),27..30=>("M2","2"),30..33=>("M3","1"),33..40=>("M4","2"),_=>unreachable!()
         };
@@ -546,14 +597,170 @@ async fn exercise_run(crash_state: Option<&str>) {
             assert_eq!(label.get_str("subject_type"), Ok("account"));
             assert_eq!(label.get_str("subject_id"), Ok(account));
         }
-        json!({"access_token":TOKEN,"institution_code":"998","contract_no":"contract","policy_no":"policy","opened_at":"2026-01-01T12:00:00+09:00","plan_no":"plan","inv_account_no":"investment","pension_no":"pension"})
+        let mut response=json!({"access_token":TOKEN,"institution_code":"998","contract_no":"contract","policy_no":"policy","opened_at":"2026-01-01T12:00:00+09:00","plan_no":"plan","inv_account_no":"investment","pension_no":"pension"});
+        if req.target == "/insurance/v1/policies" {
+            let mut policies = committed.lock().unwrap();
+            let key = req.json()["idempotency_key"].as_str().unwrap().to_owned();
+            let first = !policies.contains_key(&key);
+            let policy = policies.entry(key).or_insert_with(|| format!("policy-{index}"));
+            response["policy_no"] = json!(policy);
+            if crash_state == Some("malformed") && index == 3 && first {
+                response.as_object_mut().unwrap().remove("opened_at");
+            }
+        }
+        response
     }).await;
-    let summary = mydata::run(&bank, &truth, "r1", 1, 1).await.unwrap();
+    let first_bank = bank.clone();
+    let first_truth = truth.clone();
+    let mut driver = tokio::spawn(async move {
+        mydata::run_with_recovery(
+            &first_bank,
+            &first_truth,
+            "r1",
+            1,
+            1,
+            Some("old-owner"),
+            None,
+        )
+        .await
+    });
+    let mut original = None;
+    let summary = if let Some(mode) = crash_state {
+        let malformed = mode == "malformed";
+        if malformed {
+            assert!(
+                driver
+                    .await
+                    .unwrap()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("opened_at")
+            );
+        } else {
+            tokio::select! {
+                result = &mut driver => panic!("driver exited before interruption: {result:?}"),
+                result = tokio::time::timeout(Duration::from_secs(10), interrupted) => result.unwrap().unwrap(),
+            }
+            driver.abort();
+            assert!(driver.await.unwrap_err().is_cancelled());
+        }
+        {
+            let expected_dispatches = match mode {
+                "planned" => 25,
+                "sent" => 26,
+                _ => 4,
+            };
+            assert_eq!(
+                dispatches.load(std::sync::atomic::Ordering::SeqCst),
+                expected_dispatches
+            );
+            let mut db = db.lock().unwrap();
+            let manifest = &db["runs"][0];
+            if malformed {
+                assert!(!manifest.contains_key("owner"));
+            } else {
+                assert_eq!(manifest.get_str("owner"), Ok("old-owner"));
+            }
+            let step = if malformed {
+                "a0_3_insurance_enroll"
+            } else {
+                STEP
+            };
+            let op = manifest
+                .get_document("operations")
+                .unwrap()
+                .get_document(step)
+                .unwrap();
+            let id = op.get_str("request_id").unwrap();
+            let key = op.get_str("idempotency_key").unwrap();
+            assert_eq!(
+                op.get_str("state"),
+                Ok(if mode == "planned" { "planned" } else { "sent" })
+            );
+            assert!(
+                !manifest
+                    .get_document("progress")
+                    .unwrap()
+                    .contains_key(step)
+            );
+            assert_eq!(db["labels"].last().unwrap().get_str("request_id"), Ok(id));
+            assert_eq!(
+                policies.lock().unwrap().contains_key(key),
+                mode != "planned"
+            );
+            original = Some((id.to_owned(), key.to_owned()));
+            db.get_mut("roster").unwrap().push(
+                doc! {"customer_no":"C0","account_no":"0","phone":"0","password":"synthetic"},
+            );
+        }
+        if !malformed {
+            assert!(mydata::run(&bank, &truth, "r1", 1, 1).await.is_err());
+            for (normal, cycles) in [(2, 1), (1, 2)] {
+                assert!(
+                    mydata::run_with_recovery(
+                        &bank,
+                        &truth,
+                        "r1",
+                        normal,
+                        cycles,
+                        None,
+                        Some("old-owner")
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+        }
+        mydata::run_with_recovery(
+            &bank,
+            &truth,
+            "r1",
+            1,
+            1,
+            None,
+            (!malformed).then_some("old-owner"),
+        )
+        .await
+        .unwrap()
+    } else {
+        driver.await.unwrap().unwrap()
+    };
     assert_eq!(
         summary,
         json!({"run_id":"r1","normal_customers":1,"fraud_instances":{"M1":1,"M2":1,"M3":1,"M4":1},"requests_sent":40,"labels_written":40})
     );
-    let requests = traffic.await.unwrap();
+    let mut requests = traffic.await.unwrap();
+    if let Some((id, key)) = original {
+        let index = if crash_state == Some("malformed") {
+            3
+        } else {
+            25
+        };
+        let replay = index + extra;
+        assert_eq!(requests[replay].headers["x-request-id"], id);
+        assert_eq!(requests[replay].json()["idempotency_key"], key);
+        assert_eq!(requests[replay - 1].json()["phone"], "1");
+        if extra == 2 {
+            assert_eq!(requests[index], requests[replay]);
+        }
+        requests.drain(index..replay);
+    }
+    assert_eq!(
+        requests[26].target,
+        "/insurance/v1/policies/policy-25/claims"
+    );
+    assert_eq!(
+        requests[29].target,
+        "/insurance/v1/policies/policy-28/claims"
+    );
+    assert_eq!(
+        requests[0..40]
+            .iter()
+            .map(|req| &req.headers["x-request-id"])
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        40
+    );
     assert_eq!(requests[8].target, "/savings/v1/plans/plan/close");
     assert_eq!(requests[19].target, "/mydata/v1/accounts/1/transactions");
     for i in [22, 23] {
@@ -577,110 +784,5 @@ async fn exercise_run(crash_state: Option<&str>) {
         summary
     );
     assert_eq!(db.lock().unwrap()["labels"].len(), 40);
-    if let Some(state) = crash_state {
-        let mut saved = snapshot.lock().unwrap().clone().unwrap();
-        let manifest = &mut saved.get_mut("runs").unwrap()[0];
-        manifest.insert("owner", "old-owner");
-        let step = "a2_1_insurance_enroll";
-        manifest
-            .get_document_mut("operations")
-            .unwrap()
-            .get_document_mut(step)
-            .unwrap()
-            .insert("state", state);
-        saved
-            .get_mut("roster")
-            .unwrap()
-            .push(doc! {"customer_no":"C0","account_no":"0","phone":"0","password":"synthetic"});
-        *db.lock().unwrap() = saved;
-        assert!(mydata::run(&bank, &truth, "r1", 1, 1).await.is_err());
-        for (normal, cycles) in [(2, 1), (1, 2)] {
-            assert!(
-                mydata::run_with_recovery(
-                    &bank,
-                    &truth,
-                    "r1",
-                    normal,
-                    cycles,
-                    None,
-                    Some("old-owner")
-                )
-                .await
-                .is_err()
-            );
-        }
-        let original_id = requests[25].headers["x-request-id"].clone();
-        let original_body = requests[25].json();
-        let replay_db = db.clone();
-        let policies = Arc::new(Mutex::new(BTreeMap::<String, String>::new()));
-        let committed = policies.clone();
-        let key = original_body["idempotency_key"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        if state == "sent" {
-            committed
-                .lock()
-                .unwrap()
-                .insert(key.clone(), "committed-policy".into());
-        }
-        let (resumed, traffic) = fake(16, move |req| {
-            let db = replay_db.lock().unwrap();
-            assert!(db["labels"].iter().any(|label| label.get_str("request_id")==Ok(&req.headers["x-request-id"])));
-            let mut reply=json!({"access_token":TOKEN,"institution_code":"998","contract_no":"contract","policy_no":"policy","opened_at":"2026-01-01T12:00:00+09:00","inv_account_no":"investment","pension_no":"pension"});
-            if req.target=="/insurance/v1/policies" {
-                let body=req.json();
-                let mut policies=policies.lock().unwrap();
-                if req.headers["x-request-id"]==original_id {
-                    assert_eq!(body,original_body);
-                }
-                let policy=policies.entry(body["idempotency_key"].as_str().unwrap().to_owned()).or_insert_with(||"fresh-policy".into());
-                reply["policy_no"]=json!(policy);
-            }
-            reply
-        }).await;
-        assert_eq!(
-            mydata::run_with_recovery(&resumed, &truth, "r1", 1, 1, None, Some("old-owner"))
-                .await
-                .unwrap(),
-            summary
-        );
-        let replay = traffic.await.unwrap();
-        assert_eq!(
-            replay[1].headers["x-request-id"],
-            requests[25].headers["x-request-id"]
-        );
-        assert_eq!(replay[1].json(), requests[25].json());
-        assert_eq!(committed.lock().unwrap().len(), 2);
-        let first_policy = if state == "sent" {
-            "committed-policy"
-        } else {
-            "fresh-policy"
-        };
-        assert_eq!(
-            replay[2].target,
-            format!("/insurance/v1/policies/{first_policy}/claims")
-        );
-        for (i, (actual, expected)) in replay.iter().zip(&requests[24..]).enumerate() {
-            if ![2, 5].contains(&i) {
-                assert_eq!(actual.target, expected.target);
-            }
-        }
-        assert_eq!(replay[0].json()["phone"], "1");
-        assert_eq!(replay[3].json()["phone"], "2");
-        let db = db.lock().unwrap();
-        let ids = db["labels"]
-            .iter()
-            .map(|r| r.get_str("request_id").unwrap())
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(db["labels"].len(), 40);
-        assert_eq!(ids.len(), 40);
-        assert!(
-            requests[..25]
-                .iter()
-                .chain(&replay)
-                .all(|r| ids.contains(r.headers["x-request-id"].as_str()))
-        );
-    }
     server.abort();
 }
