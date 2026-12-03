@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 const OWNER: SqlStmt = sql_stmt!("installment.owner", "sql/owner.sql");
 const ACCOUNT: SqlStmt = sql_stmt!("installment.account", "sql/account.sql");
 const OPEN_REQUEST: SqlStmt = sql_stmt!("installment.open_request", "sql/open_request.sql");
+const REJECT_OPEN: SqlStmt = sql_stmt!("installment.reject_open", "sql/reject_open.sql");
 const EXISTING: SqlStmt = sql_stmt!("installment.existing", "sql/existing.sql");
 const CREATE_CONTRACT: SqlStmt =
     sql_stmt!("installment.create_contract", "sql/create_contract.sql");
@@ -185,28 +186,34 @@ async fn open(
     let number = no.clone();
     let target = account.clone();
     let saved_key = client.clone();
-    let (account_id, existing_transfer, is_retry) = state
+    let (account_id, existing_transfer, is_retry, decided) = state
         .db
         .run_in(&stats, move |s| {
             let _: i64 = s.query_row(&OWNER, &[&customer])?;
             let Some(id) = s.query_opt::<i64>(&ACCOUNT, &[&customer, &target])? else {
                 return Ok(Err(StatusCode::NOT_FOUND));
             };
-            if let Some((a, p, c, t)) =
-                s.query_opt::<(String, i64, i64, Option<i64>)>(&EXISTING, &[&customer, &saved_key])?
+            if let Some((a, p, c, t, decided_at, rejected)) =
+                s.query_opt::<(
+                    String,
+                    i64,
+                    i64,
+                    Option<i64>,
+                    Option<DateTime<FixedOffset>>,
+                    i64,
+                )>(&EXISTING, &[&customer, &saved_key])?
             {
-                return Ok(if (a, p, c) == (target, principal, count) {
-                    Ok((id, t, true))
-                } else {
-                    Err(StatusCode::CONFLICT)
-                });
+                if (a, p, c) != (target, principal, count) || rejected != 0 {
+                    return Ok(Err(StatusCode::CONFLICT));
+                }
+                return Ok(Ok((id, t, true, decided_at.unwrap_or(now))));
             }
             s.execute(
                 &OPEN_REQUEST,
-                &[&customer, &saved_key, &target, &principal, &count],
+                &[&customer, &saved_key, &target, &principal, &count, &now],
             )?;
             s.commit()?;
-            Ok(Ok((id, None, false)))
+            Ok(Ok((id, None, false, now)))
         })
         .await
         .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?
@@ -214,7 +221,7 @@ async fn open(
     if existing_transfer.is_none() {
         let command = MovementCommand {
             ctx: ctx.clone(),
-            now,
+            now: decided,
             kind: MovementKind::Credit,
             amount: principal,
             source_account_no: None,
@@ -227,16 +234,26 @@ async fn open(
             caller_id: "installment-service".into(),
             print_content: None,
         };
-        let record = match product_movement::execute_or_recover(&state, &stats, command, is_retry)
+        let posted = match product_movement::execute_or_recover(&state, &stats, command, is_retry)
             .await
             .map_err(|e| movement_error(&ctx, e))?
         {
-            DispatchOutcome::Recorded(record) => record,
-            DispatchOutcome::ClosedDayNotPosted => return Err(error(&ctx, StatusCode::CONFLICT)),
+            DispatchOutcome::Recorded(record) => {
+                record.transfer_id.map(|id| (id, record.occurred_at))
+            }
+            DispatchOutcome::ClosedDayNotPosted => None,
         };
-        let transfer = record
-            .transfer_id
-            .ok_or_else(|| error(&ctx, StatusCode::CONFLICT))?;
+        let Some((transfer, occurred_at)) = posted else {
+            state
+                .db
+                .run_in(&stats, move |s| {
+                    s.execute(&REJECT_OPEN, &[&customer, &client])?;
+                    s.commit()
+                })
+                .await
+                .map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?;
+            return Err(error(&ctx, StatusCode::CONFLICT));
+        };
         state
             .db
             .run_in(&stats, move |s| {
@@ -255,13 +272,12 @@ async fn open(
                             &principal,
                             &count,
                             &client,
-                            &record.occurred_at,
+                            &occurred_at,
                             &transfer,
                         ],
                     )?;
                     let id: i64 = s.query_row(&ACTIVATE, &[&customer, &client])?;
-                    for (n, date, amt) in
-                        build_schedule(record.occurred_at.date_naive(), principal, count)
+                    for (n, date, amt) in build_schedule(occurred_at.date_naive(), principal, count)
                     {
                         s.execute(&SCHEDULE, &[&id, &n, &date, &amt])?;
                     }
