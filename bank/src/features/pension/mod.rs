@@ -158,6 +158,7 @@ enum Action {
 }
 
 struct Prepared {
+    is_retry: bool,
     key: String,
     no: String,
     account: String,
@@ -270,6 +271,7 @@ impl Action {
         }
         s.commit()?;
         Ok(Start::Run(Prepared {
+            is_retry: saved.is_some(),
             key,
             no,
             account,
@@ -302,7 +304,7 @@ async fn process(
         Start::Replay(value) => return respond(&ctx, value),
     };
     let credit = matches!(action, Action::Withdrawal(_));
-    let movement = if p.amount > 0 {
+    let (movement, closed_day_rejected) = if p.amount > 0 {
         let command = MovementCommand {
             ctx: ctx.clone(),
             now: p.decided,
@@ -326,24 +328,24 @@ async fn process(
             caller_id: "pension".into(),
             print_content: None,
         };
-        Some(
-            product_movement::execute(&state, &stats, command)
-                .await
-                .map_err(|e| match e {
-                    MovementError::Db(e) => database(&ctx, e),
-                    MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
-                    MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
-                })?
-                .record,
-        )
+        match product_movement::execute_or_recover(&state, &stats, command, p.is_retry)
+            .await
+            .map_err(|e| match e {
+                MovementError::Db(e) => database(&ctx, e),
+                MovementError::Invalid => problem(&ctx, StatusCode::BAD_REQUEST),
+                MovementError::Conflict => problem(&ctx, StatusCode::CONFLICT),
+            })? {
+            product_movement::DispatchOutcome::Recorded(record) => (Some(record), false),
+            product_movement::DispatchOutcome::ClosedDayNotPosted => (None, true),
+        }
     } else {
-        None
+        (None, false)
     };
     let request_id = ctx.request_id.clone();
     let body = state
         .db
         .run_in(&stats, move |s| {
-            finish(s, c, &action, &p, movement, request_id)
+            finish(s, c, &action, &p, movement, closed_day_rejected, request_id)
         })
         .await
         .map_err(|e| database(&ctx, e))?;
@@ -355,15 +357,17 @@ fn finish(
     action: &Action,
     p: &Prepared,
     movement: Option<crate::core_rpc::movements::MovementRecord>,
+    closed_day_rejected: bool,
     request_id: String,
 ) -> Result<Value, DbError> {
     let (_, _, saved) = s.query_row::<(String, Time, Option<String>)>(&OPERATION, &[&p.key])?;
     if let Some(saved) = saved {
         return parse(saved);
     }
-    let body = if movement
-        .as_ref()
-        .is_some_and(|m| m.status == MovementStatus::Rejected)
+    let body = if closed_day_rejected
+        || movement
+            .as_ref()
+            .is_some_and(|m| m.status == MovementStatus::Rejected)
     {
         json!({"movement_rejected":true})
     } else {

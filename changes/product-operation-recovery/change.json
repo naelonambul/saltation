@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "product-operation-recovery",
+  "kind": "implementation",
+  "title": "Add durable product-operation recovery coordinator, typed Core movement RPC errors, and pension rollover-recovery pilot",
+  "base": {
+    "ref": "main",
+    "commit": "7aefc35425340d19f72d258e8e18a6af8efd9bff"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:e2ae04ba2f5249b35a3720553456503bcee06b5cf7798a860daff22258712a8c"
+  },
+  "write_scope": [
+    "bank/src/core_rpc/mod.rs",
+    "bank/src/core_rpc/movements.rs",
+    "bank/src/shared/product_movement.rs",
+    "bank/src/features/pension/mod.rs",
+    "bank/tests/mydata_tier2.rs"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:604cff057ec3fc020062d9fdcb3ccf387a19da04a646aaf0276f9a9ff92c9d7e",
+      "by": "ckh",
+      "at": "2026-12-03T05:11:31Z",
+      "write_scope_sha256": "sha256:cc6d9c2a313ae3f60c0999fecc4ecf237d4977f36c80e34a215ef4a73399a050",
+      "note": "\uc2b9\uc778"
+    }
+  ]
+}

@@ -466,23 +466,30 @@ fn admitted_command<T: DeserializeOwned>(
     Ok((command, stats))
 }
 
-struct RpcFailure(StatusCode, Option<RpcResponse<()>>);
+const CLOSED_DAY_HEADER: &str = "x-core-closed-day";
+struct RpcFailure(StatusCode, Option<RpcResponse<()>>, bool);
 impl RpcFailure {
     fn db(status: StatusCode, stats: &RequestStats) -> Self {
-        Self(status, Some(RpcResponse::new((), stats)))
+        Self(status, Some(RpcResponse::new((), stats)), false)
     }
 }
 impl From<StatusCode> for RpcFailure {
     fn from(status: StatusCode) -> Self {
-        Self(status, None)
+        Self(status, None, false)
     }
 }
 impl IntoResponse for RpcFailure {
     fn into_response(self) -> Response {
-        match self.1 {
+        let mut response = match self.1 {
             Some(stats) => (self.0, Json(stats)).into_response(),
             None => self.0.into_response(),
+        };
+        if self.2 {
+            response
+                .headers_mut()
+                .insert(CLOSED_DAY_HEADER, axum::http::HeaderValue::from_static("1"));
         }
+        response
     }
 }
 
@@ -907,7 +914,8 @@ async fn post_movement(
         state.clock.enter().await.map_err(db_status)
     })
     .await?;
-    let (command, stats) = admitted_command(request, ticket.rolled_through)?;
+    let (command, stats) = admitted_command(request, ticket.rolled_through)
+        .map_err(|status| RpcFailure(status, None, status == StatusCode::SERVICE_UNAVAILABLE))?;
     tokio::spawn(async move {
         let _ticket = ticket;
         match movements::execute(&state.db, &stats, command).await {
@@ -955,6 +963,37 @@ async fn get_movement(
     Ok(Json(RpcResponse::new(record, &stats)))
 }
 
+#[derive(Debug)]
+pub enum CoreMovementRpcError {
+    Invalid,
+    Conflict,
+    ClosedBusinessDay,
+    Busy,
+    Unauthorized,
+    Config(String),
+    Transport(String),
+}
+impl CoreMovementRpcError {
+    fn transport(error: reqwest::Error) -> Self {
+        if error.is_timeout() || error.is_connect() {
+            Self::Busy
+        } else if error.is_builder() {
+            Self::Config(error.without_url().to_string())
+        } else {
+            Self::Transport(error.without_url().to_string())
+        }
+    }
+    fn status(status: StatusCode, closed: bool) -> Self {
+        match status.as_u16() {
+            400 | 422 => Self::Invalid,
+            409 => Self::Conflict,
+            401 | 403 => Self::Unauthorized,
+            503 if closed => Self::ClosedBusinessDay,
+            503 => Self::Busy,
+            _ => Self::Config(format!("Core RPC returned {status}")),
+        }
+    }
+}
 #[derive(Clone)]
 pub struct CoreClient {
     client: reqwest::Client,
@@ -1001,6 +1040,43 @@ impl CoreClient {
             .await
     }
 
+    pub async fn post_movement_typed(
+        &self,
+        request_id: &str,
+        stats: &RequestStats,
+        command: &movements::MovementCommand,
+        product_token: &str,
+    ) -> Result<movements::MovementResponse, CoreMovementRpcError> {
+        let response = self
+            .client
+            .post(format!("{}{MOVEMENTS_PATH}", self.base_url))
+            .header(CORE_TOKEN_HEADER, &self.token)
+            .header(REQUEST_ID_HEADER, request_id)
+            .header(PRODUCT_TOKEN_HEADER, product_token)
+            .json(&MutationRequest::new(command, stats))
+            .send()
+            .await
+            .map_err(CoreMovementRpcError::transport)?;
+        let status = response.status();
+        if status.is_success() {
+            let body = response
+                .bytes()
+                .await
+                .map_err(CoreMovementRpcError::transport)?;
+            let decoded: RpcResponse<movements::MovementResponse> =
+                serde_json::from_slice(&body)
+                    .map_err(|error| CoreMovementRpcError::Config(error.to_string()))?;
+            return Ok(decoded.into_outcome(stats));
+        }
+        let closed = response
+            .headers()
+            .get(CLOSED_DAY_HEADER)
+            .is_some_and(|value| value == "1");
+        if let Ok(body) = response.json::<RpcResponse<()>>().await {
+            body.into_outcome(stats);
+        }
+        Err(CoreMovementRpcError::status(status, closed))
+    }
     pub async fn get_movement(
         &self,
         request_id: &str,
@@ -1453,6 +1529,48 @@ fn transport_error(error: reqwest::Error) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interrupted_response_body_is_transport() {
+        use http_body_util::{BodyExt, Full};
+        let partial = Full::new(axum::body::Bytes::from_static(b"{"))
+            .map_err(|never| match never {})
+            .with_trailers(async {
+                Some(Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)))
+            });
+        let response =
+            reqwest::Response::from(axum::http::Response::new(reqwest::Body::wrap(partial)));
+        let error = response.bytes().await.unwrap_err();
+        assert!(matches!(
+            CoreMovementRpcError::transport(error),
+            CoreMovementRpcError::Transport(_) | CoreMovementRpcError::Busy
+        ));
+    }
+
+    #[test]
+    fn movement_rpc_failure_status() {
+        use CoreMovementRpcError as Error;
+        assert!(matches!(
+            Error::status(StatusCode::BAD_REQUEST, false),
+            Error::Invalid
+        ));
+        assert!(matches!(
+            Error::status(StatusCode::CONFLICT, false),
+            Error::Conflict
+        ));
+        assert!(matches!(
+            Error::status(StatusCode::FORBIDDEN, false),
+            Error::Unauthorized
+        ));
+        assert!(matches!(
+            Error::status(StatusCode::SERVICE_UNAVAILABLE, false),
+            Error::Busy
+        ));
+        assert!(matches!(
+            Error::status(StatusCode::SERVICE_UNAVAILABLE, true),
+            Error::ClosedBusinessDay
+        ));
+    }
 
     #[test]
     fn product_token_binds_both_identifiers() {
