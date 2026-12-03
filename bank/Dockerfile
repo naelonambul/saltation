@@ -5,7 +5,7 @@
 FROM oraclelinux:9 AS dev
 ENV ORA_SDTZ=+09:00
 ARG RUST_VERSION=1.99.1
-RUN dnf -y install gcc gcc-c++ make zlib-devel && dnf clean all
+RUN dnf -y install gcc gcc-c++ lld make zlib-devel && dnf clean all
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION" -c rustfmt -c clippy
 ENV PATH="/root/.cargo/bin:${PATH}" CARGO_TARGET_DIR=/target

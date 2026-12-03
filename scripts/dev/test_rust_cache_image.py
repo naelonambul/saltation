@@ -26,6 +26,7 @@ def main():
             for index, label in enumerate(('A', 'B', 'A')):
                 context = root / ('worktree-' + str(index))
                 (context / 'src').mkdir(parents=True)
+                shutil.copytree(ROOT / 'bank/.cargo', context / '.cargo')
                 (context / 'Dockerfile').write_text(dockerfile)
                 shutil.copyfile(ROOT / 'bank/.dockerignore', context / '.dockerignore')
                 (context / 'Cargo.toml').write_text('[package]\nname="bank"\nversion="0.1.0"\nedition="2024"\n')

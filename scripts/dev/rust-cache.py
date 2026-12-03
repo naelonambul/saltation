@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -197,7 +198,12 @@ def fingerprint(bank, contracts, config, cmd, children, env):
     parts.extend(tree_parts(contracts))
     for path in config:
         parts.extend(file_parts(path))
-    for command in (['rustc', '-vV'], ['cargo', '-V']):
+    commands = [['rustc', '-vV'], ['cargo', '-V']]
+    if shutil.which('ld.lld', path=env.get('PATH')):
+        commands.append(['ld.lld', '--version'])
+    else:
+        parts.extend(('ld.lld', b'<missing>'))
+    for command in commands:
         status, output = children.run(command, bank, env, capture=True)
         if status:
             raise CacheError('compiler identity unavailable')

@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 RUNNER = Path(__file__).with_name('rust-cache.py')
 
@@ -23,7 +25,7 @@ class Freshness(unittest.TestCase):
         (dep / 'Cargo.toml').write_text('[package]\nname="cache_support"\nversion="0.1.0"\nedition="2024"\n')
         (dep / 'src/lib.rs').write_text('pub fn suffix()-> &\'static str { "dep" }\n')
         (self.bank / 'Cargo.toml').write_text('[package]\nname="bank"\nversion="0.1.0"\nedition="2024"\n[dependencies]\ncache_support={path="../support"}\n')
-        self.env = dict(os.environ, CARGO_TARGET_DIR=str(self.root / 'target'))
+        self.env = dict(os.environ, CARGO_BUILD_JOBS="1", CARGO_TARGET_DIR=str(self.root / 'target'))
         self.source('A')
         self.cargo('generate-lockfile', '--offline')
 
@@ -51,6 +53,46 @@ class Freshness(unittest.TestCase):
         if verb == 'run' and code == 0:
             self.assertEqual(p.stdout.strip(), label + ':dep')
         return p
+
+    def test_parallelism_preserves_compile_env(self):
+        compile_env = runpy.run_path(str(RUNNER))['compile_env']
+        with patch.dict(os.environ, CARGO_BUILD_JOBS='1'):
+            serial = compile_env()
+        with patch.dict(os.environ, CARGO_BUILD_JOBS='2'):
+            self.assertEqual(serial, compile_env())
+
+    def test_rustflags_change_rebuilds_bank(self):
+        self.run_guard('A')
+        self.env['RUSTFLAGS'] = '--cfg cache_flag_witness'
+        rebuilt = self.run_guard('A')
+        self.assertIn('invalidated=yes', rebuilt.stderr)
+        self.assertIn('Compiling bank', rebuilt.stderr)
+
+    def test_lld_version_change_rebuilds_bank(self):
+        fake_bin = self.root / 'fake-bin'
+        fake_bin.mkdir()
+        shim = fake_bin / 'ld.lld'
+        shim.write_text('#!/bin/sh\necho "LLD witness 1.0"\n')
+        shim.chmod(0o755)
+        self.env['PATH'] = str(fake_bin) + os.pathsep + self.env.get('PATH', '')
+        first = self.run_guard('A')
+        self.assertIn('invalidated=yes', first.stderr)
+        shim.write_text('#!/bin/sh\necho "LLD witness 2.0"\n')
+        rebuilt = self.run_guard('A')
+        self.assertIn('invalidated=yes', rebuilt.stderr)
+        self.assertIn('Compiling bank', rebuilt.stderr)
+        reused = self.run_guard('A')
+        self.assertIn('invalidated=no', reused.stderr)
+
+    def test_nested_panic_caller_has_line_table(self):
+        (self.bank / 'src/main.rs').write_text(
+            'fn leaf() { panic!("witness"); }\n'
+            'fn caller() { leaf(); }\n'
+            'fn main() { caller(); }\n'
+        )
+        self.env.update(RUST_BACKTRACE='1', CARGO_PROFILE_DEV_DEBUG='line-tables-only')
+        failed = self.run_guard('', code=101)
+        self.assertRegex(failed.stderr, r'bank::caller[^\n]*\n\s+at [^\n]*src/main\.rs:2\b')
 
     def test_old_timestamps_debug_and_release(self):
         for profile in ('debug', 'release'):
@@ -169,10 +211,9 @@ class Freshness(unittest.TestCase):
         )
         self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
         self.assertIn('invalidated=yes', third.stderr)
-        fourth_env = dict(self.env, CARGO_BUILD_JOBS='2')
         fourth = subprocess.run(
             [*self.command(verb='test'), '--bins', '--', '--nocapture'],
-            env=fourth_env, text=True, capture_output=True,
+            env=self.env, text=True, capture_output=True,
         )
         self.assertEqual(fourth.returncode, 0, fourth.stdout + fourth.stderr)
         self.assertIn('invalidated=no', fourth.stderr)
