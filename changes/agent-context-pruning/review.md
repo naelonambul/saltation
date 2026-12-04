@@ -17,8 +17,8 @@
    - *Disposition*: Inspected live workspace — `bank/crates/service/src/{features,shared}` legitimately imports `crate::app::AppState` for Axum state extractors. Enforced the true invariant (`shared -> features` and cross-feature `features/<x> -> features/<y>` forbidden across all four Rust roots).
 3. **Important (Independent Review): `check_oracle_disclosure` scanned working-tree Markdown including untracked notes.**
    - *Disposition*: Fixed in `1ad42fd` — switched to `tracked_files(root)` (`git ls-files`) and added a test confirming untracked Markdown files are ignored.
-4. **Important (Independent Review): Oracle disclosure patterns missed number-first `consistent gets` and plan-table `| A-Time |` headers while false-positiving on unrelated `Buffers: 2`.**
-   - *Disposition*: Fixed in `1ad42fd` — updated patterns to match `| A-Time |`, number-first `consistent gets` and `db file sequential/scattered read`, removed the broad `Buffers:` rule, and tested each pattern independently plus a non-Oracle control.
+4. **Important (Independent Review): Oracle disclosure patterns missed number-first `consistent gets` and execution-plan `A-Time` header columns while false-positiving on unrelated `Buffers` labels.**
+   - *Disposition*: Fixed in `1ad42fd` — updated patterns to match execution-plan `A-Time` column headers, number-first `consistent gets` and `db file sequential/scattered read`, removed the broad `Buffers` rule, and tested each pattern independently plus a non-Oracle control.
 5. **Important (Independent Review): `checks.json` `ops-policy-rules` `paths` omitted repository-wide inputs (e.g., `README.md`, `certs/prod.key`).**
    - *Disposition*: Fixed in `1ad42fd` — set `ops-policy-rules` `paths` to `["**"]`.
 6. **Important (Independent Review): `tracked_files` swallowed `git ls-files` failure as an empty list.**
