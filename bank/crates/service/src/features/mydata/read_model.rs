@@ -236,8 +236,8 @@ pub(super) fn load_accounts(
 ) -> Result<AccountsProjection, DbError> {
     s.execute(&SET_READ_ONLY, &[])?;
     let projection = query_accounts(s, customer_id);
-    s.rollback()?;
-    projection
+    let rollback_result = s.rollback();
+    projection.and_then(|value| rollback_result.map(|()| value))
 }
 
 fn query_accounts(s: &mut Session, customer_id: i64) -> Result<AccountsProjection, DbError> {
