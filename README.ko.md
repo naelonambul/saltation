@@ -115,11 +115,11 @@ flowchart LR
 
 ### 리스너 및 네트워크 경계
 
-은행 클라이언트와 생성기는 단일 서비스 포트(`bank :8080`)를 공유합니다. Service 역할(`bank-service`)은 원장 변경과 Core 소유 연산을 내부 RPC(`bank-core :8082`)로 위임합니다. Compose에서는 `SALTATION_CORE_RPC_TOKEN`과 `SALTATION_CORE_PRODUCT_SIGNING_KEY`가 `:?` 보간으로 필수 지정되어 미설정·공백 시 컨테이너 기동 전에 즉시 실패하며, 분리 역할 런타임에서는 `/healthz`가 프로세스 생존성(`200`)을 응답하는 반면 Core `/core/v1/healthz`(`X-Core-Token` 인증)와 Service `/readyz`는 `SALTATION_CORE_PRODUCT_SIGNING_KEY` 누락·공백 시 `503`으로 Fail-Closed 응답합니다.
+은행 클라이언트와 생성기는 단일 서비스 포트(`bank :8080`)를 공유합니다. Service 역할(`bank-service`)은 원장 변경과 Core 소유 연산을 내부 RPC(`bank-core :8082`)로 위임합니다. Compose에서는 `SALTATION_CORE_RPC_TOKEN`과 `SALTATION_CORE_PRODUCT_SIGNING_KEY`가 `:?` 보간으로 필수 지정되어 미설정 또는 빈 문자열이면 컨테이너 기동 전에 즉시 실패하며, 분리 역할 런타임에서는 `/healthz`가 프로세스 생존성(`200`)을 응답하는 반면 Core `/core/v1/healthz`(`X-Core-Token` 인증)와 Service `/readyz`는 `SALTATION_CORE_PRODUCT_SIGNING_KEY` 누락·공백 시 `503`으로 Fail-Closed 응답합니다.
 
 | 리스너 | 포트 / 호출 용도 네트워크 | 라우트 | 컨텍스트 처리 |
 |---|---|---|---|
-| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | 유효한 `X-Sim-Token`이 있는 요청만 생성기 트래픽으로 기록합니다. 내부 제어에는 `X-Internal-Token`이 필요하며 `/core/v1/**`는 `:8080`에 노출되지 않습니다(`404`). |
+| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth/2.0/**`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | 유효한 `X-Sim-Token`이 있는 요청만 생성기 트래픽으로 기록합니다. 내부 제어에는 `X-Internal-Token`이 필요하며 `/core/v1/**`는 `:8080`에 노출되지 않습니다(`404`). |
 | **bank-core** (`SALTATION_ROLE=core`) | `:8082` (`core_rpc`) | `/core/v1/**` | 내부망 전용, `X-Core-Token` 인증 및 `SALTATION_CORE_PRODUCT_SIGNING_KEY` 기반 서명 상품 이동 검증 |
 | **Metrics** | `bank:9100` (`obs`, 루프백 `127.0.0.1:9100`), `bank-core:9100` (`obs`, 비공개) | `/metrics` | Prometheus가 `job="bank"`와 `job="bank-core"`로 분리 수집하며, Alloy도 `/var/log/saltation/app*.log`(`job="bank"`)와 `/var/log/saltation/core/app*.log`(`job="bank-core"`)를 분리 수집합니다. |
 
@@ -231,7 +231,7 @@ sequenceDiagram
 | **G** | **해외 카드 부정 결제 (Card Misuse Abroad)** | 전후 24시간 윈도우 내 고객의 세션 및 ATM 사용은 국내에 있는 상태에서, 결제 이력이 없는 해외 가맹점에서 외화(`USD`, `EUR`, `JPY`, `CNY`)로 대면/온라인 카드 결제 발생 | `CARD_AUTHORIZATION` (승인 및 거절), `card_payment` 행, 국내 `AUTH_SESSION` / `ATM_SESSION`; `card.authorized`, `card.declined` | 200 | 2 |
 | **—** | **정상 유사 거래 (Benign Lookalikes)** | 해외여행, 실제 해외여행 중 대면 카드 결제, 해외 온라인 쇼핑, 휴대폰 기기 변경, 일회성 고액 구매, 가구 내 공용 네트워크 | 금액, 시간대, 국가에서 **A**, **E**, **F**, **G**와 분포가 겹침 | 2,000 | 7 |
 
-A–G 외에도 `saltation-gen generator-mydata`가 MyData Tier 1/2 금융 상품 사기 시나리오(**M1–M4**: 할부·보험·적금·연금 급격 해지 및 연쇄 이체, 2인 페어링 **M2** 포함)를 `RecoveryJournal` 기반 재개(`--resume`, `--recover-exited-owner`)와 전송 전 `truth.labels` 기록과 함께 구동합니다.
+A–G 외에도 `saltation-gen generator-mydata`가 MyData Tier 1/2 금융 상품 사기 시나리오(**M1**: 건강보험 반복 청구, **M2**: 2인 페어링 자동차보험 청구, **M3**: 할부 개설 직후 MyData 조회, **M4**: 투자 매매·출금 및 연금 출금)를 일반 상품 활동과 함께 구동하며, `RecoveryJournal` 기반 재개(`--resume`, `--recover-exited-owner`)와 전송 전 `truth.labels` 기록을 수행합니다.
 
 ### 정답 라벨(Ground Truth) 분리
 
@@ -266,7 +266,7 @@ saltation/
 │   ├── apps/mobile/           # 고객용 모바일 웹 SPA (한국어 UI; Stage 7에서 화면 확장 예정)
 │   └── packages/api-client/   # contracts/ 기반 타입 클라이언트 (apps/admin은 Stage 7 추가 예정)
 ├── infra/                     # 컨테이너 및 런타임 설정
-│   ├── compose/               # Docker Compose 스택 (local, ci, tools, platform, classic 프로파일; N-7 리소스 제한)
+│   ├── compose/               # Docker Compose 스택 (local, ci, tools, platform 프로파일 + classic.yml 오버레이; N-7 제한)
 │   ├── oracle/                # Oracle Database 19c EE (19.19) 이미지 빌드, 초기화 SQL, 스모크 스크립트
 │   ├── mongo/                 # MongoDB 초기화 스크립트 (bank_logs 및 truth 계정 분리)
 │   ├── nginx/                 # 정적 SPA 서버 설정
@@ -346,9 +346,9 @@ python3 scripts/repo.py verify --change <id> --full
 | 그룹 | 체크 ID | 실행 명령 | 범위 |
 |---|---|---|---|
 | `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC 게이트, 경로 라우팅, 신규 주석 금지 래칫 |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test` | Rust 포맷팅, Clippy, `bank-service` 의존성 경계(`cargo tree`), 단위/계약 테스트(`lld` + `debug = "line-tables-only"`; 호스티드 `rust` 잡은 `CARGO_BUILD_JOBS=4` 전달, 기본 `1`) |
+| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust 포맷팅, Clippy, `bank-service` 의존성 경계(`cargo tree`), 단위/계약/부하테스트 검증(`lld` + `debug = "line-tables-only"`; 호스티드 `rust` 잡은 `CARGO_BUILD_JOBS=4` 전달, 기본 `1`) |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript 타입 검사, Vitest 테스트, SPA 빌드 |
-| `python` | `ops-*`, `loadtest-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{loadtest,pipelines,ml}.sh` | 관측/보관 주기, 이벤트 계약, 보안 부정 테스트, Compose 예산, 레이크하우스 부트스트랩, 부하/파이프라인/ML 검증 |
+| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | 관측/보관 주기, 이벤트 계약, 보안 부정 테스트, Compose 예산, 레이크하우스 부트스트랩, 파이프라인·ML 검증 |
 | `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose 설정·예산 검증 및 백필·라이브·`mydata-tier1`/`2`·`observability`·`browser-dates`를 단일 Oracle 수명 주기로 검증 |
 
 재사용 가능한 `saltation-it` 테스트 데이터베이스에 대해 개별 통합 스위트만 실행할 수도 있습니다.

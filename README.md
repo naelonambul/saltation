@@ -119,7 +119,7 @@ Business clients and generators share one service port (`bank :8080`). The Servi
 
 | Listener | Port / Intended caller network | Routes | Context Handling |
 |---|---|---|---|
-| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | A valid `X-Sim-Token` selects generator context. Internal controls require `X-Internal-Token`. `/core/v1/**` is never exposed on `:8080` (`404`). |
+| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth/2.0/**`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | A valid `X-Sim-Token` selects generator context. Internal controls require `X-Internal-Token`. `/core/v1/**` is never exposed on `:8080` (`404`). |
 | **bank-core** (`SALTATION_ROLE=core`) | `:8082` (`core_rpc`) | `/core/v1/**` | Private, `X-Core-Token` authenticated RPC (plus signed product movement tokens via `SALTATION_CORE_PRODUCT_SIGNING_KEY`). |
 | **Metrics** | `bank:9100` (`obs`, loopback `127.0.0.1:9100`), `bank-core:9100` (`obs`, private) | `/metrics` | Scraped by Prometheus as separate `job="bank"` and `job="bank-core"` targets; Alloy similarly tails `/var/log/saltation/app*.log` (`job="bank"`) and `/var/log/saltation/core/app*.log` (`job="bank-core"`). |
 
@@ -231,7 +231,7 @@ sequenceDiagram
 | **G** | **Card Misuse Abroad** | Foreign-currency card payments (`USD`, `EUR`, `JPY`, `CNY`) in person or online at unseen foreign merchants while the customer's sessions/ATM use within a 24h window are in Korea | `CARD_AUTHORIZATION` (approved & declined), `card_payment` rows, domestic `AUTH_SESSION` / `ATM_SESSION`; `card.authorized`, `card.declined` | 200 | 2 |
 | **—** | **Benign Lookalikes** | Foreign travel, trip abroad with in-person card payments, foreign online shopping, new phone, one-off large purchase, shared household network | Overlaps with **A**, **E**, **F**, and **G** in amount, hour, and country | 2,000 | 7 |
 
-In addition to A–G, `saltation-gen generator-mydata` drives MyData Tier 1/2 product fraud scenarios (**M1–M4**: sudden installment/insurance/savings/pension liquidation and rapid transfer chaining, including two-party **M2** pairings) with `RecoveryJournal`-backed resumability (`--resume`, `--recover-exited-owner`) and pre-dispatch `truth.labels` recording.
+In addition to A–G, `saltation-gen generator-mydata` drives MyData Tier 1/2 product fraud scenarios (**M1**: repeated health-insurance claims, **M2**: paired two-party auto-insurance claims, **M3**: installment opening followed by a MyData read, **M4**: investment trades/withdrawals plus a pension withdrawal) alongside normal product activity, with `RecoveryJournal`-backed resumability (`--resume`, `--recover-exited-owner`) and pre-dispatch `truth.labels` recording.
 
 ### Ground-Truth Isolation
 
@@ -266,7 +266,7 @@ saltation/
 │   ├── apps/mobile/           # Customer mobile web SPA (Korean UI; expanded in Stage 7)
 │   └── packages/api-client/   # Typed client generated from contracts/ (apps/admin arrives in Stage 7)
 ├── infra/                     # Container and runtime configuration
-│   ├── compose/               # Docker Compose stack (local, ci, tools, platform, classic profiles; N-7 resource limits)
+│   ├── compose/               # Docker Compose stack (local, ci, tools, platform profiles + classic.yml overlay; N-7 limits)
 │   ├── oracle/                # Oracle Database 19c EE (19.19) image build, setup SQL, smoke scripts
 │   ├── mongo/                 # MongoDB init scripts (bank_logs and truth users)
 │   ├── nginx/                 # Static SPA server config
@@ -348,9 +348,9 @@ python3 scripts/repo.py verify --change <id> --full
 | Group | Check IDs | Command | Scope |
 |---|---|---|---|
 | `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC gates, path routing, and zero-new-comment ratchet |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test` | Rust formatting, Clippy, `bank-service` dependency boundary (`cargo tree`), unit/contract tests (`lld` + `debug = "line-tables-only"`; hosted `rust` job passes `CARGO_BUILD_JOBS=4`, default `1`) |
+| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust formatting, Clippy, `bank-service` dependency boundary (`cargo tree`), unit/contract/loadtest checks (`lld` + `debug = "line-tables-only"`; hosted `rust` job passes `CARGO_BUILD_JOBS=4`, default `1`) |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript type checking, Vitest tests, and SPA build |
-| `python` | `ops-*`, `loadtest-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{loadtest,pipelines,ml}.sh` | Observability/retention, event contracts, security negative tests, Compose budgets, lakehouse bootstrap, loadtest, pipelines, and ML checks |
+| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | Observability/retention, event contracts, security negative tests, Compose budgets, lakehouse bootstrap, pipelines, and ML checks |
 | `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose config/budget validation plus end-to-end Oracle 19c + MongoDB integration (including `mydata-tier1`/`2`, `observability`, and `browser-dates` in one Oracle lifetime) |
 
 To run an individual integration suite against the reusable `saltation-it` test database:
