@@ -176,16 +176,7 @@
       "cwd": ".",
       "timeout_seconds": 120,
       "paths": [
-        "bank/src/**",
-        "bank/crates/**",
-        "checks.json",
-        "comment-exceptions.json",
-        "scripts/ops/check_policy_rules.py",
-        "scripts/ops/test_policy_rules.py",
-        "docs/**",
-        "changes/**",
-        "AGENTS.md",
-        "REVIEW.md"
+        "**"
       ],
       "requires": [
         "python3",

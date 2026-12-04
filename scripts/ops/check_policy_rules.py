@@ -24,9 +24,12 @@ FORBIDDEN_EXCUSE_PATTERNS = (
 
 ORACLE_BENCHMARK_PATTERNS = (
     re.compile(r"\bA-Time\s*[:=|]\s*\d", re.IGNORECASE),
-    re.compile(r"\bBuffers\s*[:=|]\s*\d", re.IGNORECASE),
-    re.compile(r"\bconsistent gets\s*[:=|]\s*\d", re.IGNORECASE),
-    re.compile(r"\bdb file (?:sequential|scattered) read\s*[:=|]\s*\d", re.IGNORECASE),
+    re.compile(r"\|\s*A-Time\s*\|", re.IGNORECASE),
+    re.compile(r"\b(?:consistent gets\s*[:=|]\s*\d+|\d[\d,]*\s+consistent gets)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:db file (?:sequential|scattered) read\s*[:=|]\s*\d+|\d[\d,]*\s+db file (?:sequential|scattered) read)\b",
+        re.IGNORECASE,
+    ),
     re.compile(
         r"\bOracle\b[^\n]{0,40}\b(?:achieved|measured|sustained|reached|averaged|p95|p99)\b"
         r"[^\n]{0,20}\b\d+(?:\.\d+)?\s*(?:tps|qps|tx/s|ops/s|ms|us)\b",
@@ -52,12 +55,50 @@ RUST_SRC_ROOTS = (
     "bank/crates/service/src",
 )
 
-RUST_IMPORT_RE = re.compile(r"crate::(features|shared|app|core_rpc)::([a-zA-Z0-9_]+)")
+RUST_STRIP_RE = re.compile(
+    r"//[^\n]*|/\*.*?\*/|r#*\".*?\"#*|\".*?(?<!\\)\"",
+    re.DOTALL,
+)
+RUST_FEATURES_SINGLE_RE = re.compile(r"\bcrate::features::([a-zA-Z0-9_]+)\b")
+RUST_FEATURES_GROUP_RE = re.compile(r"\bcrate::features::\{([^}]+)\}")
+RUST_SUPER_SINGLE_RE = re.compile(r"\bsuper::([a-zA-Z0-9_]+)\b")
+RUST_SUPER_GROUP_RE = re.compile(r"\bsuper::\{([^}]+)\}")
 
 AGENT_TEXT_BUDGETS = {
     "AGENTS.md": 2048,
     "REVIEW.md": 1536,
 }
+
+
+def strip_rust_comments_and_strings(text: str) -> str:
+    return RUST_STRIP_RE.sub(" ", text)
+
+
+def _group_modules(group_body: str) -> list[str]:
+    mods: list[str] = []
+    for item in group_body.split(","):
+        head = item.strip().split("::", 1)[0].split(" as ", 1)[0].strip()
+        if head and head not in ("self", "*"):
+            mods.append(head)
+    return mods
+
+
+def _feature_owner(rel_parts: list[str]) -> str | None:
+    if len(rel_parts) == 2 and rel_parts[1] != "mod.rs":
+        return Path(rel_parts[1]).stem
+    if len(rel_parts) >= 3:
+        return rel_parts[1]
+    return None
+
+
+def _known_feature_names(features_dir: Path) -> set[str]:
+    names: set[str] = set()
+    for child in features_dir.iterdir():
+        if child.is_dir():
+            names.add(child.name)
+        elif child.is_file() and child.suffix == ".rs" and child.name != "mod.rs":
+            names.add(child.stem)
+    return names
 
 
 def check_rust_boundaries(root: Path) -> list[str]:
@@ -66,27 +107,42 @@ def check_rust_boundaries(root: Path) -> list[str]:
         src_root = root / rel_root
         if not src_root.is_dir():
             continue
+        features_dir = src_root / "features"
+        known_features = _known_feature_names(features_dir) if features_dir.is_dir() else set()
         for area in ("shared", "features"):
             base = src_root / area
             if not base.is_dir():
                 continue
             for rs_file in sorted(base.rglob("*.rs")):
                 rel = rs_file.relative_to(src_root).as_posix()
-                text = rs_file.read_text(errors="replace")
-                for match in RUST_IMPORT_RE.finditer(text):
-                    target_area, target_mod = match.group(1), match.group(2)
-                    if area == "shared" and target_area == "features":
+                rel_parts = rel.split("/")
+                cleaned = strip_rust_comments_and_strings(rs_file.read_text(errors="replace"))
+                targets = list(RUST_FEATURES_SINGLE_RE.findall(cleaned))
+                for body in RUST_FEATURES_GROUP_RE.findall(cleaned):
+                    targets.extend(_group_modules(body))
+                if area == "shared":
+                    for target_mod in targets:
                         findings.append(
                             f"boundary: {rel_root}/{rel} imports crate::features::{target_mod}; "
                             "shared must not depend on features"
                         )
-                    elif area == "features":
-                        parts = rel.split("/")
-                        if len(parts) >= 3 and target_area == "features" and target_mod != parts[1]:
-                            findings.append(
-                                f"boundary: {rel_root}/{rel} imports crate::features::{target_mod}; "
-                                f"features must not import sibling features; route shared state through {rel_root}/shared/"
-                            )
+                    continue
+                owner = _feature_owner(rel_parts)
+                if owner is None:
+                    continue
+                if len(rel_parts) == 2 or (len(rel_parts) == 3 and rel_parts[2] == "mod.rs"):
+                    super_targets = list(RUST_SUPER_SINGLE_RE.findall(cleaned))
+                    for body in RUST_SUPER_GROUP_RE.findall(cleaned):
+                        super_targets.extend(_group_modules(body))
+                    for target_mod in super_targets:
+                        if target_mod in known_features and target_mod != owner:
+                            targets.append(target_mod)
+                for target_mod in targets:
+                    if target_mod != owner:
+                        findings.append(
+                            f"boundary: {rel_root}/{rel} imports crate::features::{target_mod}; "
+                            f"features must not import sibling features; route shared state through {rel_root}/shared/"
+                        )
     return findings
 
 
@@ -99,7 +155,7 @@ def check_excuses(root: Path) -> list[str]:
         if isinstance(gates, dict):
             for role, value in sorted(gates.items()):
                 if isinstance(value, dict) and isinstance(value.get("none"), str):
-                    reason = value["none"]
+                    reason = " ".join(value["none"].split())
                     for pat in FORBIDDEN_EXCUSE_PATTERNS:
                         if pat.search(reason):
                             findings.append(
@@ -112,7 +168,7 @@ def check_excuses(root: Path) -> list[str]:
         for idx, entry in enumerate(data.get("exceptions") or []):
             if not isinstance(entry, dict):
                 continue
-            reason = str(entry.get("reason", ""))
+            reason = " ".join(str(entry.get("reason", "")).split())
             for pat in FORBIDDEN_EXCUSE_PATTERNS:
                 if pat.search(reason):
                     findings.append(
@@ -123,16 +179,26 @@ def check_excuses(root: Path) -> list[str]:
     return findings
 
 
+def tracked_files(root: Path) -> list[str]:
+    proc = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git ls-files failed with exit code {proc.returncode}: {proc.stderr.strip()}")
+    return [p for p in proc.stdout.split("\0") if p]
+
+
 def check_oracle_disclosure(root: Path, paths: list[str] | None = None) -> list[str]:
     findings: list[str] = []
-    if paths is None:
-        candidates = sorted(
-            p.relative_to(root).as_posix()
-            for p in root.rglob("*.md")
-            if ".git" not in p.parts and ".evidence" not in p.parts
-        )
-    else:
-        candidates = [p for p in paths if p.endswith(".md")]
+    try:
+        file_list = paths if paths is not None else tracked_files(root)
+    except RuntimeError as exc:
+        return [f"oracle-disclosure: {exc}"]
+    candidates = sorted(p for p in file_list if p.endswith(".md") and not p.startswith(".evidence/"))
     for rel in candidates:
         full = root / rel
         if not full.is_file():
@@ -148,22 +214,13 @@ def check_oracle_disclosure(root: Path, paths: list[str] | None = None) -> list[
     return findings
 
 
-def tracked_files(root: Path) -> list[str]:
-    proc = subprocess.run(
-        ["git", "ls-files", "-z"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return []
-    return [p for p in proc.stdout.split("\0") if p]
-
-
 def check_tracked_hygiene(root: Path, files: list[str] | None = None) -> list[str]:
     findings: list[str] = []
-    for rel in (files if files is not None else tracked_files(root)):
+    try:
+        file_list = files if files is not None else tracked_files(root)
+    except RuntimeError as exc:
+        return [f"tracked-hygiene: {exc}"]
+    for rel in file_list:
         for pat in FORBIDDEN_TRACKED_PATTERNS:
             if pat.search(rel):
                 findings.append(

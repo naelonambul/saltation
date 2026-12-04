@@ -9,6 +9,11 @@ Review changes against owner decisions, `intent.md`, `spec.md`, and the approved
 3. **Verification quality**: tests prove the required behavior rather than tautologies or weakened assertions.
 4. **Maintainability**: concrete future defect risk or architectural coupling only.
 
+## Performance and resource claims
+
+- Performance or resource claims must compare baseline vs candidate on the same workload and record raw captures in `.evidence/`.
+- Never publish measured Oracle Database performance numbers (throughput, latency, wait stats, execution plans/buffers) in committed files, `review.md`, PR descriptions, or PR comments (OTN license).
+
 ## Levels & Separation of Duties
 
 - **Important**: breaks required behavior, violates approved artifacts/security, or invalidates verification.
