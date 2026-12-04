@@ -322,7 +322,7 @@ cargo_test() {
   dev_image || return
   cargo_container --rm --name "$cargo_name" --network "${project}_data" \
     -e SALTATION_DB_USER="${IT_DB_USER:-saltation}" -e SALTATION_DB_PASSWORD -e SALTATION_DB_CONNECT=oracle:1521/ORCLPDB1 -e SALTATION_DB_ACQUIRE_MS=10000 -e SALTATION_CORS_ORIGINS=http://localhost:8088 \
-    -e SALTATION_SIM_TOKEN -e SALTATION_INTERNAL_TOKEN -e MONGO_URI="${IT_MONGO_URI:-mongodb://bank:${MONGO_BANK_PASSWORD}@mongo:27017/bank_logs}" ${extra_env[@]+"${extra_env[@]}"} \
+    -e SALTATION_SIM_TOKEN -e SALTATION_INTERNAL_TOKEN -e SALTATION_CORE_PRODUCT_SIGNING_KEY -e MONGO_URI="${IT_MONGO_URI:-mongodb://bank:${MONGO_BANK_PASSWORD}@mongo:27017/bank_logs}" ${extra_env[@]+"${extra_env[@]}"} \
     -v "$root/bank":/src -w /src -v "$root/contracts":/contracts:ro -e CONTRACTS_DIR=/contracts -v saltation-cargo-registry:/root/.cargo/registry -v saltation-cargo-target-guarded-v1:/target -v "$root/scripts/dev":/repo-scripts:ro \
     saltation/bank-dev:local python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked "${tests[@]}" -- --test-threads=1 ${args[@]+"${args[@]}"}
 }
@@ -505,28 +505,33 @@ outbox_outage() {
 observability() {
   ensure_bank_image
   ensure_web_image
+  local start_ns
+  start_ns=$(python3 -c 'import time; print(time.time_ns())')
   "${compose[@]}" up -d --no-build --force-recreate --no-deps --wait --wait-timeout 900 bank-core bank web alloy loki prometheus grafana
   local net_edge="${project}_edge" net_obs="${project}_obs" rid
   local oneoff_labels=(--label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True")
   rid=$(python3 -c "import secrets; a='0123456789ABCDEFGHJKMNPQRSTVWXYZ'; print('0' + ''.join(secrets.choice(a) for _ in range(25)))")
-  docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -fsS -H "X-Request-Id: $rid" http://bank:8080/healthz >/dev/null
-  docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -fsS http://bank:8080/readyz >/dev/null
-  docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -fsS http://web:8088/healthz >/dev/null
-  local core_probe
+  local code_healthz code_readyz code_web core_probe
+  code_healthz=$(docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -sS -o /dev/null -w '%{http_code}' -H "X-Request-Id: $rid" http://bank:8080/healthz)
+  [ "$code_healthz" = "200" ] || { echo "observability: expected 200 for bank /healthz, got $code_healthz" >&2; return 1; }
+  code_readyz=$(docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -sS -o /dev/null -w '%{http_code}' http://bank:8080/readyz)
+  [ "$code_readyz" = "200" ] || { echo "observability: expected 200 for bank /readyz, got $code_readyz" >&2; return 1; }
+  code_web=$(docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -sS -o /dev/null -w '%{http_code}' http://web:8088/healthz)
+  [ "$code_web" = "200" ] || { echo "observability: expected 200 for web /healthz, got $code_web" >&2; return 1; }
   core_probe=$(docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -sS -o /dev/null -w '%{http_code}' http://bank:8080/core/v1/healthz)
   [ "$core_probe" = "404" ] || { echo "observability: expected 404 for public /core/v1/healthz, got $core_probe" >&2; return 1; }
   echo "observability: sent request $rid"
   local found="" core_found="" i
   for i in $(seq 1 30); do
     found=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://loki:3100/loki/api/v1/query_range \
-      --data-urlencode "query={job=\"bank\"} |= \"$rid\"" --data-urlencode "limit=1" | grep -c "$rid" || true)
+      --data-urlencode "query={job=\"bank\"} |= \"$rid\"" --data-urlencode "start=$start_ns" --data-urlencode "limit=1" | grep -c "$rid" || true)
     [ "$found" -gt 0 ] && break
     sleep 2
   done
   [ "$found" -gt 0 ] || { echo "observability: request $rid not found in Loki" >&2; return 1; }
   for i in $(seq 1 30); do
     core_found=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://loki:3100/loki/api/v1/query_range \
-      --data-urlencode 'query={job="bank-core"}' --data-urlencode "limit=1" | grep -c '"job":"bank-core"' || true)
+      --data-urlencode 'query={job="bank-core"}' --data-urlencode "start=$start_ns" --data-urlencode "limit=1" | grep -c '"job":"bank-core"' || true)
     [ "$core_found" -gt 0 ] && break
     sleep 2
   done

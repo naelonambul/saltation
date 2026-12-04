@@ -869,7 +869,7 @@ async fn core_and_service_processes_run_end_to_end() {
             .status(),
         StatusCode::NOT_FOUND
     );
-    let (product_phone, product_account, _) = seed(&client, &generator).await;
+    let (product_phone, product_account, product_fin) = seed(&client, &generator).await;
     let product_login = success(
         client
             .post(format!("{public}/v2.0/ext/auth/login"))
@@ -890,6 +890,31 @@ async fn core_and_service_processes_run_end_to_end() {
     )
     .await;
     assert_eq!(plan["total_paid_amount"], 50_000);
+    let product_clock = success(
+        client
+            .get(format!("{generator}/internal/v1/clock"))
+            .header("x-sim-token", "sim-test")
+            .header("x-internal-token", "internal-test"),
+    )
+    .await;
+    let product_dt = chrono::DateTime::parse_from_rfc3339(
+        product_clock["business_time"].as_str().unwrap(),
+    )
+    .unwrap()
+    .format("%Y%m%d%H%M%S")
+    .to_string();
+    assert_eq!(
+        success(
+            client
+                .get(format!(
+                    "{public}/v2.0/account/balance/fin_num?bank_tran_id={}&fintech_use_num={product_fin}&tran_dtime={product_dt}",
+                    common::bank_tran_id()
+                ))
+                .bearer_auth(product_token)
+        )
+        .await["balance_amt"],
+        "1950000"
+    );
     let mut saw_product_movement = false;
     while let Ok(path) = recorded.try_recv() {
         if path == "/core/v1/movements" {

@@ -136,17 +136,21 @@ def check_mongo_expired(
 
 def check_applogs_in_container(container: str, *, apply: bool) -> list[str]:
     removed: list[str] = []
-    for log_dir in ("/var/log/saltation", "/var/log/saltation/core"):
-        proc = subprocess.run(
-            ["docker", "exec", container, "ls", "-1", log_dir],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            if log_dir == "/var/log/saltation":
-                proc.check_returncode()
-            continue
+    for log_dir, required in (("/var/log/saltation", True), ("/var/log/saltation/core", False)):
+        if required:
+            cmd = ["docker", "exec", container, "ls", "-1", log_dir]
+        else:
+            cmd = [
+                "docker",
+                "exec",
+                container,
+                "sh",
+                "-c",
+                'if [ -d "$1" ]; then ls -1 "$1"; fi',
+                "_",
+                log_dir,
+            ]
+        proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
         excess = evaluate_app_log_files(proc.stdout.splitlines())
         if apply and excess:
             subprocess.run(
