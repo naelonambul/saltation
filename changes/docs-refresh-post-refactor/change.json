@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "docs-refresh-post-refactor",
+  "kind": "implementation",
+  "title": "Refresh living documentation after CI speedup and 8-phase post-Core-split refactoring",
+  "base": {
+    "ref": "main",
+    "commit": "891ae5c5a1382b51140edff31229dc2dd5617c98"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:c9217f3f1c3270b1fa403ef1b2234b692924698fbd22984bde4c4c7fd70c6271"
+  },
+  "write_scope": [
+    "README.md",
+    "README.ko.md",
+    "docs/dev-host.md",
+    "docs/agent-testing.md",
+    "generator/README.md",
+    "infra/lab/README.md",
+    "changes/docs-refresh-post-refactor/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:88642bc53f0ca2979ea94ece7944da9f58044fe065c564c1066273ce01cdfd9a",
+      "by": "owner",
+      "at": "2026-12-04T11:16:49Z",
+      "write_scope_sha256": "sha256:23789f7876cca812e0b6d058cd8d094ee39737ef4a4332bd0654565295f4ae44"
+    }
+  ]
+}

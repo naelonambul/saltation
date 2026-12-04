@@ -10,10 +10,9 @@
 
 <br />
 
-![Rust](https://img.shields.io/badge/Rust-Axum_%7C_Tokio-9A3412?style=for-the-badge&logo=rust&logoColor=FEF3C7)
+![Rust](https://img.shields.io/badge/Rust-Axum_%7C_Tokio_%7C_saltation--gen-9A3412?style=for-the-badge&logo=rust&logoColor=FEF3C7)
 ![Oracle 19c](https://img.shields.io/badge/Oracle_19c_EE-Plain_SQL_%7C_oracledb-B45309?style=for-the-badge&logo=oracle&logoColor=FEF3C7)
 ![MongoDB](https://img.shields.io/badge/MongoDB-Outbox_%7C_Truth_Store-78350F?style=for-the-badge&logo=mongodb&logoColor=FEF3C7)
-![Python](https://img.shields.io/badge/Python_3-Synthetic_Generator-D97706?style=for-the-badge&logo=python&logoColor=1E293B)
 ![TypeScript](https://img.shields.io/badge/TypeScript-React_SPA-1E293B?style=for-the-badge&logo=typescript&logoColor=F59E0B)
 ![OpenAPI](https://img.shields.io/badge/OpenAPI_3.1-KFTC_v3.3.6_%7C_MyData-334155?style=for-the-badge&logo=openapiinitiative&logoColor=F59E0B)
 ![Docker Compose](https://img.shields.io/badge/Docker_Compose-ARM64-1E3A8A?style=for-the-badge&logo=docker&logoColor=EFF6FF)
@@ -76,13 +75,13 @@ flowchart LR
   end
 
   subgraph Internal["내부 네트워크 (Internal)"]
-    Gen["Python 합성 데이터 생성기\n(페르소나, 시나리오 A-G, Lookalikes)"]:::duneSpice
+    Gen["Rust 합성 데이터 생성기 (saltation-gen)\n(페르소나, 시나리오 A-G, M1-M4, Lookalikes)"]:::duneSpice
   end
 
-  subgraph Core["Rust 은행 서버 (axum / tokio)"]
-    PubL["bank :8080"]:::duneRust
-    BankCore["bank-core RPC :8082"]:::duneRust
-    MetL["메트릭 리스너 :9100\n(/metrics)"]:::duneRust
+  subgraph Core["Rust 은행 워크스페이스 (axum / tokio)"]
+    PubL["bank :8080 (bank-service)"]:::duneRust
+    BankCore["bank-core RPC :8082 (bank-core)"]:::duneRust
+    MetL["메트릭 :9100\n(job=bank / job=bank-core)"]:::duneRust
     Relay["트랜잭셔널 아웃박스 릴레이"]:::duneRust
   end
 
@@ -93,7 +92,7 @@ flowchart LR
   end
 
   subgraph Obs["관측 스택 (Observability)"]
-    Alloy["Grafana Alloy\n(app.YYYY-MM-DD.log 수집)"]:::duneBlue
+    Alloy["Grafana Alloy\n(job=bank & job=bank-core 로그 수집)"]:::duneBlue
     Loki[("Loki")]:::duneBlue
     Prom[("Prometheus")]:::duneBlue
     Grafana["Grafana :3000"]:::duneBlue
@@ -116,13 +115,13 @@ flowchart LR
 
 ### 리스너 및 네트워크 경계
 
-은행과 생성기는 하나의 서비스 포트를 공유합니다. bank-core는 내부 RPC로 원장 작업을 처리합니다.
+은행 클라이언트와 생성기는 단일 서비스 포트(`bank :8080`)를 공유합니다. Service 역할(`bank-service`)은 원장 변경과 Core 소유 연산을 내부 RPC(`bank-core :8082`)로 위임합니다. Compose에서는 `SALTATION_CORE_RPC_TOKEN`과 `SALTATION_CORE_PRODUCT_SIGNING_KEY`가 `:?` 보간으로 필수 지정되어 미설정·공백 시 컨테이너 기동 전에 즉시 실패하며, 분리 역할 런타임에서는 `/healthz`가 프로세스 생존성(`200`)을 응답하는 반면 Core `/core/v1/healthz`(`X-Core-Token` 인증)와 Service `/readyz`는 `SALTATION_CORE_PRODUCT_SIGNING_KEY` 누락·공백 시 `503`으로 Fail-Closed 응답합니다.
 
 | 리스너 | 포트 / 호출 용도 네트워크 | 라우트 | 컨텍스트 처리 |
 |---|---|---|---|
-| **bank** | `:8080` | /oauth, /v2.0, /admin/v1, /atm/v1, /card/v1, /internal/v1 | 유효한 `X-Sim-Token`이 있는 요청만 생성기 트래픽으로 기록합니다. 내부 제어에는 `X-Internal-Token`이 필요합니다. |
-| **bank-core** | `:8082` | Core RPC | 내부망 전용 |
-| **Metrics** | `:9100` (`obs`) | `/metrics` | `obs` 네트워크의 Prometheus가 요청 지연시간, SQL 구문별 실행 시간, 행 잠금 대기, 세션 풀 사용량, 아웃박스 지연, 일마감 불일치 지표를 수집합니다. |
+| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | 유효한 `X-Sim-Token`이 있는 요청만 생성기 트래픽으로 기록합니다. 내부 제어에는 `X-Internal-Token`이 필요하며 `/core/v1/**`는 `:8080`에 노출되지 않습니다(`404`). |
+| **bank-core** (`SALTATION_ROLE=core`) | `:8082` (`core_rpc`) | `/core/v1/**` | 내부망 전용, `X-Core-Token` 인증 및 `SALTATION_CORE_PRODUCT_SIGNING_KEY` 기반 서명 상품 이동 검증 |
+| **Metrics** | `bank:9100` (`obs`, 루프백 `127.0.0.1:9100`), `bank-core:9100` (`obs`, 비공개) | `/metrics` | Prometheus가 `job="bank"`와 `job="bank-core"`로 분리 수집하며, Alloy도 `/var/log/saltation/app*.log`(`job="bank"`)와 `/var/log/saltation/core/app*.log`(`job="bank-core"`)를 분리 수집합니다. |
 
 ---
 
@@ -130,7 +129,7 @@ flowchart LR
 
 ### 1. 단일 원화(KRW) 원장 및 잠금 순서
 
-계좌 잔액, `ACCOUNT_TRANSACTION` 행, `TRANSFER` 레코드, `DAILY_ACCOUNT_TOTAL` 행은 공유 원장 모듈([`bank/src/shared/ledger/`](bank/src/shared/ledger))만 수정합니다. 모든 원장 금액은 정수 원화(`NUMBER(15,0)`, 1원 ~ 999,999,999,999원)입니다.
+계좌 잔액, `ACCOUNT_TRANSACTION` 행, `TRANSFER` 레코드, `DAILY_ACCOUNT_TOTAL` 행은 공유 원장 모듈([`bank/crates/core/src/shared/ledger/`](bank/crates/core/src/shared/ledger))만 수정합니다. 모든 원장 금액은 정수 원화(`NUMBER(15,0)`, 1원 ~ 999,999,999,999원)입니다.
 
 ```mermaid
 sequenceDiagram
@@ -175,10 +174,12 @@ sequenceDiagram
 
 ### 2. Plain Oracle SQL 및 순수 Rust `oracledb` 세션 풀
 
-- **No ORM / No Query Builder**: 모든 SQL은 각 기능 슬라이스의 `sql/` 디렉토리(예: [`bank/src/features/transfers/sql/`](bank/src/features/transfers/sql))에 별도 `.sql` 파일로 작성되어 컴파일 타임에 임베딩되며, 바인드 변수로만 실행됩니다. 파일 상단 주석에 구문 이름, 목적, 예상 접근 경로(Access Path)를 적어 `EXPLAIN PLAN` 및 `DBMS_XPLAN.DISPLAY_CURSOR`로 확인합니다.
-- **순수 Rust `oracledb` 어댑터 및 FIFO 세션 풀** ([`bank/src/shared/db/`](bank/src/shared/db)):
+- **No ORM / No Query Builder**: 모든 SQL은 각 기능 슬라이스의 `sql/` 디렉토리(예: [`bank/crates/core/src/features/transfers/sql/`](bank/crates/core/src/features/transfers/sql))에 별도 `.sql` 파일로 작성되어 컴파일 타임에 임베딩되며, 바인드 변수로만 실행됩니다. 파일 상단 주석에 구문 이름, 목적, 예상 접근 경로(Access Path)를 적어 `EXPLAIN PLAN` 및 `DBMS_XPLAN.DISPLAY_CURSOR`로 확인합니다.
+- **순수 Rust `oracledb` 어댑터 및 FIFO 세션 풀** ([`bank/crates/common/src/shared/db/`](bank/crates/common/src/shared/db)):
   - C 기반 Oracle Instant Client 라이브러리 없이 순수 Rust `oracledb` 드라이버를 사용합니다.
   - 어댑터가 자체 세션 풀을 관리하여 각 세션을 `+09:00`(KST)으로 초기화하고, 대기 요청에 도착 순서(FIFO)대로 세션을 할당하며, 획득 타임아웃 초과 시 재시도 가능한 `503` 응답을 반환합니다.
+- **타입화된 MyData 읽기 모델 및 스냅샷 격리** ([`bank/crates/service/src/features/mydata/`](bank/crates/service/src/features/mydata)):
+  - `GET /mydata/v1/accounts`는 6개 상품 컬렉션 조회를 Oracle `SET TRANSACTION READ ONLY` 스냅샷 내부에서 타입화된 `Serialize` 구조체로 프로젝션하며, 롤백 정리와 풀 세션 반환 후 제한된 비동기 `ORA-01466` 재시도를 보장합니다.
 - **SQL 및 인덱스 튜닝** ([`docs/oracle-tuning-baseline.md`](docs/oracle-tuning-baseline.md), [`scripts/dev/oracle-tune/`](scripts/dev/oracle-tune)):
   - 20,000명 고객 및 3년 분량 시뮬레이션 스키마(`SALTATION_TUNE`)에서 ASH(Active Session History), 세션 카운터, `ALLSTATS LAST` 실행 계획을 기반으로 측정했습니다.
   - 요청당 중복 왕복 쿼리를 줄이고, 거래 내역 페이지네이션과 일마감 쿼리에 맞춰 인덱스 컬럼 순서를 조정했으며, 미사용 인덱스를 제거하고 복원된 아웃박스 워크로드의 옵티마이저 통계를 검증했습니다.
@@ -186,17 +187,17 @@ sequenceDiagram
 ### 3. 트랜잭셔널 아웃박스 및 백프레셔
 
 - **4 GB 상한 전용 테이블스페이스 (F-36a)**: `OUTBOX` 테이블은 자동 확장이 4 GB로 제한된 전용 테이블스페이스에 위치하여 이벤트 적체가 원장 저장 공간을 침범하지 않습니다. 테이블스페이스가 가득 차면 이벤트를 기록해야 하는 트랜잭션은 이벤트를 건너뛰지 않고 재시도 가능한 에러로 롤백됩니다.
-- **배치 릴레이**: [`bank/src/features/outbox_relay/`](bank/src/features/outbox_relay)가 `event_id` 순서로 최대 500건을 읽어 MongoDB `bank_logs.events`에 삽입하고 저널 쓰기를 확인한 뒤 전달된 행을 Oracle에서 삭제합니다. 재시도에는 동일한 `_id = event_id`를 사용하므로 중복 키 오류는 무시합니다.
+- **배치 릴레이**: [`bank/crates/core/src/features/outbox_relay/`](bank/crates/core/src/features/outbox_relay)가 `event_id` 순서로 최대 500건을 읽어 MongoDB `bank_logs.events`에 삽입하고 저널 쓰기를 확인한 뒤 전달된 행을 Oracle에서 삭제합니다. 재시도에는 동일한 `_id = event_id`를 사용하므로 중복 키 오류는 무시합니다.
 - **백프레셔 워터마크**: 백필 중 미전달 이벤트가 **50,000건**을 넘으면 생성기는 요청 전송과 시계 전진을 멈추고, **10,000건** 아래로 내려가면 재개합니다. `scripts/dev/it-oracle.sh outbox-outage`가 부하 상태에서 MongoDB를 120초간 중단시켜 이를 검증합니다.
 
 ### 4. 시뮬레이션 영업일 시계 및 일마감
 
-- **이중 모드 시계** ([`bank/src/shared/clock/`](bank/src/shared/clock)): 영업 시간은 Oracle `SIM_CLOCK` 테이블에 저장됩니다. 모든 연산은 시작 시점에 영업 시간을 한 번 읽어 `occurred_at`(영업 시각)과 `recorded_at`(시스템 시각)을 기록하며, 영업 시간 컬럼에는 DB 기본값을 두지 않습니다.
+- **이중 모드 시계** ([`bank/crates/core/src/shared/clock/`](bank/crates/core/src/shared/clock)): 영업 시간은 Oracle `SIM_CLOCK` 테이블에 저장됩니다. 모든 연산은 시작 시점에 영업 시간을 한 번 읽어 `occurred_at`(영업 시각)과 `recorded_at`(시스템 시각)을 기록하며, 영업 시간 컬럼에는 DB 기본값을 두지 않습니다.
 - **시계 배리어**: `backfill` 모드에서 시계를 전진시킬 때는 진행 중인 연산이 끝날 때까지 최대 10초간 대기하고, 롤오버가 끝날 때까지 새 연산을 막습니다. `live` 모드로의 전환은 단방향이며 이후에는 시스템 시각을 따릅니다.
-- **일마감 롤오버 작업** ([`bank/src/shared/rollover/`](bank/src/shared/rollover)): 영업일이 넘어갈 때마다 날짜 순서대로 등록된 작업이 실행됩니다.
+- **일마감 롤오버 작업** ([`bank/crates/core/src/shared/rollover/`](bank/crates/core/src/shared/rollover)): 영업일이 넘어갈 때마다 날짜 순서대로 등록된 작업이 실행됩니다.
   1. **정기예금 만기 처리**: 만기 계좌의 원금을 연결 입출금 계좌로 옮기고 정기예금 계좌를 닫습니다.
   2. **휴면 전환**: 365영업일 동안 고객 주도 거래가 없는 계좌를 `dormant`로 전환하고(이후 고객 거래 발생 시 `active`로 전환), `ACCOUNT_STATUS_HISTORY`에 기록합니다.
-  3. **일마감 검증** ([`bank/src/features/daily_close/`](bank/src/features/daily_close)): 계좌 및 영업일별로 `기초 잔액 + 당일 거래 합계 == 당일 마지막 거래 후 잔액`과 `TRANSFER`의 F-21 부호 규칙을 검사해 `DAILY_CLOSE`에 저장합니다.
+  3. **일마감 검증** ([`bank/crates/core/src/features/daily_close/`](bank/crates/core/src/features/daily_close)): 계좌 및 영업일별로 `기초 잔액 + 당일 거래 합계 == 당일 마지막 거래 후 잔액`과 `TRANSFER`의 F-21 부호 규칙을 검사해 `DAILY_CLOSE`에 저장합니다.
 
 ### 5. 채널 구성: 오픈뱅킹, ATM, 체크카드망
 
@@ -230,6 +231,8 @@ sequenceDiagram
 | **G** | **해외 카드 부정 결제 (Card Misuse Abroad)** | 전후 24시간 윈도우 내 고객의 세션 및 ATM 사용은 국내에 있는 상태에서, 결제 이력이 없는 해외 가맹점에서 외화(`USD`, `EUR`, `JPY`, `CNY`)로 대면/온라인 카드 결제 발생 | `CARD_AUTHORIZATION` (승인 및 거절), `card_payment` 행, 국내 `AUTH_SESSION` / `ATM_SESSION`; `card.authorized`, `card.declined` | 200 | 2 |
 | **—** | **정상 유사 거래 (Benign Lookalikes)** | 해외여행, 실제 해외여행 중 대면 카드 결제, 해외 온라인 쇼핑, 휴대폰 기기 변경, 일회성 고액 구매, 가구 내 공용 네트워크 | 금액, 시간대, 국가에서 **A**, **E**, **F**, **G**와 분포가 겹침 | 2,000 | 7 |
 
+A–G 외에도 `saltation-gen generator-mydata`가 MyData Tier 1/2 금융 상품 사기 시나리오(**M1–M4**: 할부·보험·적금·연금 급격 해지 및 연쇄 이체, 2인 페어링 **M2** 포함)를 `RecoveryJournal` 기반 재개(`--resume`, `--recover-exited-owner`)와 전송 전 `truth.labels` 기록과 함께 구동합니다.
+
 ### 정답 라벨(Ground Truth) 분리
 
 - **DB 계정 분리**: 생성기는 `generator` MongoDB 계정으로 `truth` 데이터베이스에 라벨과 실행 매니페스트를 기록합니다. 은행 서버의 `bank` 계정은 `bank_logs`만 접근하며, 생성기는 Oracle 접속 정보를 갖지 않습니다.
@@ -245,33 +248,35 @@ sequenceDiagram
 ```text
 saltation/
 ├── contracts/                 # OpenAPI 3.1 명세, 로그 엔벨로프 JSON 스키마, 코드 테이블
-│   ├── openapi/               # public.yaml, atm.yaml, card.yaml, admin.yaml, internal.yaml
+│   ├── openapi/               # public.yaml, mydata.yaml, atm.yaml, card.yaml, admin.yaml, internal.yaml
 │   ├── schemas/               # saltation.log/1 이벤트 엔벨로프 스키마
 │   └── codes/                 # 응답 코드, 은행 코드, ISO 국가 및 통화 테이블
-├── bank/                      # Rust 은행 API 서버 (axum, tokio, oracledb, mongodb)
-│   ├── migrations/            # 번호순 Plain SQL Oracle 스키마 마이그레이션 (0001..0021)
-│   ├── src/
-│   │   ├── shared/            # db pool, ledger, clock, rollover, outbox, auth, context, api, telemetry
-│   │   └── features/          # auth, accounts, transfers, inbound, payees, deposits, loans, atm, cards,
-│   │                          # accounts_lifecycle, daily_close, admin, internal, outbox_relay
+├── bank/                      # Rust 4-크레이트 Cargo 워크스페이스 (axum, tokio, oracledb, mongodb)
+│   ├── migrations/            # 번호순 Plain SQL Oracle 스키마 마이그레이션 (0001..0031)
+│   ├── crates/
+│   │   ├── common/            # bank-common: 역할 중립 Oracle 풀, sql_stmt!, 인증, 컨텍스트, 텔레메트리, Core RPC DTO
+│   │   ├── core/              # bank-core: 사설 Core RPC, 원장, 쓰기 시계/롤오버, outbox_relay, daily_close
+│   │   └── service/           # bank-service: 공개 HTTP 라우터, MyData 읽기 모델, 상품 오케스트레이션(원장/Kafka/Mongo 무의존)
+│   ├── src/                   # Role::All / Role::Core / Role::Service를 조립하는 루트 `bank` 바이너리
 │   └── tests/                 # 계약, 세션 풀, SQL 실행 계획(Access Plan), Oracle 통합 테스트
-├── generator/                 # Python 3 합성 트래픽 및 사기 시나리오 생성기
-│   ├── src/                   # app/, features/, shared/ (Rust saltation-gen)
-│   └── tests/                 # 스케줄, 전문 형식, 백프레셔, 저널 복구 테스트
+├── generator/                 # Rust 합성 트래픽, 사기 시나리오(A-G), 재개 가능한 MyData(M1-M4) 생성기
+│   ├── src/                   # app/, features/, shared/ (`saltation-gen`)
+│   └── tests/                 # 스케줄, 전문 형식, 백프레셔, MyData 드라이버, 저널 복구 테스트
 ├── web/                       # TypeScript + React 워크스페이스 (pnpm)
 │   ├── apps/mobile/           # 고객용 모바일 웹 SPA (한국어 UI; Stage 7에서 화면 확장 예정)
 │   └── packages/api-client/   # contracts/ 기반 타입 클라이언트 (apps/admin은 Stage 7 추가 예정)
 ├── infra/                     # 컨테이너 및 런타임 설정
-│   ├── compose/               # Docker Compose 스택 (local, ci, tools 프로파일; N-7 리소스 제한)
+│   ├── compose/               # Docker Compose 스택 (local, ci, tools, platform, classic 프로파일; N-7 리소스 제한)
 │   ├── oracle/                # Oracle Database 19c EE (19.19) 이미지 빌드, 초기화 SQL, 스모크 스크립트
 │   ├── mongo/                 # MongoDB 초기화 스크립트 (bank_logs 및 truth 계정 분리)
 │   ├── nginx/                 # 정적 SPA 서버 설정
-│   └── observability/         # Grafana Alloy, Loki, Prometheus, Grafana 프로비저닝
-├── changes/                   # SDLC 변경 패킷 (change.json, intent.md, spec.md, plan.md)
-├── scripts/                   # 컨트롤 플레인 (repo.py, hooks/guard.py) 및 컨테이너 러너 (scripts/dev/)
-├── docs/                      # 참고 문서 (dev-host.md, oracle-tuning-*, test-speed.md, host-setup.md)
+│   ├── lab/                   # 네이티브 x86-64 5-VM VMware + Ansible 배포 플레이북
+│   └── observability/         # Grafana Alloy (bank / bank-core), Loki, Prometheus, Grafana 프로비저닝
+├── changes/                   # SDLC 변경 패킷 (change.json, intent.md, spec.md, plan.md, review.md)
+├── scripts/                   # 컨트롤 플레인 (repo.py, hooks/guard.py), 운영 검사, 컨테이너 러너 (scripts/dev/)
+├── docs/                      # 참고 문서 (dev-host.md, agent-testing.md, oracle-tuning-*, test-speed.md, host-setup.md)
 ├── intent.md                  # 제품 베이스라인: 문제 정의, 목표, 제약 조건, 성공 기준
-├── spec.md                    # 제품 베이스라인: 기능(F-1..F-43) 및 비기능(N-1..N-13) 요구사항 명세
+├── spec.md                    # 제품 베이스라인: 기능 및 비기능 요구사항 명세
 └── checks.json                # 파일 경로 및 그룹별로 라우팅되는 검증 체크 레지스트리
 ```
 
@@ -305,11 +310,12 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 |---|---|---|
 | **모바일 웹 앱** | `http://localhost:8088` | 고객용 모바일 웹 SPA |
 | **은행 서비스 리스너** | `http://127.0.0.1:8080/healthz` | 오픈뱅킹(`/v2.0/**`) 및 어드민(`/admin/v1/**`) API |
+| **은행 서비스 메트릭** | `http://127.0.0.1:9100/metrics` | `BANK_METRICS_PUBLISH`로 설정 (기본값 `127.0.0.1:9100`) |
 | **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` 대시보드, Loki 로그, Prometheus 메트릭 |
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | `ORACLE_PUBLISH`로 설정 (기본값 `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | `MONGO_PUBLISH`로 설정 (기본값 `127.0.0.1:27017`) |
 
-메트릭 포트와 bank-core RPC는 내부망에서만 접근할 수 있습니다.
+`bank-core` RPC(`:8082`), `bank-core` 메트릭(`:9100`), Loki, Prometheus는 내부 Docker 네트워크에서만 접근할 수 있습니다.
 
 ### 3. 데이터 시딩 및 생성기 실행
 
@@ -339,11 +345,11 @@ python3 scripts/repo.py verify --change <id> --full
 
 | 그룹 | 체크 ID | 실행 명령 | 범위 |
 |---|---|---|---|
-| `core` | `control-plane` | `python3 scripts/tests/run.py` | `repo.py`, `guard.py`, SDLC 게이트 및 경로 라우팅 테스트 |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit` | `scripts/dev/ci-rust.sh fmt\|clippy\|test` | Rust 포맷팅, Clippy 정적 분석, 단위 테스트, OpenAPI 계약 검증 |
+| `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC 게이트, 경로 라우팅, 신규 주석 금지 래칫 |
+| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test` | Rust 포맷팅, Clippy, `bank-service` 의존성 경계(`cargo tree`), 단위/계약 테스트(`lld` + `debug = "line-tables-only"`; 호스티드 `rust` 잡은 `CARGO_BUILD_JOBS=4` 전달, 기본 `1`) |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript 타입 검사, Vitest 테스트, SPA 빌드 |
-| `rust` | `generator-rust-lint`, `generator-rust-test` | `scripts/dev/ci-generator.sh lint\|test` | Rust 생성기 fmt, clippy, 단위 테스트 및 이미지 검증 |
-| `oracle` | `compose-config`, `oracle-integration`, `mobile-browser-dates` | `scripts/dev/it-oracle.sh all`, `browser-dates` | 백필 및 라이브 모드 전체 Oracle 19c + MongoDB 통합 테스트 |
+| `python` | `ops-*`, `loadtest-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{loadtest,pipelines,ml}.sh` | 관측/보관 주기, 이벤트 계약, 보안 부정 테스트, Compose 예산, 레이크하우스 부트스트랩, 부하/파이프라인/ML 검증 |
+| `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose 설정·예산 검증 및 백필·라이브·`mydata-tier1`/`2`·`observability`·`browser-dates`를 단일 Oracle 수명 주기로 검증 |
 
 재사용 가능한 `saltation-it` 테스트 데이터베이스에 대해 개별 통합 스위트만 실행할 수도 있습니다.
 
@@ -369,6 +375,7 @@ scripts/dev/it-oracle.sh e2e
 | **5** | **어드민 인터페이스 (API 서버)** | 분석가 로그인(`/admin/v1/login`) 및 F-39 조회용 읽기 전용 엔드포인트 | **Merged** (`#19`) |
 | **6** | **생성기 시나리오** | 페르소나, 시나리오 **A~G**, Lookalikes, 크래시 복구 저널 및 양방향 주체 라벨, 백필 시계 및 아웃박스 히스테리시스, 실행 매니페스트 | **Merged** (`#20`) |
 | **—** | **드라이버 및 Oracle 튜닝** | 순수 Rust `oracledb` 드라이버 및 FIFO 세션 풀(`#13`), KST 브라우저 날짜 처리(`#12`), 테스트 속도 개선(`#14`, `#21`), Oracle SQL/인덱스 튜닝(`#15`, `#17`, `#22`) | **Merged** |
+| **—** | **MyData Tier 1/2 및 코어 분리 후 고도화** | MyData 상품 도메인 및 M1–M4 생성기 시나리오(`#110` 및 선행 기능 PR); 영속 상품 오퍼레이션 복구, 4-크레이트 `bank` 워크스페이스 분할, 재개 가능한 `generator-mydata`, 타입화된 MyData `READ ONLY` 스냅샷, CI 빌드·하니스 최적화, 서명 키 Fail-Closed 준비성 검사 및 `bank`/`bank-core` 텔레메트리 분리(`#111`–`#121`) | **Merged** |
 | **7** | **웹 UI** | Stage 1 이후 F-38 모바일 화면(비밀번호 재설정, 수취인, 이체 내 수취인 조회, 상품, 정기예금, 대출) 및 F-39 분석가 어드민 웹 앱 | **Up Next** |
 | **8** | **운영 (Operations)** | Cloudflare Tunnel 노출 및 부정 테스트, Grafana 대시보드, 보관 주기, N-1..N-3 부하 테스트, 365일 백필 + 24시간 라이브 실행 | **Planned** |
 

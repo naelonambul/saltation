@@ -2,16 +2,27 @@
 
 `saltation-gen` is a single Rust binary (`generator/src/`, built by `generator/Dockerfile`) used across Base Compose, Mac mini integration tests, OCI ARM64 synthetic runs, and the native x86-64 VMware lab. See the [OCI launch and rollback commands](../docs/dev-host.md#fresh-synthetic-generator-runs-on-oci-arm64).
 
-## Mac mini comparison
+## Building the Rust image
 
-From the repository root, build the two ARM64 images. The frozen Python reference revision is `0a4bdf195e88f00976673856e7c39dc99de701af`. Check the Python package, lock and Dockerfile against that revision before building it from the candidate checkout.
+From the repository root:
 
 ```sh
-git diff --exit-code 0a4bdf195e88f00976673856e7c39dc99de701af -- \
-  generator/saltation_gen generator/pyproject.toml generator/uv.lock generator/Dockerfile
-docker build --platform linux/arm64 -t saltation/generator:python-reference-mac generator
-docker build --platform linux/arm64 --provenance=false -f generator/Dockerfile.rust \
-  -t saltation/generator:rust-candidate-mac generator
+docker build --platform linux/arm64 --provenance=false -t saltation/generator:local generator
+```
+
+## Resumable `generator-mydata`
+
+`saltation-gen generator-mydata` persists its planned actor/M2 roster, pre-dispatch journal entries (`RecoveryJournal`, `kind = "generator-mydata"`), and per-step progress in MongoDB `truth`. On interruption, rerun with the same `--run-id` and `--resume` to reconcile in-flight requests and preserve M2 two-party pairings; if an abrupt exit left a stale Bank lease in `truth.stage6_leases`, pass `--recover-exited-owner <OWNER>` with the exited owner token. Fault-injection recovery tests live in `generator/tests/mydata_driver.rs`.
+
+## Historical Mac mini Python-vs-Rust comparison
+
+The legacy Python `saltation_gen` package is retired from `main`. To reproduce the historical Python-vs-Rust comparison, check out the frozen Python reference revision (`0a4bdf195e88f00976673856e7c39dc99de701af`) into a separate directory to build `saltation/generator:python-reference-mac`, and build the current Rust image from `generator/Dockerfile`:
+
+```sh
+python_ref_dir="$(mktemp -d)"
+git archive 0a4bdf195e88f00976673856e7c39dc99de701af generator | tar -x -C "$python_ref_dir"
+docker build --platform linux/arm64 -t saltation/generator:python-reference-mac "$python_ref_dir/generator"
+docker build --platform linux/arm64 --provenance=false -t saltation/generator:rust-candidate-mac generator
 candidate_digest_ref="$(docker image inspect -f '{{index .RepoDigests 0}}' saltation/generator:rust-candidate-mac)"
 docker image inspect "$candidate_digest_ref" --format '{{.Os}}/{{.Architecture}} {{.Id}}'
 docker build --platform linux/arm64 --provenance=false -t saltation/bank:rust-generator-proof-mac bank
@@ -60,5 +71,5 @@ CARGO_BUILD_JOBS=1 scripts/dev/ci-generator.sh lint
 CARGO_BUILD_JOBS=1 scripts/dev/ci-generator.sh test
 SALTATION_TEST_MONGO_URI=mongodb://127.0.0.1:PORT \
   cargo test --jobs 1 --locked --manifest-path generator/Cargo.toml --test boundary_contracts -- --include-ignored
-CARGO_BUILD_JOBS=1 python3 scripts/repo.py verify --change rust-generator-default --full
+CARGO_BUILD_JOBS=1 python3 scripts/repo.py verify --change <id> --full
 ```
