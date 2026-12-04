@@ -189,6 +189,7 @@ for (const name of ["bank_logs", "truth"]) {
 ' >/dev/null
   # Prune stale rotated bank app.log files while bank is stopped so a partial
   # JSON line from an interrupted run cannot poison subsequent verifiers.
+  "${compose[@]}" stop alloy >/dev/null
   if docker volume inspect "${project}_applogs" >/dev/null 2>&1; then
     docker run --rm --label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True" \
       -v "${project}_applogs:/var/log/saltation" oraclelinux:9-slim \
@@ -197,7 +198,7 @@ for (const name of ["bank_logs", "truth"]) {
   if docker volume inspect "${project}_alloydata" >/dev/null 2>&1; then
     docker run --rm --label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True" \
       -v "${project}_alloydata:/var/lib/alloy/data" oraclelinux:9-slim \
-      sh -c 'rm -f /var/lib/alloy/data/loki.source.file.*/positions.yml' >/dev/null 2>&1 || true
+      sh -c 'rm -f /var/lib/alloy/data/loki.source.file.*/positions.yml' >/dev/null
   fi
 }
 
