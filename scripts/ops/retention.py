@@ -135,19 +135,30 @@ def check_mongo_expired(
     return int(proc.stdout.strip().splitlines()[-1])
 
 def check_applogs_in_container(container: str, *, apply: bool) -> list[str]:
-    proc = subprocess.run(
-        ["docker", "exec", container, "ls", "-1", "/var/log/saltation"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    excess = evaluate_app_log_files(proc.stdout.splitlines())
-    if apply and excess:
-        subprocess.run(
-            ["docker", "exec", container, "rm", "-f", *(f"/var/log/saltation/{f}" for f in excess)],
-            check=True,
-        )
-    return excess
+    removed: list[str] = []
+    for log_dir, required in (("/var/log/saltation", True), ("/var/log/saltation/core", False)):
+        if required:
+            cmd = ["docker", "exec", container, "ls", "-1", log_dir]
+        else:
+            cmd = [
+                "docker",
+                "exec",
+                container,
+                "sh",
+                "-c",
+                'if [ -d "$1" ]; then ls -1 "$1"; fi',
+                "_",
+                log_dir,
+            ]
+        proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        excess = evaluate_app_log_files(proc.stdout.splitlines())
+        if apply and excess:
+            subprocess.run(
+                ["docker", "exec", container, "rm", "-f", *(f"{log_dir}/{f}" for f in excess)],
+                check=True,
+            )
+        removed.extend(f"{log_dir}/{f}" for f in excess)
+    return removed
 
 
 def load_env_file(path: Path) -> dict[str, str]:
