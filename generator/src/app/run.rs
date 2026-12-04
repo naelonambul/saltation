@@ -89,8 +89,18 @@ async fn run_command(
             run_id,
             normal_count,
             fraud_cycles,
+            recover_exited_owner,
         } => {
-            crate::features::mydata::run(bank, store()?, &run_id, normal_count, fraud_cycles).await
+            crate::features::mydata::run_with_recovery(
+                bank,
+                store()?,
+                &run_id,
+                normal_count,
+                fraud_cycles,
+                None,
+                recover_exited_owner.as_deref(),
+            )
+            .await
         }
         Command::GeneratorBc {
             run_id,
