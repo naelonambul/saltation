@@ -116,6 +116,7 @@ if [ ! -f "$env_file" ]; then
   umask 077
   cat >"$env_file" <<ENV
 SALTATION_CORE_RPC_TOKEN=$(gen)
+SALTATION_CORE_PRODUCT_SIGNING_KEY=$(gen)
 ORACLE_PWD=It$(gen)1
 SALTATION_DB_PASSWORD=It$(gen)1
 MONGO_ROOT_PASSWORD=$(gen)
@@ -132,8 +133,13 @@ WEB_PUBLISH=127.0.0.1:
 GRAFANA_PUBLISH=127.0.0.1:
 SETUP_KEY=
 ENV
-elif ! grep -q '^SALTATION_CORE_RPC_TOKEN=' "$env_file"; then
-  printf '\nSALTATION_CORE_RPC_TOKEN=%s\n' "$(gen)" >>"$env_file"
+else
+  if ! grep -q '^SALTATION_CORE_RPC_TOKEN=' "$env_file"; then
+    printf '\nSALTATION_CORE_RPC_TOKEN=%s\n' "$(gen)" >>"$env_file"
+  fi
+  if ! grep -q '^SALTATION_CORE_PRODUCT_SIGNING_KEY=' "$env_file"; then
+    printf '\nSALTATION_CORE_PRODUCT_SIGNING_KEY=%s\n' "$(gen)" >>"$env_file"
+  fi
 fi
 # set_env NAME VALUE: replaces one line of the env file.
 set_env() {
@@ -186,7 +192,7 @@ for (const name of ["bank_logs", "truth"]) {
   if docker volume inspect "${project}_applogs" >/dev/null 2>&1; then
     docker run --rm --label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True" \
       -v "${project}_applogs:/var/log/saltation" oraclelinux:9-slim \
-      sh -c 'rm -f /var/log/saltation/app*.log' >/dev/null 2>&1 || true
+      sh -c 'rm -f /var/log/saltation/app*.log /var/log/saltation/core/app*.log' >/dev/null 2>&1 || true
   fi
 }
 
@@ -504,8 +510,13 @@ observability() {
   local oneoff_labels=(--label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True")
   rid=$(python3 -c "import secrets; a='0123456789ABCDEFGHJKMNPQRSTVWXYZ'; print('0' + ''.join(secrets.choice(a) for _ in range(25)))")
   docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -fsS -H "X-Request-Id: $rid" http://bank:8080/healthz >/dev/null
+  docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -fsS http://bank:8080/readyz >/dev/null
+  docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -fsS http://web:8088/healthz >/dev/null
+  local core_probe
+  core_probe=$(docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -sS -o /dev/null -w '%{http_code}' http://bank:8080/core/v1/healthz)
+  [ "$core_probe" = "404" ] || { echo "observability: expected 404 for public /core/v1/healthz, got $core_probe" >&2; return 1; }
   echo "observability: sent request $rid"
-  local found="" i
+  local found="" core_found="" i
   for i in $(seq 1 30); do
     found=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://loki:3100/loki/api/v1/query_range \
       --data-urlencode "query={job=\"bank\"} |= \"$rid\"" --data-urlencode "limit=1" | grep -c "$rid" || true)
@@ -513,16 +524,23 @@ observability() {
     sleep 2
   done
   [ "$found" -gt 0 ] || { echo "observability: request $rid not found in Loki" >&2; return 1; }
-  echo "observability: Loki has the app.log line for $rid"
+  for i in $(seq 1 30); do
+    core_found=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://loki:3100/loki/api/v1/query_range \
+      --data-urlencode 'query={job="bank-core"}' --data-urlencode "limit=1" | grep -c '"job":"bank-core"' || true)
+    [ "$core_found" -gt 0 ] && break
+    sleep 2
+  done
+  [ "$core_found" -gt 0 ] || { echo "observability: bank-core logs not found in Loki" >&2; return 1; }
+  echo "observability: Loki has separate bank ($rid) and bank-core streams"
   local up
   for i in $(seq 1 30); do
     up=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://prometheus:9090/api/v1/query \
-      --data-urlencode 'query=sum(bank_http_request_duration_seconds_count) > 0 and on() (count(up{job="bank",instance=~"bank:9100|bank-core:9100"} == 1) == 2)' | grep -c '"value"' || true)
+      --data-urlencode 'query=sum(bank_http_request_duration_seconds_count) > 0 and on() (up{job="bank",instance="bank:9100"} == 1) and on() (up{job="bank-core",instance="bank-core:9100"} == 1)' | grep -c '"value"' || true)
     [ "$up" -gt 0 ] && break
     sleep 2
   done
-  [ "$up" -gt 0 ] || { echo "observability: bank metrics not in Prometheus" >&2; return 1; }
-  echo "observability: Prometheus scrapes the bank and has request latency"
+  [ "$up" -gt 0 ] || { echo "observability: bank and bank-core metrics not in Prometheus" >&2; return 1; }
+  echo "observability: Prometheus scrapes bank and bank-core under separate jobs"
   local dash_ok=0 resp code
   for i in $(seq 1 30); do
     resp=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -sS -w $'\n%{http_code}' \

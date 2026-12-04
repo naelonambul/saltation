@@ -837,6 +837,7 @@ async fn core_and_service_processes_run_end_to_end() {
         recording_proxy(client.clone(), format!("http://{rpc}")).await;
     let service = ChildGuard(
         bank_command("service", &service_logs)
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
             .env("SALTATION_CORE_RPC_URL", format!("http://{proxy_addr}"))
             .env("SALTATION_PUBLIC_ADDR", &public)
             .env("SALTATION_SIM_TOKEN", "sim-test")
@@ -849,6 +850,56 @@ async fn core_and_service_processes_run_end_to_end() {
     let generator = public.clone();
     let ready = format!("{public}/readyz");
     wait_for_ok(client.get(&ready)).await;
+    assert_eq!(
+        client
+            .get(format!("{public}/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{public}/core/v1/healthz"))
+            .header("x-core-token", RPC_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let (product_phone, product_account, _) = seed(&client, &generator).await;
+    let product_login = success(
+        client
+            .post(format!("{public}/v2.0/ext/auth/login"))
+            .json(&json!({"phone":product_phone,"password":"pw-payees","device_id":"product-smoke"})),
+    )
+    .await;
+    let product_token = product_login["access_token"].as_str().unwrap();
+    let plan = success(
+        client
+            .post(format!("{public}/savings/v1/plans"))
+            .bearer_auth(product_token)
+            .json(&json!({
+                "idempotency_key": common::new_id(),
+                "linked_account_no": product_account,
+                "monthly_amount": 50_000,
+                "term_months": 6
+            })),
+    )
+    .await;
+    assert_eq!(plan["total_paid_amount"], 50_000);
+    let mut saw_product_movement = false;
+    while let Ok(path) = recorded.try_recv() {
+        if path == "/core/v1/movements" {
+            saw_product_movement = true;
+        }
+    }
+    assert!(
+        saw_product_movement,
+        "signed product movement must traverse Core RPC"
+    );
     let (phone, account, fin) = seed(&client, &generator).await;
     let (_, recipient, _) = seed(&client, &generator).await;
     let login = success(
@@ -1211,4 +1262,98 @@ async fn core_and_service_processes_run_end_to_end() {
     );
     drop(service);
     proxy_task.abort();
+}
+
+async fn wait_for_response(request: reqwest::RequestBuilder) -> reqwest::Response {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(response) = request.try_clone().unwrap().send().await {
+                return response;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("listener response")
+}
+
+#[tokio::test]
+async fn split_role_readiness_requires_product_signing_key() {
+    let listeners =
+        std::array::from_fn::<_, 6, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [
+        bad_rpc,
+        bad_core_metrics,
+        good_rpc,
+        good_core_metrics,
+        bad_public,
+        bad_service_metrics,
+    ] = listeners
+        .each_ref()
+        .map(|l| l.local_addr().unwrap().to_string());
+    drop(listeners);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+
+    let bad_core_logs = LogDir::new();
+    let bad_core = ChildGuard(
+        bank_command("core", &bad_core_logs)
+            .env("SALTATION_CORE_RPC_ADDR", &bad_rpc)
+            .env("SALTATION_METRICS_ADDR", &bad_core_metrics)
+            .spawn()
+            .unwrap(),
+    );
+    let core_resp = wait_for_response(
+        client
+            .get(format!("http://{bad_rpc}/core/v1/healthz"))
+            .header("x-core-token", RPC_TOKEN),
+    )
+    .await;
+    assert_eq!(core_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        core_resp.json::<Value>().await.unwrap(),
+        json!({"ok": false, "product_signing_key": "missing"})
+    );
+    drop(bad_core);
+
+    let good_core_logs = LogDir::new();
+    let good_core = ChildGuard(
+        bank_command("core", &good_core_logs)
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
+            .env("SALTATION_CORE_RPC_ADDR", &good_rpc)
+            .env("SALTATION_METRICS_ADDR", &good_core_metrics)
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_ok(
+        client
+            .get(format!("http://{good_rpc}/core/v1/healthz"))
+            .header("x-core-token", RPC_TOKEN),
+    )
+    .await;
+
+    let bad_service_logs = LogDir::new();
+    let bad_service = ChildGuard(
+        bank_command("service", &bad_service_logs)
+            .env("SALTATION_CORE_RPC_URL", format!("http://{good_rpc}"))
+            .env("SALTATION_PUBLIC_ADDR", &bad_public)
+            .env("SALTATION_METRICS_ADDR", &bad_service_metrics)
+            .spawn()
+            .unwrap(),
+    );
+    let service_resp = wait_for_response(client.get(format!("http://{bad_public}/readyz"))).await;
+    assert_eq!(service_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        service_resp.json::<Value>().await.unwrap(),
+        json!({
+            "status": "not_ready",
+            "oracle": "ok",
+            "core": "ok",
+            "product_signing_key": "missing"
+        })
+    );
+    drop(bad_service);
+    drop(good_core);
 }

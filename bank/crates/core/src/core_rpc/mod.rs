@@ -287,8 +287,22 @@ async fn clock_go_live(
     Ok(api::ok(&ctx, clock))
 }
 
-async fn healthz(_: CoreToken) -> Json<Value> {
-    Json(json!({ "ok": true }))
+async fn healthz(
+    _: CoreToken,
+    Extension(signing_key): Extension<Arc<Option<String>>>,
+) -> (StatusCode, Json<Value>) {
+    if signing_key
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|key| !key.is_empty())
+    {
+        (StatusCode::OK, Json(json!({ "ok": true })))
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "product_signing_key": "missing" })),
+        )
+    }
 }
 
 async fn tracked_admission<T>(

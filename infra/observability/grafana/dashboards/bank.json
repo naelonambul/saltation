@@ -176,7 +176,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{job=\"bank\"}"
+          "expr": "{job=~\"bank|bank-core\"}"
         }
       ]
     },

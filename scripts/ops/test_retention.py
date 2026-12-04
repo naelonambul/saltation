@@ -102,6 +102,19 @@ class ObservabilityConfigTests(unittest.TestCase):
             "bank_process_resident_memory_bytes > 786432000",
         )
 
+    def test_service_and_core_telemetry_jobs_are_separated(self) -> None:
+        prom = (ROOT / "infra/observability/prometheus/prometheus.yml").read_text(encoding="utf-8")
+        alloy = (ROOT / "infra/observability/alloy/config.alloy").read_text(encoding="utf-8")
+        dash = json.loads((ROOT / "infra/observability/grafana/dashboards/bank.json").read_text(encoding="utf-8"))
+        self.assertIn("job_name: bank\n", prom)
+        self.assertIn("job_name: bank-core\n", prom)
+        self.assertIn('targets: ["bank:9100"]', prom)
+        self.assertIn('targets: ["bank-core:9100"]', prom)
+        self.assertIn('"/var/log/saltation/app*.log", "job" = "bank"', alloy)
+        self.assertIn('"/var/log/saltation/core/app*.log", "job" = "bank-core"', alloy)
+        log_panel = next(p for p in dash["panels"] if p["title"] == "app.log")
+        self.assertEqual(log_panel["targets"][0]["expr"], '{job=~"bank|bank-core"}')
+
 
 if __name__ == "__main__":
     unittest.main()
