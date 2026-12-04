@@ -896,7 +896,7 @@ async fn core_and_service_processes_run_end_to_end() {
             .json(&json!({"idempotency_key": common::new_id()})),
     )
     .await;
-    assert_eq!(contribution["total_paid_amount"], 50_000);
+    assert_eq!(contribution["total_paid_amount"], 100_000);
     let product_clock = success(
         client
             .get(format!("{generator}/internal/v1/clock"))
@@ -919,7 +919,7 @@ async fn core_and_service_processes_run_end_to_end() {
                 .bearer_auth(product_token)
         )
         .await["balance_amt"],
-        "1950000"
+        "1900000"
     );
     let mut saw_product_movement = false;
     while let Ok(path) = recorded.try_recv() {

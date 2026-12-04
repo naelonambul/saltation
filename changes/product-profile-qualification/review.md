@@ -15,7 +15,7 @@
 3. **Important (Independent Review): Loki `{job="bank-core"}` query in `scripts/dev/it-oracle.sh` could match logs from an earlier run.**
    - *Disposition*: Fixed in `cd1df64` — captured `start_ns` before recreating the containers and passed `--data-urlencode "start=$start_ns"` to both Loki queries.
 4. **Important (Independent Review): Savings smoke in `bank/tests/listeners.rs` did not verify the linked account ledger debit.**
-   - *Disposition*: Fixed in `cd1df64` — queried `/v2.0/account/balance/fin_num` after plan enrollment and asserted `balance_amt == "1950000"`.
+   - *Disposition*: Fixed in `cd1df64` and `9cc1234` — enrolled a `50_000` monthly plan, posted a `contribute` call (`total_paid_amount == 100_000`), and queried `/v2.0/account/balance/fin_num` asserting `balance_amt == "1900000"`.
 5. **Important (Independent Review): Full verification evidence missing for the implementation commit.**
    - *Disposition*: Running full `repo.py verify --change product-profile-qualification --full` on the clean final PR HEAD commit after committing this record.
 6. **Nit (Independent Review): `curl -fsS` in `observability()` accepted `3xx` redirects on `/healthz` and `/readyz`.**
