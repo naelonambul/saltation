@@ -205,6 +205,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: env.ORACLE_MODE == 'docs-only'
         with:
           python-version: "3.14"
       - name: Expose macOS CI tools
@@ -212,6 +213,7 @@ jobs:
         shell: bash
         run: |
           test -x /opt/homebrew/opt/coreutils/libexec/gnubin/timeout
+          python3 --version
           printf '%s\n' /opt/homebrew/opt/coreutils/libexec/gnubin >> "$GITHUB_PATH"
       - name: Write PR body
         if: github.event_name == 'pull_request'
