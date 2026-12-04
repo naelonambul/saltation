@@ -162,6 +162,7 @@ pub enum MovementStatus {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RejectionReason {
     AccountNotFound,
+    AccountSubtypeNotAllowed,
     AccountNotActive,
     InsufficientBalance,
 }

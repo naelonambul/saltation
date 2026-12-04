@@ -325,11 +325,19 @@ impl Trade {
                 cost.checked_add(gross)?,
             )
         } else {
+            if qty <= 0 || self.quantity > qty {
+                return None;
+            }
             let remaining = qty.checked_sub(self.quantity)?;
             let next_cost = if remaining == 0 {
                 0
             } else {
-                i64::try_from((i128::from(cost) * i128::from(remaining)) / i128::from(qty)).ok()?
+                i64::try_from(
+                    i128::from(cost)
+                        .checked_mul(i128::from(remaining))?
+                        .checked_div(i128::from(qty))?,
+                )
+                .ok()?
             };
             (balance.checked_add(gross)?, remaining, next_cost)
         };
@@ -659,4 +667,109 @@ async fn read(
         .map_err(|e| database(&ctx, e))?
         .map_err(|code| problem(&ctx, code))?;
     Ok(api::ok(&ctx, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIMIT, Trade};
+
+    fn trade(side: &str, quantity: i64, unit_price: i64) -> Trade {
+        Trade {
+            idempotency_key: "settlement-test".into(),
+            side: side.into(),
+            symbol_code: "TEST".into(),
+            symbol_name: "Test".into(),
+            quantity,
+            unit_price,
+        }
+    }
+
+    #[test]
+    fn sell_requires_positive_sufficient_holdings() {
+        for holding in [(0, 0, 0), (0, 100, 10), (-1, 100, 10), (1, 100, 100)] {
+            assert!(trade("SELL", 2, 10).settle(100, holding).is_none());
+        }
+    }
+
+    #[test]
+    fn partial_sale_preserves_proportional_cost_with_integer_rounding() {
+        let (cash, holding) = trade("SELL", 1, 2).settle(100, (3, 5, 1)).unwrap();
+        assert_eq!(
+            (
+                cash,
+                holding.quantity,
+                holding.cost,
+                holding.average,
+                holding.gross
+            ),
+            (102, 2, 3, 1, 2)
+        );
+    }
+
+    #[test]
+    fn full_liquidation_clears_cost_and_repeated_sale_is_rejected() {
+        let sell = trade("SELL", 2, 2);
+        let (cash, holding) = sell.settle(100, (2, 3, 1)).unwrap();
+        assert_eq!(
+            (
+                cash,
+                holding.quantity,
+                holding.cost,
+                holding.average,
+                holding.gross
+            ),
+            (104, 0, 0, 0, 4)
+        );
+        assert!(
+            sell.settle(cash, (holding.quantity, holding.cost, holding.average))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn buy_requires_cash_and_accumulates_cost() {
+        let buy = trade("BUY", 2, 10);
+        assert!(buy.settle(19, (0, 0, 0)).is_none());
+        let (cash, holding) = buy.settle(20, (1, 5, 5)).unwrap();
+        assert_eq!(
+            (cash, holding.quantity, holding.cost, holding.average),
+            (0, 3, 25, 8)
+        );
+    }
+
+    #[test]
+    fn settlement_rejects_numeric_overflow_and_storage_bounds() {
+        for (side, quantity, price, cash, holding) in [
+            ("BUY", i64::MAX, 2, LIMIT, (0, 0, 0)),
+            ("BUY", 1, 1_000_000_000_000, LIMIT, (0, 0, 0)),
+            ("BUY", 1, 1, 1, (i64::MAX, 0, 0)),
+            ("BUY", 1, 1, 1, (0, i64::MAX, 0)),
+            ("BUY", 1, 1, i64::MIN, (0, 0, 0)),
+            ("BUY", 1, 1, 1, (LIMIT, 0, 0)),
+            ("BUY", 1, 1, 1, (0, LIMIT, 0)),
+            ("BUY", 1, 10_000, 10_000, (LIMIT - 1, 0, 0)),
+            ("BUY", 1, 2, 2, (LIMIT - 1, 0, 0)),
+            ("BUY", 1, 1, LIMIT, (1, 0, 0)),
+            ("SELL", 1, 1, i64::MAX, (1, 1, 1)),
+            ("SELL", 1, 1, LIMIT, (1, 1, 1)),
+        ] {
+            assert!(
+                trade(side, quantity, price).settle(cash, holding).is_none(),
+                "{side} {quantity} {price} {cash} {holding:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settlement_accepts_exact_limits_and_wide_proportional_product() {
+        let (cash, holding) = trade("SELL", 1, 1).settle(0, (LIMIT, LIMIT, 1)).unwrap();
+        assert_eq!(
+            (cash, holding.quantity, holding.cost, holding.average),
+            (1, LIMIT - 1, LIMIT - 1, 1)
+        );
+        let (cash, holding) = trade("BUY", 1, 999_999_999_999)
+            .settle(999_999_999_999, (0, 0, 0))
+            .unwrap();
+        assert_eq!((cash, holding.gross), (0, 999_999_999_999));
+    }
 }

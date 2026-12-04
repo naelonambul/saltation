@@ -663,6 +663,103 @@ async fn product_movements(
             .unwrap();
         assert_eq!(serde_json::to_value(stored).unwrap(), expected);
     }
+    let db = Db::connect(&DbConfig::from_env().expect("config")).expect("connect");
+    for subtype in ["TERM", "LOAN"] {
+        let restricted = movement_fixture(client, generator, public).await;
+        let account_no = restricted.0.clone();
+        db.run(move |s| {
+            s.execute(
+                &bank::shared::db::SqlStmt {
+                    name: "test.movement_subtype",
+                    sql: "UPDATE account SET subtype = :1 WHERE account_no = :2",
+                },
+                &[&subtype, &account_no],
+            )?;
+            s.commit()
+        })
+        .await
+        .unwrap();
+        for (kind, reason, source, target) in [
+            (
+                MovementKind::Debit,
+                MovementReason::ProductFee,
+                Some(&restricted.0),
+                None,
+            ),
+            (
+                MovementKind::Credit,
+                MovementReason::ProductRefund,
+                None,
+                Some(&restricted.0),
+            ),
+            (
+                MovementKind::Transfer,
+                MovementReason::ProductFee,
+                Some(&restricted.0),
+                Some(&first.0),
+            ),
+            (
+                MovementKind::Transfer,
+                MovementReason::ProductRefund,
+                Some(&first.0),
+                Some(&restricted.0),
+            ),
+        ] {
+            let numbers = [restricted.0.clone(), first.0.clone()];
+            let balances =
+                |numbers: [String; 2]| {
+                    let db = db.clone();
+                    async move {
+                        db.run(move |s| {
+                            numbers
+                                .iter()
+                                .map(|number| {
+                                    s.query_opt::<i64>(&bank::shared::db::SqlStmt {
+                                name: "test.movement_balance",
+                                sql: "SELECT balance FROM account WHERE account_no = :1",
+                            }, &[number]).map(|balance| balance.expect("account"))
+                                })
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .await
+                        .unwrap()
+                    }
+                };
+            let before = balances(numbers.clone()).await;
+            let mut request = command(kind, reason, 10, source, target);
+            let response = core
+                .post_movement(&request.ctx.request_id, &stats, &request, &provisioned)
+                .await
+                .unwrap();
+            let record = response.record;
+            let payload = serde_json::to_value(&record).unwrap();
+            assert_eq!(payload["status"], "REJECTED");
+            assert_eq!(payload["rejection_reason"], "ACCOUNT_SUBTYPE_NOT_ALLOWED");
+            assert!(record.transfer_id.is_none());
+            assert!(!response.replayed);
+            request.ctx.request_id = common::new_id();
+            let replay = core
+                .post_movement(&request.ctx.request_id, &stats, &request, &provisioned)
+                .await
+                .unwrap();
+            assert!(replay.replayed);
+            assert_eq!(replay.record, record);
+            assert_eq!(
+                core.get_movement(
+                    &common::new_id(),
+                    &stats,
+                    domain,
+                    caller,
+                    &request.idempotency_key,
+                    &provisioned
+                )
+                .await
+                .unwrap(),
+                Some(record)
+            );
+            assert_eq!(balances(numbers).await, before);
+        }
+    }
     let mut foreign_command = insufficient.clone();
     foreign_command.ctx.request_id = common::new_id();
     foreign_command.idempotency_key = common::new_id();

@@ -667,6 +667,23 @@ async fn tier1_rollover_recovery_split_core() {
                 id,
             ));
         }
+        if posted {
+            let account = a.account.clone();
+            base.state
+                .db
+                .run(move |s| {
+                    s.execute(
+                        &SqlStmt {
+                            name: "test.tier1_pending_deactivate",
+                            sql: "UPDATE account SET status='CLOSED' WHERE account_no=:1",
+                        },
+                        &[&account],
+                    )?;
+                    s.commit()
+                })
+                .await
+                .unwrap();
+        }
     }
     drop(service);
     let rolled = base.state.clock.advance(1).await.unwrap();
@@ -743,7 +760,325 @@ async fn tier1_rollover_recovery_split_core() {
         body["idempotency_key"] = json!(new_id());
         let (status, result) =
             call(&service, "POST", &path, &new_id(), Some(&token), Some(body)).await;
-        assert_eq!(status, StatusCode::OK, "{result}");
+        let expected_followup = if posted {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, expected_followup, "{op} posted={posted}: {result}");
     }
+    task.abort();
+}
+
+#[tokio::test]
+async fn linked_product_eligibility_and_completed_replay_after_deactivation() {
+    let _clock = CLOCK_TEST.lock().await;
+    let api = api().await;
+    for insurance in [true, false] {
+        for (subtype, account_status) in [
+            ("LOAN", "ACTIVE"),
+            ("TERM", "ACTIVE"),
+            ("DEMAND", "CLOSED"),
+            ("DEMAND", "ACTIVE"),
+        ] {
+            let a = customer(&api, 300_000).await;
+            let account = a.account.clone();
+            api.state
+                .db
+                .run(move |s| {
+                    s.execute(
+                        &SqlStmt {
+                            name: "test.linked_eligibility",
+                            sql: "UPDATE account SET subtype=:1,status=:2 WHERE account_no=:3",
+                        },
+                        &[&subtype, &account_status, &account],
+                    )?;
+                    s.commit()
+                })
+                .await
+                .unwrap();
+            let (path, body) = if insurance {
+                (
+                    "/insurance/v1/policies",
+                    json!({
+                        "idempotency_key":new_id(),"linked_account_no":a.account,
+                        "product_code":"LIFE","monthly_premium":40_000,
+                        "coverage_limit":1_000_000,"term_months":12
+                    }),
+                )
+            } else {
+                (
+                    "/installment/v1/contracts",
+                    json!({
+                        "idempotency_key":new_id(),"linked_account_no":a.account,
+                        "principal":200_000,"installment_count":2
+                    }),
+                )
+            };
+            let eligible = subtype == "DEMAND" && account_status == "ACTIVE";
+            let (status, response) = call(
+                &api.public,
+                "POST",
+                path,
+                &new_id(),
+                Some(&a.token),
+                Some(body.clone()),
+            )
+            .await;
+            assert_eq!(
+                status,
+                if eligible {
+                    StatusCode::OK
+                } else {
+                    StatusCode::NOT_FOUND
+                },
+                "{response}"
+            );
+            let account = a.account.clone();
+            let before: (i64, i64, i64) = api.state.db.run(move |s| {
+                s.query_row(&SqlStmt {
+                    name: "test.linked_state",
+                    sql: "SELECT balance,(SELECT COUNT(*) FROM insurance_policy p WHERE p.customer_id=a.customer_id),(SELECT COUNT(*) FROM installment_contract c WHERE c.customer_id=a.customer_id) FROM account a WHERE account_no=:1",
+                }, &[&account])
+            }).await.unwrap();
+            if !eligible {
+                assert_eq!(before, (300_000, 0, 0));
+                continue;
+            }
+            let account = a.account.clone();
+            api.state
+                .db
+                .run(move |s| {
+                    s.execute(
+                        &SqlStmt {
+                            name: "test.linked_deactivate",
+                            sql: "UPDATE account SET status='CLOSED' WHERE account_no=:1",
+                        },
+                        &[&account],
+                    )?;
+                    s.commit()
+                })
+                .await
+                .unwrap();
+            let (status, replay) = call(
+                &api.public,
+                "POST",
+                path,
+                &new_id(),
+                Some(&a.token),
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{replay}");
+            let mut expected = response.clone();
+            let mut actual = replay.clone();
+            for obj in [&mut expected, &mut actual] {
+                if let Some(map) = obj.as_object_mut() {
+                    map.remove("api_tran_id");
+                    map.remove("api_tran_dtm");
+                    map.remove("request_id");
+                }
+            }
+            assert_eq!(expected, actual);
+            let account = a.account.clone();
+            let after: (i64, i64, i64) = api.state.db.run(move |s| {
+                s.query_row(&SqlStmt {
+                    name: "test.linked_replay_state",
+                    sql: "SELECT balance,(SELECT COUNT(*) FROM insurance_policy p WHERE p.customer_id=a.customer_id),(SELECT COUNT(*) FROM installment_contract c WHERE c.customer_id=a.customer_id) FROM account a WHERE account_no=:1",
+                }, &[&account])
+            }).await.unwrap();
+            assert_eq!(before, after);
+        }
+    }
+}
+
+#[tokio::test]
+async fn insurance_enrollment_pending_recovers_after_core_commit_and_deactivation() {
+    let _clock = CLOCK_TEST.lock().await;
+    if std::env::var("TIER1_ENROLL_RECOVERY_CHILD").is_err() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("TIER1_ENROLL_RECOVERY_CHILD", "1")
+            .env(
+                "SALTATION_CORE_PRODUCT_SIGNING_KEY",
+                "tier1-enroll-recovery-key",
+            )
+            .args([
+                "--exact",
+                "insurance_enrollment_pending_recovers_after_core_commit_and_deactivation",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let mut base = api().await;
+    let a = customer(&base, 300_000).await;
+    let now = base.state.clock.state().await.unwrap().business_time;
+    let account = a.account.clone();
+    let owner: i64 = base
+        .state
+        .db
+        .run(move |s| {
+            s.query_row(
+                &SqlStmt {
+                    name: "test.enroll_owner",
+                    sql: "SELECT customer_id FROM account WHERE account_no=:1",
+                },
+                &[&account],
+            )
+        })
+        .await
+        .unwrap();
+    let key = new_id();
+    let derived = hex(&Sha256::digest(
+        json!(["insurance", "enroll", owner, key]).to_string(),
+    ));
+    let policy = format!("POL{}", &derived[..16]);
+    let body = json!({
+        "idempotency_key":key,"linked_account_no":a.account,
+        "product_code":"LIFE","monthly_premium":40_000,
+        "coverage_limit":1_000_000,"term_months":12
+    });
+    let saved_body = json!({"Enroll":body}).to_string();
+    let reserve_key = derived.clone();
+    let number = policy.clone();
+    base.state
+        .db
+        .run(move |s| {
+            s.execute(
+                &TIER1_RESERVE_POLICY,
+                &[&reserve_key, &number, &saved_body, &now],
+            )?;
+            s.commit()
+        })
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rpc = "tier1-enroll-recovery-rpc";
+    let client =
+        bank::core_rpc::CoreClient::new(format!("http://{}", listener.local_addr().unwrap()), rpc)
+            .unwrap();
+    base.state.core_rpc_token = Some(rpc.into());
+    let core = bank::core_rpc::router().with_state(base.state.clone());
+    let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
+    let command = MovementCommand {
+        ctx: RequestContext {
+            request_id: new_id(),
+            listener: Listener::Public,
+            human: true,
+            ip: None,
+            region: None,
+            device_id: None,
+        },
+        now,
+        amount: 40_000,
+        kind: MovementKind::Debit,
+        reason: MovementReason::InsurancePremium,
+        source_account_no: Some(a.account.clone()),
+        target_account_no: None,
+        product_domain: "insurance".into(),
+        product_ref: policy.clone(),
+        idempotency_key: derived.clone(),
+        caller_kind: CallerKind::ProductService,
+        caller_id: "insurance-service".into(),
+        print_content: None,
+    };
+    let token = product_token(
+        "tier1-enroll-recovery-key",
+        "insurance",
+        "insurance-service",
+    );
+    let posted = client
+        .post_movement(
+            &command.ctx.request_id,
+            &RequestStats::default(),
+            &command,
+            &token,
+        )
+        .await
+        .unwrap();
+    assert!(posted.record.transfer_id.is_some());
+    let account = a.account.clone();
+    let number = policy.clone();
+    base.state
+        .db
+        .run(move |s| {
+            let count: i64 = s.query_row(
+                &SqlStmt {
+                    name: "test.enroll_not_finalized",
+                    sql: "SELECT COUNT(*) FROM insurance_policy WHERE policy_no=:1",
+                },
+                &[&number],
+            )?;
+            assert_eq!(count, 0);
+            s.execute(
+                &SqlStmt {
+                    name: "test.enroll_deactivate",
+                    sql: "UPDATE account SET status='CLOSED' WHERE account_no=:1",
+                },
+                &[&account],
+            )?;
+            s.commit()
+        })
+        .await
+        .unwrap();
+    let service = tier1_service(&client).await;
+    let mut first: Option<serde_json::Value> = None;
+    for _ in 0..2 {
+        let (status, response) = call(
+            &service,
+            "POST",
+            "/insurance/v1/policies",
+            &new_id(),
+            Some(&a.token),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["policy_no"], policy);
+        if let Some(previous) = &first {
+            let mut expected = previous.clone();
+            let mut actual = response.clone();
+            for obj in [&mut expected, &mut actual] {
+                if let Some(map) = obj.as_object_mut() {
+                    map.remove("api_tran_id");
+                    map.remove("api_tran_dtm");
+                    map.remove("request_id");
+                }
+            }
+            assert_eq!(expected, actual);
+        } else {
+            first = Some(response);
+        }
+    }
+    let account = a.account.clone();
+    base.state
+        .db
+        .run(move |s| {
+            let balance: i64 = s.query_row(
+                &SqlStmt {
+                    name: "test.enroll_recovered_balance",
+                    sql: "SELECT balance FROM account WHERE account_no=:1",
+                },
+                &[&account],
+            )?;
+            assert_eq!(balance, 260_000);
+            let count: i64 = s.query_row(
+                &SqlStmt {
+                    name: "test.enroll_final_policy",
+                    sql: "SELECT COUNT(*) FROM insurance_policy WHERE policy_no=:1",
+                },
+                &[&policy],
+            )?;
+            assert_eq!(count, 1);
+            let finalized: i64 = s.query_row(&TIER1_POLICY_FINAL, &[&derived])?;
+            assert_eq!(finalized, 1);
+            let postings: i64 = s.query_row(&TIER1_POSTINGS, &[&derived])?;
+            assert_eq!(postings, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
     task.abort();
 }
