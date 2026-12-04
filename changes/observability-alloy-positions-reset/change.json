@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "observability-alloy-positions-reset",
+  "kind": "implementation",
+  "title": "Clear stale Alloy tailer positions when reset_schema prunes app.log files",
+  "base": {
+    "ref": "main",
+    "commit": "7b29755d2989a3c0ef848df96f2d6ec5f5bf1e67"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:c9217f3f1c3270b1fa403ef1b2234b692924698fbd22984bde4c4c7fd70c6271"
+  },
+  "write_scope": [
+    "scripts/dev/it-oracle.sh",
+    "changes/observability-alloy-positions-reset/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:b0ca3766f50d1b8d2effd7bb9006e5834c81de245165380dbf46ee75f99c78a0",
+      "by": "owner",
+      "at": "2026-12-04T04:45:14Z",
+      "write_scope_sha256": "sha256:d818078ae55a2e0ac06d49699d52936e3f92f9e331eb1b9ad04f1fa0bd737091"
+    }
+  ]
+}
