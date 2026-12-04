@@ -1360,6 +1360,14 @@ async fn mydata_accounts_snapshot_is_consistent_under_concurrent_contributions()
         name: "test.snapshot_contribute",
         sql: "UPDATE savings_plan SET total_paid_amount=total_paid_amount+100 WHERE plan_no=:1",
     };
+    const RESTORE_ACCOUNT: SqlStmt = SqlStmt {
+        name: "test.snapshot_restore_account",
+        sql: "UPDATE account SET balance=balance+3200 WHERE account_no=:1",
+    };
+    const RESTORE_PLAN: SqlStmt = SqlStmt {
+        name: "test.snapshot_restore_plan",
+        sql: "UPDATE savings_plan SET total_paid_amount=total_paid_amount-3200 WHERE plan_no=:1",
+    };
     let initial = read().await;
     let writer = async {
         for _ in 0..32 {
@@ -1374,6 +1382,7 @@ async fn mydata_accounts_snapshot_is_consistent_under_concurrent_contributions()
                 })
                 .await
                 .unwrap();
+            tokio::task::yield_now().await;
         }
     };
     let reader = async {
@@ -1383,6 +1392,18 @@ async fn mydata_accounts_snapshot_is_consistent_under_concurrent_contributions()
     };
     tokio::join!(reader, writer);
     assert_eq!(read().await, initial + 3200);
+    let restore_account = owner.account.clone();
+    let restore_plan = plan_no.to_owned();
+    api.state
+        .db
+        .run(move |s| {
+            assert_eq!(s.execute(&RESTORE_ACCOUNT, &[&restore_account])?, 1);
+            assert_eq!(s.execute(&RESTORE_PLAN, &[&restore_plan])?, 1);
+            s.commit()
+        })
+        .await
+        .unwrap();
+    assert_eq!(read().await, initial);
     reader_state
         .db
         .run(move |s| {
