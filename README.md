@@ -10,10 +10,9 @@
 
 <br />
 
-![Rust](https://img.shields.io/badge/Rust-Axum_%7C_Tokio-9A3412?style=for-the-badge&logo=rust&logoColor=FEF3C7)
+![Rust](https://img.shields.io/badge/Rust-Axum_%7C_Tokio_%7C_saltation--gen-9A3412?style=for-the-badge&logo=rust&logoColor=FEF3C7)
 ![Oracle 19c](https://img.shields.io/badge/Oracle_19c_EE-Plain_SQL_%7C_oracledb-B45309?style=for-the-badge&logo=oracle&logoColor=FEF3C7)
 ![MongoDB](https://img.shields.io/badge/MongoDB-Outbox_%7C_Truth_Store-78350F?style=for-the-badge&logo=mongodb&logoColor=FEF3C7)
-![Python](https://img.shields.io/badge/Python_3-Synthetic_Generator-D97706?style=for-the-badge&logo=python&logoColor=1E293B)
 ![TypeScript](https://img.shields.io/badge/TypeScript-React_SPA-1E293B?style=for-the-badge&logo=typescript&logoColor=F59E0B)
 ![OpenAPI](https://img.shields.io/badge/OpenAPI_3.1-KFTC_v3.3.6_%7C_MyData-334155?style=for-the-badge&logo=openapiinitiative&logoColor=F59E0B)
 ![Docker Compose](https://img.shields.io/badge/Docker_Compose-ARM64-1E3A8A?style=for-the-badge&logo=docker&logoColor=EFF6FF)
@@ -76,13 +75,13 @@ flowchart LR
   end
 
   subgraph Internal["Internal Network"]
-    Gen["Python Synthetic Generator\n(Personas, Scenarios A-G, Lookalikes)"]:::duneSpice
+    Gen["Rust Synthetic Generator (saltation-gen)\n(Personas, Scenarios A-G, M1-M4, Lookalikes)"]:::duneSpice
   end
 
-  subgraph Core["Rust Bank Server (axum / tokio)"]
-    PubL["bank :8080"]:::duneRust
-    BankCore["bank-core RPC :8082"]:::duneRust
-    MetL["Metrics Listener :9100\n(/metrics)"]:::duneRust
+  subgraph Core["Rust Bank Workspace (axum / tokio)"]
+    PubL["bank :8080 (bank-service)"]:::duneRust
+    BankCore["bank-core RPC :8082 (bank-core)"]:::duneRust
+    MetL["Metrics :9100\n(job=bank / job=bank-core)"]:::duneRust
     Relay["Transactional Outbox Relay"]:::duneRust
   end
 
@@ -93,7 +92,7 @@ flowchart LR
   end
 
   subgraph Obs["Observability Stack"]
-    Alloy["Grafana Alloy\n(tails app.YYYY-MM-DD.log)"]:::duneBlue
+    Alloy["Grafana Alloy\n(job=bank & job=bank-core logs)"]:::duneBlue
     Loki[("Loki")]:::duneBlue
     Prom[("Prometheus")]:::duneBlue
     Grafana["Grafana :3000"]:::duneBlue
@@ -116,13 +115,13 @@ flowchart LR
 
 ### Listeners & Network Boundaries
 
-Business clients and generators share one service port. The bank delegates ledger operations to bank-core over private RPC.
+Business clients and generators share one service port (`bank :8080`). The Service role (`bank-service`) delegates ledger mutations and Core-owned operations to `bank-core` over private RPC (`:8082`). In Compose, `SALTATION_CORE_RPC_TOKEN` and `SALTATION_CORE_PRODUCT_SIGNING_KEY` are required via `:?` interpolation (an unset or empty value fails Compose startup before containers launch); at runtime in split-role mode, `/healthz` reports process liveness (`200`), while Core `/core/v1/healthz` (authenticated with `X-Core-Token`) and Service `/readyz` fail closed with `503` if `SALTATION_CORE_PRODUCT_SIGNING_KEY` is missing or blank.
 
 | Listener | Port / Intended caller network | Routes | Context Handling |
 |---|---|---|---|
-| **bank** | `:8080` | /oauth, /v2.0, /admin/v1, /atm/v1, /card/v1, /internal/v1 | A valid `X-Sim-Token` selects generator context. Internal controls require `X-Internal-Token`. |
-| **bank-core** | `:8082` | Core RPC | Private, authenticated RPC |
-| **Metrics** | `:9100` (`obs`) | `/metrics` | Scraped by Prometheus on `obs` for request latency, per-statement SQL execution time, lock waits, pool utilization, outbox lag, and daily-close mismatches. |
+| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth/2.0/**`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | A valid `X-Sim-Token` selects generator context. Internal controls require `X-Internal-Token`. `/core/v1/**` is never exposed on `:8080` (`404`). |
+| **bank-core** (`SALTATION_ROLE=core`) | `:8082` (`core_rpc`) | `/core/v1/**` | Private, `X-Core-Token` authenticated RPC (plus signed product movement tokens via `SALTATION_CORE_PRODUCT_SIGNING_KEY`). |
+| **Metrics** | `bank:9100` (`obs`, loopback `127.0.0.1:9100`), `bank-core:9100` (`obs`, private) | `/metrics` | Scraped by Prometheus as separate `job="bank"` and `job="bank-core"` targets; Alloy similarly tails `/var/log/saltation/app*.log` (`job="bank"`) and `/var/log/saltation/core/app*.log` (`job="bank-core"`). |
 
 ---
 
@@ -130,7 +129,7 @@ Business clients and generators share one service port. The bank delegates ledge
 
 ### 1. Single-Entry KRW Ledger & Lock Ordering
 
-[`bank/src/shared/ledger/`](bank/src/shared/ledger) is the only component that writes account balances, `ACCOUNT_TRANSACTION` rows, `TRANSFER` records, and `DAILY_ACCOUNT_TOTAL` rows. Ledger amounts are integers in Korean won (`NUMBER(15,0)`, 1 to 999,999,999,999 KRW).
+[`bank/crates/core/src/shared/ledger/`](bank/crates/core/src/shared/ledger) is the only component that writes account balances, `ACCOUNT_TRANSACTION` rows, `TRANSFER` records, and `DAILY_ACCOUNT_TOTAL` rows. Ledger amounts are integers in Korean won (`NUMBER(15,0)`, 1 to 999,999,999,999 KRW).
 
 ```mermaid
 sequenceDiagram
@@ -175,10 +174,12 @@ sequenceDiagram
 
 ### 2. Plain Oracle SQL & Pure-Rust `oracledb` Session Pool
 
-- **No ORM or Query Builder**: Every SQL statement lives in a separate `.sql` file under its feature's `sql/` directory (for example [`bank/src/features/transfers/sql/`](bank/src/features/transfers/sql)), is embedded at compile time, and executes with bind variables only. Each file header records the statement name, purpose, and expected access path for inspection via `EXPLAIN PLAN` / `DBMS_XPLAN.DISPLAY_CURSOR`.
-- **Pure-Rust `oracledb` Adapter & FIFO Pool** ([`bank/src/shared/db/`](bank/src/shared/db)):
+- **No ORM or Query Builder**: Every SQL statement lives in a separate `.sql` file under its feature's `sql/` directory (for example [`bank/crates/core/src/features/transfers/sql/`](bank/crates/core/src/features/transfers/sql)), is embedded at compile time, and executes with bind variables only. Each file header records the statement name, purpose, and expected access path for inspection via `EXPLAIN PLAN` / `DBMS_XPLAN.DISPLAY_CURSOR`.
+- **Pure-Rust `oracledb` Adapter & FIFO Pool** ([`bank/crates/common/src/shared/db/`](bank/crates/common/src/shared/db)):
   - Uses Oracle's pure-Rust `oracledb` driver without Oracle Instant Client libraries in the container image.
   - Wraps the driver in an adapter-owned session pool that sets every session to `+09:00` (KST), assigns sessions to waiting requests in FIFO arrival order, and enforces bounded acquisition timeouts (returning a retryable `503` response when saturated).
+- **Typed MyData Read Model & Snapshot Isolation** ([`bank/crates/service/src/features/mydata/`](bank/crates/service/src/features/mydata)):
+  - `GET /mydata/v1/accounts` projects typed `Serialize` structs across all six product collections inside an Oracle `SET TRANSACTION READ ONLY` snapshot with guaranteed rollback cleanup and bounded async retry on `ORA-01466` after releasing the pooled session.
 - **SQL & Index Tuning** ([`docs/oracle-tuning-baseline.md`](docs/oracle-tuning-baseline.md), [`scripts/dev/oracle-tune/`](scripts/dev/oracle-tune)):
   - Evaluated against a 20,000-customer, 3-simulated-year schema (`SALTATION_TUNE`) using Active Session History (ASH), session counters, and `ALLSTATS LAST` cursor plans.
   - Consolidated redundant per-request round trips, adjusted index column order for history pagination and daily close, removed unused indexes, and verified optimizer statistics on restored outbox workloads.
@@ -186,17 +187,17 @@ sequenceDiagram
 ### 3. Transactional Outbox & Backpressure
 
 - **Dedicated 4 GB Tablespace (F-36a)**: `OUTBOX` is stored in a dedicated Oracle tablespace with `autoextend` capped at 4 GB so an event backlog cannot consume ledger storage. If the tablespace is full, transactions that must emit an event fail and roll back with a retryable error rather than dropping events.
-- **Batched Relay**: [`bank/src/features/outbox_relay/`](bank/src/features/outbox_relay) reads up to 500 rows in `event_id` order, inserts them in batches into MongoDB `bank_logs.events` with journaled acknowledgment. Retries use the same `_id = event_id`, so duplicate-key errors can be ignored before deleting delivered rows from Oracle.
+- **Batched Relay**: [`bank/crates/core/src/features/outbox_relay/`](bank/crates/core/src/features/outbox_relay) reads up to 500 rows in `event_id` order, inserts them in batches into MongoDB `bank_logs.events` with journaled acknowledgment. Retries use the same `_id = event_id`, so duplicate-key errors can be ignored before deleting delivered rows from Oracle.
 - **Backpressure Watermarks**: During backfill, the generator pauses request dispatch and clock advance when undelivered events exceed **50,000** and resumes when the backlog drops below **10,000**. `scripts/dev/it-oracle.sh outbox-outage` tests this by stopping MongoDB for 120 seconds under load.
 
 ### 4. Simulated Business Clock & Day Rollover
 
-- **Dual-Mode Clock** ([`bank/src/shared/clock/`](bank/src/shared/clock)): Business time is persisted in Oracle (`SIM_CLOCK`). Every operation reads business time once at the start of execution and records both `occurred_at` (business time) and `recorded_at` (system wall-clock time). No business time column uses a database default.
+- **Dual-Mode Clock** ([`bank/crates/core/src/shared/clock/`](bank/crates/core/src/shared/clock)): Business time is persisted in Oracle (`SIM_CLOCK`). Every operation reads business time once at the start of execution and records both `occurred_at` (business time) and `recorded_at` (system wall-clock time). No business time column uses a database default.
 - **Clock Barrier**: In `backfill` mode, advancing the clock waits for in-flight operations to finish (up to 10 seconds) and blocks new operations until day rollover finishes. Switching to `live` mode is one-way and binds business time to wall-clock time.
-- **Day Rollover Jobs** ([`bank/src/shared/rollover/`](bank/src/shared/rollover)): Crossing a business date runs registered rollover jobs in date order:
+- **Day Rollover Jobs** ([`bank/crates/core/src/shared/rollover/`](bank/crates/core/src/shared/rollover)): Crossing a business date runs registered rollover jobs in date order:
   1. **Term-Deposit Maturity**: Returns principal to the linked demand account and closes matured term accounts.
   2. **Dormancy**: Marks accounts with no customer-initiated transaction for 365 business days as `dormant` (and reactivates them on the next customer-initiated transaction), logging transitions in `ACCOUNT_STATUS_HISTORY`.
-  3. **Daily Close** ([`bank/src/features/daily_close/`](bank/src/features/daily_close)): Checks that `opening_balance + sum(day_rows) == last_balance_after` per account and business date and that all `TRANSFER` rows satisfy F-21, writing results to `DAILY_CLOSE`.
+  3. **Daily Close** ([`bank/crates/core/src/features/daily_close/`](bank/crates/core/src/features/daily_close)): Checks that `opening_balance + sum(day_rows) == last_balance_after` per account and business date and that all `TRANSFER` rows satisfy F-21, writing results to `DAILY_CLOSE`.
 
 ### 5. Channels: Open Banking, ATM & Card Network
 
@@ -230,6 +231,8 @@ sequenceDiagram
 | **G** | **Card Misuse Abroad** | Foreign-currency card payments (`USD`, `EUR`, `JPY`, `CNY`) in person or online at unseen foreign merchants while the customer's sessions/ATM use within a 24h window are in Korea | `CARD_AUTHORIZATION` (approved & declined), `card_payment` rows, domestic `AUTH_SESSION` / `ATM_SESSION`; `card.authorized`, `card.declined` | 200 | 2 |
 | **—** | **Benign Lookalikes** | Foreign travel, trip abroad with in-person card payments, foreign online shopping, new phone, one-off large purchase, shared household network | Overlaps with **A**, **E**, **F**, and **G** in amount, hour, and country | 2,000 | 7 |
 
+In addition to A–G, `saltation-gen generator-mydata` drives MyData Tier 1/2 product fraud scenarios (**M1**: repeated health-insurance claims, **M2**: paired two-party auto-insurance claims, **M3**: installment opening followed by a MyData read, **M4**: investment trades/withdrawals plus a pension withdrawal) alongside normal product activity, with `RecoveryJournal`-backed resumability (`--resume`, `--recover-exited-owner`) and pre-dispatch `truth.labels` recording.
+
 ### Ground-Truth Isolation
 
 - **Separate Database Users**: The generator writes labels and run manifests to the MongoDB `truth` database using the `generator` user. The bank's MongoDB user (`bank`) is granted access only to `bank_logs`, and the generator has no Oracle credentials.
@@ -245,33 +248,35 @@ Code is organized by feature (vertical slices) with one-way dependency rules (`a
 ```text
 saltation/
 ├── contracts/                 # OpenAPI 3.1 specs, log envelope JSON Schema, code tables
-│   ├── openapi/               # public.yaml, atm.yaml, card.yaml, admin.yaml, internal.yaml
+│   ├── openapi/               # public.yaml, mydata.yaml, atm.yaml, card.yaml, admin.yaml, internal.yaml
 │   ├── schemas/               # saltation.log/1 event envelope schema
 │   └── codes/                 # Response codes, bank codes, ISO country & currency tables
-├── bank/                      # Rust banking API server (axum, tokio, oracledb, mongodb)
-│   ├── migrations/            # Numbered plain-SQL Oracle schema migrations (0001..0021)
-│   ├── src/
-│   │   ├── shared/            # db pool, ledger, clock, rollover, outbox, auth, context, api, telemetry
-│   │   └── features/          # auth, accounts, transfers, inbound, payees, deposits, loans, atm, cards,
-│   │                          # accounts_lifecycle, daily_close, admin, internal, outbox_relay
+├── bank/                      # Rust 4-member Cargo workspace (axum, tokio, oracledb, mongodb)
+│   ├── migrations/            # Numbered plain-SQL Oracle schema migrations (0001..0031)
+│   ├── crates/
+│   │   ├── common/            # bank-common: role-neutral Oracle pool, sql_stmt!, auth, context, telemetry, Core RPC DTOs
+│   │   ├── core/              # bank-core: private Core RPC, ledger, writable clock/rollover, outbox_relay, daily_close
+│   │   └── service/           # bank-service: public HTTP router, MyData read model, product orchestration (no ledger/Kafka/Mongo)
+│   ├── src/                   # Root `bank` binary composing Role::All, Role::Core, or Role::Service
 │   └── tests/                 # Contract, pool, SQL access-plan, and Oracle integration tests
-├── generator/                 # Python 3 synthetic traffic & fraud scenario generator
-│   ├── src/                   # app/, features/, shared/ (Rust saltation-gen)
-│   └── tests/                 # Schedule, wire-format, backpressure, and journal recovery tests
+├── generator/                 # Rust synthetic traffic, fraud scenario (A-G), and resumable MyData (M1-M4) generator
+│   ├── src/                   # app/, features/, shared/ (`saltation-gen`)
+│   └── tests/                 # Schedule, wire-format, backpressure, MyData driver, and journal recovery tests
 ├── web/                       # TypeScript + React workspace (pnpm)
 │   ├── apps/mobile/           # Customer mobile web SPA (Korean UI; expanded in Stage 7)
 │   └── packages/api-client/   # Typed client generated from contracts/ (apps/admin arrives in Stage 7)
 ├── infra/                     # Container and runtime configuration
-│   ├── compose/               # Docker Compose stack (local, ci, tools profiles; N-7 resource limits)
+│   ├── compose/               # Docker Compose stack (local, ci, tools, platform profiles + classic.yml overlay; N-7 limits)
 │   ├── oracle/                # Oracle Database 19c EE (19.19) image build, setup SQL, smoke scripts
 │   ├── mongo/                 # MongoDB init scripts (bank_logs and truth users)
 │   ├── nginx/                 # Static SPA server config
-│   └── observability/         # Grafana Alloy, Loki, Prometheus, and Grafana provisioning
-├── changes/                   # SDLC change packets (change.json, intent.md, spec.md, plan.md)
-├── scripts/                   # Control plane (repo.py, hooks/guard.py) & containerized runners (scripts/dev/)
-├── docs/                      # Reference docs (dev-host.md, oracle-tuning-*, test-speed.md, host-setup.md)
+│   ├── lab/                   # Native x86-64 5-VM VMware + Ansible deployment playbooks
+│   └── observability/         # Grafana Alloy (bank / bank-core), Loki, Prometheus, and Grafana provisioning
+├── changes/                   # SDLC change packets (change.json, intent.md, spec.md, plan.md, review.md)
+├── scripts/                   # Control plane (repo.py, hooks/guard.py), ops checks, and containerized runners (scripts/dev/)
+├── docs/                      # Reference docs (dev-host.md, agent-testing.md, oracle-tuning-*, test-speed.md, host-setup.md)
 ├── intent.md                  # Product baseline: problem, outcomes, constraints, success criteria
-├── spec.md                    # Product baseline: functional (F-1..F-43) & non-functional (N-1..N-13) spec
+├── spec.md                    # Product baseline: functional & non-functional specification
 └── checks.json                # Registered verification checks routed by path and group
 ```
 
@@ -305,11 +310,12 @@ Default host loopback bindings in [`infra/compose/compose.yml`](infra/compose/co
 |---|---|---|
 | **Mobile Web App** | `http://localhost:8088` | Customer mobile web SPA |
 | **Bank Service Listener** | `http://127.0.0.1:8080/healthz` | Open Banking (`/v2.0/**`) & Admin (`/admin/v1/**`) API |
+| **Bank Service Metrics** | `http://127.0.0.1:9100/metrics` | Configured via `BANK_METRICS_PUBLISH` (default `127.0.0.1:9100`) |
 | **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` dashboard, Loki logs, Prometheus metrics |
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | Configured via `ORACLE_PUBLISH` (default `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | Configured via `MONGO_PUBLISH` (default `127.0.0.1:27017`) |
 
-Metrics and bank-core RPC are private.
+`bank-core` RPC (`:8082`), `bank-core` metrics (`:9100`), Loki, and Prometheus are private to internal Docker networks.
 
 ### 3. Seed Data & Run the Generator
 
@@ -341,11 +347,11 @@ python3 scripts/repo.py verify --change <id> --full
 
 | Group | Check IDs | Command | Scope |
 |---|---|---|---|
-| `core` | `control-plane` | `python3 scripts/tests/run.py` | `repo.py`, `guard.py`, SDLC gates, and path routing tests |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit` | `scripts/dev/ci-rust.sh fmt\|clippy\|test` | Rust formatting, Clippy lints, unit tests, and contract validation |
+| `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC gates, path routing, and zero-new-comment ratchet |
+| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust formatting, Clippy, `bank-service` dependency boundary (`cargo tree`), unit/contract/loadtest checks (`lld` + `debug = "line-tables-only"`; hosted `rust` job passes `CARGO_BUILD_JOBS=4`, default `1`) |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript type checking, Vitest tests, and SPA build |
-| `rust` | `generator-rust-lint`, `generator-rust-test` | `scripts/dev/ci-generator.sh lint\|test` | Rust generator fmt, clippy, unit tests and image check |
-| `oracle` | `compose-config`, `oracle-integration`, `mobile-browser-dates` | `scripts/dev/it-oracle.sh all`, `browser-dates` | End-to-end Oracle 19c + MongoDB integration suites across backfill and live modes |
+| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | Observability/retention, event contracts, security negative tests, Compose budgets, lakehouse bootstrap, pipelines, and ML checks |
+| `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose config/budget validation plus end-to-end Oracle 19c + MongoDB integration (including `mydata-tier1`/`2`, `observability`, and `browser-dates` in one Oracle lifetime) |
 
 To run an individual integration suite against the reusable `saltation-it` test database:
 
@@ -371,6 +377,7 @@ Delivery follows the stages in [`spec.md` § Delivery](spec.md). **Stages 1–6 
 | **5** | **Admin Interface (API Server)** | Analyst login (`/admin/v1/login`) and read-only lookup endpoints backing F-39 | **Merged** (`#19`) |
 | **6** | **Generator Scenarios** | Personas, scenarios **A–G**, lookalikes, crash-recoverable truth journal & dual-subject labels, backfill clock & outbox hysteresis, run manifests | **Merged** (`#20`) |
 | **—** | **Driver & Oracle Tuning** | Pure-Rust `oracledb` driver & FIFO session pool (`#13`), KST browser dates (`#12`), test speedups (`#14`, `#21`), Oracle SQL/index tuning (`#15`, `#17`, `#22`) | **Merged** |
+| **—** | **MyData Tier 1/2 & Post-Core-Split Hardening** | MyData product domains & M1–M4 generator scenarios (`#110` and prior feature PRs); persistent product operation recovery, 4-member `bank` workspace split, resumable `generator-mydata`, typed MyData `READ ONLY` snapshots, CI build/harness speedups, fail-closed signing-key readiness & separated `bank`/`bank-core` telemetry (`#111`–`#121`) | **Merged** |
 | **7** | **Web UI** | Remaining F-38 mobile screens (password reset, payees, recipient inquiry in transfer flow, products, term deposits, loans) and the F-39 analyst admin web app | **Up Next** |
 | **8** | **Operations** | Cloudflare Tunnel exposure & negative tests, Grafana dashboards, retention, N-1..N-3 load tests, 365-day backfill + 24-hour live run | **Planned** |
 

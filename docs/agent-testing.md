@@ -38,7 +38,7 @@ unset SALTATION_IT_DIR
 | Transfer contracts or recorded outcomes | `scripts/dev/it-oracle.sh migrations`, then invoke the same script with `transfers` or `outcomes` | The migration and selected test assertions pass. Supply one target per invocation. |
 | Scenario records across Oracle, `bank_logs`, and `truth` | `scripts/dev/it-oracle.sh generator-scenarios` | A bounded A–D fixture drives the bank over HTTP and the verifier prints `test generator_scenarios_proof ... ok`. |
 | Switch to live mode and recover after an interrupted handoff | `scripts/dev/it-oracle.sh generator-lifecycle` | The bounded fixture and `test generator_lifecycle_proof ... ok` both succeed. |
-| Every registered check | `python3 scripts/repo.py verify --full` (add `--change <id>` for an approved change) | Inspect `.evidence/<run>/evidence.json` for a complete passing run. This includes the separate browser check. |
+| Every registered check | `python3 scripts/repo.py verify --full` (add `--change <id>` for an approved change) | Inspect `.evidence/<run>/evidence.json` for a complete passing run. `oracle-integration` runs `all-with-browser-dates` (including the browser date check in the same Oracle/Mongo lifetime). |
 
 For a documentation-only PR, open the `oracle` job in GitHub Actions and look for `Oracle integration: not applicable (documentation-only)`. A passing `summary` confirms the required PR checks. To report an Oracle runtime result, cite a passing Oracle integration step or local verifier output. See [the CI policy](host-setup.md#protect-main-with-a-ruleset).
 
@@ -64,13 +64,14 @@ Report the commit, command, exit code and named assertion. Keep the relevant syn
 
 ## Inspect and clean up
 
-Use the same shell and environment file. Run the health check after the harness starts the bank. Health confirms readiness. The verifier establishes behavior.
+Use the same shell and environment file. Run the liveness (`/healthz`) and readiness (`/readyz`, which verifies Oracle, Core RPC, and `SALTATION_CORE_PRODUCT_SIGNING_KEY` in split-role mode) checks after the harness starts the bank. The verifier establishes behavior.
 
 ```bash
 [[ $project == "${SALTATION_IT_PROJECT:-}" && $project == "$(cat "$evidence/project.txt")" ]] || exit 1
 compose=(docker compose -p "$project" -f infra/compose/compose.yml --env-file "$state/env" --profile ci)
 "${compose[@]}" ps
 "${compose[@]}" exec -T bank curl -fsS http://localhost:8080/healthz
+"${compose[@]}" exec -T bank curl -fsS http://localhost:8080/readyz
 ```
 
 After testing finishes, verify ownership of every volume with this project's name prefix. Stop the stack, then remove just the verified volumes. Keep the local evidence.
