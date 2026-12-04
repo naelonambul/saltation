@@ -1,10 +1,10 @@
 # Review Record — `product-profile-qualification`
 
-- **Reviewed implementation commit**: `cd1df64` (building on `22103fc`, base `05793af`)
+- **Reviewed implementation commit**: `9cc1234` (building on `22103fc` and `cd1df64`, base `05793af`)
 - **Reviewers**: Coordinator self-check + independent read-only review (`gpt-6.2-astra --effort low`) against `REVIEW.md`, `AGENTS.md`, and `changes/product-profile-qualification/plan.md`.
 - **Implementation verification evidence**:
-  - Fast static/unit checks on `22103fc` and `cd1df64`: `repo.py status`, `comment-ratchet`, `ops-observability` (`test_retention.py`), `ops-compose-budget-tests` (`test_compose_budget.py`), `bash -n scripts/dev/it-oracle.sh`.
-  - Final PR head verification (`cd1df64` + `review.md`): `repo.py verify --change product-profile-qualification --full` reported in the PR after committing this record.
+  - Fast static/unit checks on `22103fc`, `cd1df64`, and `9cc1234`: `repo.py status`, `comment-ratchet`, `ops-observability` (`test_retention.py`), `ops-compose-budget-tests` (`test_compose_budget.py`), `bash -n scripts/dev/it-oracle.sh`.
+  - Final PR head verification (`9cc1234` + `review.md`): `repo.py verify --change product-profile-qualification --full` reported in the PR after committing this record.
 
 ## Findings and Disposition
 
