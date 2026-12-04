@@ -1299,3 +1299,96 @@ async fn savings_and_investment_rollover_recovery_split_core() {
     }
     task.abort();
 }
+
+#[tokio::test]
+async fn mydata_accounts_snapshot_is_consistent_under_concurrent_contributions() {
+    let _clock = CLOCK_TEST.lock().await;
+    let api = api().await;
+    let total = 2_000_000_i64;
+    let owner = customer(&api, total).await;
+    let (status, plan) = call(&api.public, "POST", "/savings/v1/plans", &new_id(), Some(&owner.token),
+        Some(json!({"idempotency_key":new_id(),"linked_account_no":owner.account,"monthly_amount":100_000,"term_months":12}))).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let plan_no = plan["plan_no"].as_str().unwrap();
+    let mut reader_state = api.state.clone();
+    reader_state.db = Db::connect(&DbConfig {
+        min_sessions: 1,
+        max_sessions: 1,
+        ..DbConfig::from_env().unwrap()
+    })
+    .unwrap();
+    let router = bank::app::service_router(reader_state.clone());
+    let contract: serde_json::Value =
+        serde_yaml::from_str(include_str!("../../contracts/openapi/mydata.yaml")).unwrap();
+    let schema = contract
+        .pointer("/paths/~1mydata~1v1~1accounts/get/responses/200/content/application~1json/schema")
+        .unwrap();
+    let validator = jsonschema::draft202012::new(schema).unwrap();
+    let read = || async {
+        let (status, body) = call(
+            &router,
+            "GET",
+            "/mydata/v1/accounts",
+            &new_id(),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        validator.validate(&body).unwrap();
+        let demand = body["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["account_no"] == owner.account)
+            .unwrap();
+        let savings = body["savings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["plan_no"] == plan_no)
+            .unwrap();
+        let paid = savings["balance_amt"].as_i64().unwrap();
+        assert_eq!(demand["balance_amt"].as_i64().unwrap() + paid, total);
+        paid
+    };
+    const DEBIT: SqlStmt = SqlStmt {
+        name: "test.snapshot_debit",
+        sql: "UPDATE account SET balance=balance-100 WHERE account_no=:1",
+    };
+    const CONTRIBUTE: SqlStmt = SqlStmt {
+        name: "test.snapshot_contribute",
+        sql: "UPDATE savings_plan SET total_paid_amount=total_paid_amount+100 WHERE plan_no=:1",
+    };
+    let initial = read().await;
+    let writer = async {
+        for _ in 0..32 {
+            let account = owner.account.clone();
+            let plan = plan_no.to_owned();
+            api.state
+                .db
+                .run(move |s| {
+                    assert_eq!(s.execute(&DEBIT, &[&account])?, 1);
+                    assert_eq!(s.execute(&CONTRIBUTE, &[&plan])?, 1);
+                    s.commit()
+                })
+                .await
+                .unwrap();
+        }
+    };
+    let reader = async {
+        for _ in 0..32 {
+            read().await;
+        }
+    };
+    tokio::join!(reader, writer);
+    assert_eq!(read().await, initial + 3200);
+    reader_state
+        .db
+        .run(move |s| {
+            assert_eq!(s.execute(&DEBIT, &[&owner.account])?, 1);
+            s.rollback()
+        })
+        .await
+        .unwrap();
+}
