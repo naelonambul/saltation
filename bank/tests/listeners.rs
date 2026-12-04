@@ -870,12 +870,11 @@ async fn core_and_service_processes_run_end_to_end() {
         StatusCode::NOT_FOUND
     );
     let (product_phone, product_account, product_fin) = seed(&client, &generator).await;
-    let product_login = success(
-        client
-            .post(format!("{public}/v2.0/ext/auth/login"))
-            .json(&json!({"phone":product_phone,"password":"pw-payees","device_id":"product-smoke"})),
-    )
-    .await;
+    let product_login =
+        success(client.post(format!("{public}/v2.0/ext/auth/login")).json(
+            &json!({"phone":product_phone,"password":"pw-payees","device_id":"product-smoke"}),
+        ))
+        .await;
     let product_token = product_login["access_token"].as_str().unwrap();
     let plan = success(
         client
@@ -889,7 +888,15 @@ async fn core_and_service_processes_run_end_to_end() {
             })),
     )
     .await;
-    assert_eq!(plan["total_paid_amount"], 50_000);
+    let plan_no = plan["plan_no"].as_str().unwrap();
+    let contribution = success(
+        client
+            .post(format!("{public}/savings/v1/plans/{plan_no}/contribute"))
+            .bearer_auth(product_token)
+            .json(&json!({"idempotency_key": common::new_id()})),
+    )
+    .await;
+    assert_eq!(contribution["total_paid_amount"], 50_000);
     let product_clock = success(
         client
             .get(format!("{generator}/internal/v1/clock"))
@@ -897,12 +904,11 @@ async fn core_and_service_processes_run_end_to_end() {
             .header("x-internal-token", "internal-test"),
     )
     .await;
-    let product_dt = chrono::DateTime::parse_from_rfc3339(
-        product_clock["business_time"].as_str().unwrap(),
-    )
-    .unwrap()
-    .format("%Y%m%d%H%M%S")
-    .to_string();
+    let product_dt =
+        chrono::DateTime::parse_from_rfc3339(product_clock["business_time"].as_str().unwrap())
+            .unwrap()
+            .format("%Y%m%d%H%M%S")
+            .to_string();
     assert_eq!(
         success(
             client
