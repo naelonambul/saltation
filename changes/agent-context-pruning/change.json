@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "agent-context-pruning",
+  "kind": "repository",
+  "title": "Replace enforceable agent prose with ops-policy-rules and prune dead skills/docs",
+  "base": {
+    "ref": "main",
+    "commit": "be82bde877dc0eff5a3b4ce1818d6e4fb4d58560"
+  },
+  "baseline": {},
+  "write_scope": [
+    "AGENTS.md",
+    "REVIEW.md",
+    "checks.json",
+    "scripts/ops/check_policy_rules.py",
+    "scripts/ops/test_policy_rules.py",
+    ".agents/skills/**",
+    ".claude/skills/**",
+    "docs/agent-surfaces.md",
+    "changes/agent-context-pruning/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:c7e56c18d2939ffb8f048430d912ca75a3895cd4018594f5ea18bd2ecaa0b196",
+      "by": "owner",
+      "at": "2026-12-04T12:31:36Z",
+      "write_scope_sha256": "sha256:a3a7443d5bb2e900925cdcb250c4593f8d3290273bf1ab21ca173cdc0a132166"
+    }
+  ]
+}

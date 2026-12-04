@@ -164,6 +164,26 @@
       ]
     },
     {
+      "id": "ops-policy-rules",
+      "group": "python",
+      "argv": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts/ops/test_policy_rules.py",
+        "-v"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 120,
+      "paths": [
+        "**"
+      ],
+      "requires": [
+        "python3",
+        "git"
+      ]
+    },
+    {
       "id": "rust-fmt",
       "group": "rust",
       "argv": [
@@ -543,10 +563,8 @@
   },
   "template": {
     "commit": "f40b5e90172501f9d61f145ed43eda20b1a3a66e",
-    "digest": "sha256:32e809d82fe1678ffbe33d54a004c3184303705e90b598e424e135f1e2cb9c02",
+    "digest": "sha256:38288a618d451f380ee7cd2788b3569695c15de254e38f5f86fb4f24683f6a5c",
     "carried": [
-      ".agents/skills/repository-quality/SKILL.md",
-      ".agents/skills/sdlc-artifacts/SKILL.md",
       "changes/README.md",
       "scripts/repo.py",
       "scripts/tests/test_status.py",
