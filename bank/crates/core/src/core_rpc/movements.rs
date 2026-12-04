@@ -48,6 +48,38 @@ pub async fn execute(
         .ok_or(MovementError::Conflict)
 }
 
+fn preferred_rejection(
+    left: Option<RejectionReason>,
+    right: Option<RejectionReason>,
+) -> Option<RejectionReason> {
+    [left, right]
+        .into_iter()
+        .flatten()
+        .min_by_key(|reason| match reason {
+            RejectionReason::AccountNotFound => 0,
+            RejectionReason::AccountSubtypeNotAllowed => 1,
+            RejectionReason::AccountNotActive => 2,
+            RejectionReason::InsufficientBalance => 3,
+        })
+}
+
+fn account_rejection(
+    subtype: &str,
+    status: &str,
+    balance: i64,
+    amount: i64,
+) -> Option<RejectionReason> {
+    if subtype != "DEMAND" {
+        Some(RejectionReason::AccountSubtypeNotAllowed)
+    } else if status != "ACTIVE" {
+        Some(RejectionReason::AccountNotActive)
+    } else if balance < -amount {
+        Some(RejectionReason::InsufficientBalance)
+    } else {
+        None
+    }
+}
+
 fn attempt(
     s: &mut Session,
     c: &MovementCommand,
@@ -128,16 +160,15 @@ fn attempt(
         record
             .balances_after
             .insert(account.account_no.clone(), account.balance);
-        if account.status != "ACTIVE"
-            && record.rejection_reason != Some(RejectionReason::AccountNotFound)
-        {
-            record.rejection_reason = Some(RejectionReason::AccountNotActive);
-        }
-        if account.balance < -leg.amount {
-            record
-                .rejection_reason
-                .get_or_insert(RejectionReason::InsufficientBalance);
-        }
+        record.rejection_reason = preferred_rejection(
+            record.rejection_reason,
+            account_rejection(
+                &account.subtype,
+                &account.status,
+                account.balance,
+                leg.amount,
+            ),
+        );
     }
     if record.rejection_reason.is_none() {
         let posted = ledger::post(
@@ -211,6 +242,52 @@ fn attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejection_precedence_is_independent_of_leg_order() {
+        use RejectionReason::*;
+        let reasons = [
+            AccountNotFound,
+            AccountSubtypeNotAllowed,
+            AccountNotActive,
+            InsufficientBalance,
+        ];
+        for (i, left) in reasons.iter().enumerate() {
+            assert_eq!(preferred_rejection(Some(*left), None), Some(*left));
+            for (j, right) in reasons.iter().enumerate() {
+                assert_eq!(
+                    preferred_rejection(Some(*left), Some(*right)),
+                    Some(reasons[i.min(j)])
+                );
+            }
+        }
+        assert_eq!(preferred_rejection(None, None), None);
+    }
+
+    #[test]
+    fn only_active_demand_legs_are_eligible() {
+        use RejectionReason::*;
+        for amount in [-10, 10] {
+            for subtype in ["TERM", "LOAN", "", "demand"] {
+                for status in ["ACTIVE", "INACTIVE"] {
+                    assert_eq!(
+                        account_rejection(subtype, status, 0, amount),
+                        Some(AccountSubtypeNotAllowed)
+                    );
+                }
+            }
+            assert_eq!(
+                account_rejection("DEMAND", "INACTIVE", 0, amount),
+                Some(AccountNotActive)
+            );
+            assert_eq!(account_rejection("DEMAND", "ACTIVE", 10, amount), None);
+        }
+        assert_eq!(
+            account_rejection("DEMAND", "ACTIVE", 0, -10),
+            Some(InsufficientBalance)
+        );
+        assert_eq!(account_rejection("DEMAND", "ACTIVE", 0, 10), None);
+    }
 
     fn command() -> MovementCommand {
         serde_json::from_value(json!({

@@ -13,6 +13,7 @@ pub(crate) fn decide_claim(
     (true, claim_amount, None)
 }
 
+const LOCK_ACCOUNT: SqlStmt = crate::sql_stmt!("insurance.lock_account", "sql/lock_account.sql");
 const ACCOUNT: SqlStmt = crate::sql_stmt!("insurance.account", "sql/account.sql");
 const BILL: SqlStmt = crate::sql_stmt!("insurance.bill", "sql/bill.sql");
 const BILLS: SqlStmt = crate::sql_stmt!("insurance.bills", "sql/bills.sql");
@@ -265,12 +266,28 @@ impl Action {
             }
     }
     fn prepare(&self, s: &mut Session, c: i64, no: String, now: Time) -> Result<Start, DbError> {
+        let body = json!(self).to_string();
+        let body = if matches!(self, Self::Enroll(x) if !x.insured_parties.is_empty()) {
+            hex(&Sha256::digest(body.as_bytes()))
+        } else {
+            body
+        };
         let mut p = match self {
             Self::Enroll(x) => {
-                let Some(id) = s.query_opt(&ACCOUNT, &[&c, &x.linked_account_no])? else {
+                let key = digest("enroll", c, None, self.key());
+                let saved = s.query_opt::<(String, Time, Option<String>)>(&OPERATION, &[&key])?;
+                if let Some((prior, _, result)) = &saved {
+                    if prior != &body {
+                        return Ok(Start::Error(StatusCode::CONFLICT));
+                    }
+                    if let Some(result) = result {
+                        return Ok(Start::Replay(parse(result.clone())?));
+                    }
+                }
+                let retry = i64::from(saved.is_some());
+                let Some(id) = s.query_opt(&ACCOUNT, &[&c, &x.linked_account_no, &retry])? else {
                     return Ok(Start::Error(StatusCode::NOT_FOUND));
                 };
-                let key = digest("enroll", c, None, self.key());
                 let no = format!("POL{}", &key[..16]);
                 Prepared {
                     is_retry: false,
@@ -320,12 +337,6 @@ impl Action {
                     decided: now,
                 }
             }
-        };
-        let body = json!(self).to_string();
-        let body = if matches!(self, Self::Enroll(x) if !x.insured_parties.is_empty()) {
-            hex(&Sha256::digest(body.as_bytes()))
-        } else {
-            body
         };
         let saved = s.query_opt::<(String, Time, Option<String>)>(&OPERATION, &[&p.key])?;
         p.is_retry = saved.is_some();
@@ -435,7 +446,7 @@ fn finish(
     closed_day_rejected: bool,
 ) -> Result<Value, DbError> {
     if matches!(action, Action::Enroll(_)) {
-        s.query_row::<i64>(&ACCOUNT, &[&c, &p.account])?;
+        s.query_row::<i64>(&LOCK_ACCOUNT, &[&c, &p.account])?;
     } else {
         s.query_row::<PolicyRow>(&LOCK_POLICY, &[&c, &p.no])?;
     }

@@ -885,6 +885,7 @@
         "rejection_reason": {
           "enum": [
             "ACCOUNT_NOT_FOUND",
+            "ACCOUNT_SUBTYPE_NOT_ALLOWED",
             "ACCOUNT_NOT_ACTIVE",
             "INSUFFICIENT_BALANCE",
             null
@@ -985,6 +986,7 @@
             "rejection_reason": {
               "enum": [
                 "ACCOUNT_NOT_FOUND",
+                "ACCOUNT_SUBTYPE_NOT_ALLOWED",
                 "ACCOUNT_NOT_ACTIVE",
                 "INSUFFICIENT_BALANCE"
               ]

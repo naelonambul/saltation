@@ -706,6 +706,20 @@ class EventContracts(unittest.TestCase):
             with self.subTest(kind=event["event_type"], fixture=index):
                 self.validate_event(event)
 
+    def test_product_movement_rejection_status(self):
+        fixture = next(event for event in FIXTURES if event["event_type"] == "product.movement")
+        payload = {**fixture["payload"], "status": "REJECTED", "transfer_id": None,
+                   "rejection_reason": "ACCOUNT_SUBTYPE_NOT_ALLOWED"}
+        self.validate_event({**fixture, "payload": payload})
+        for overrides in (
+            {"status": "DONE", "transfer_id": 42},
+            {"rejection_reason": None},
+            {"rejection_reason": "UNKNOWN"},
+            {"transfer_id": 42},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(ValidationError):
+                self.validate_event({**fixture, "payload": {**payload, **overrides}})
+
     def test_invalid_product_movement_values(self):
         for event in FIXTURES:
             if event["event_type"] != "product.movement":

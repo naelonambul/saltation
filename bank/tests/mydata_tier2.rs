@@ -317,6 +317,64 @@ async fn mydata_tier2_end_to_end() {
     assert_eq!(odd_zero["cost_basis"], 0);
     assert_eq!(odd_zero["avg_unit_price"], 0);
 
+    for (symbol, quantity) in [("NEVERHELD", 1), ("KR002", 1), ("KR001", 7)] {
+        let transactions_path = format!("/mydata/v1/accounts/{}/transactions", a.account);
+        let (status, transactions_before) = call(
+            &api.public,
+            "GET",
+            &transactions_path,
+            &new_id(),
+            Some(&a.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{transactions_before}");
+        let (status, rejected) = call(
+            &api.public,
+            "POST",
+            &format!("/investment/v1/accounts/{inv_no}/trades"),
+            &new_id(),
+            Some(&a.token),
+            Some(json!({
+                "idempotency_key": format!("inv-invalid-sell-{}", new_id()),
+                "side": "SELL",
+                "symbol_code": symbol,
+                "symbol_name": "Invalid sale",
+                "quantity": quantity,
+                "unit_price": 2
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{symbol}: {rejected}");
+        let (status, unchanged) = call(
+            &api.public,
+            "GET",
+            &format!("/investment/v1/accounts/{inv_no}"),
+            &new_id(),
+            Some(&a.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{unchanged}");
+        for field in ["cash_balance", "holdings", "trades", "total_valuation"] {
+            assert_eq!(unchanged[field], inv_after[field], "{symbol}: {field}");
+        }
+        let (status, transactions_after) = call(
+            &api.public,
+            "GET",
+            &transactions_path,
+            &new_id(),
+            Some(&a.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{transactions_after}");
+        assert_eq!(
+            transactions_after["transactions"], transactions_before["transactions"],
+            "{symbol}"
+        );
+    }
+
     let (status, inv_withdraw) = call(
         &api.public,
         "POST",

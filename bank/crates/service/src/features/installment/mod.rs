@@ -188,9 +188,6 @@ async fn open(
         .db
         .run_in(&stats, move |s| {
             let _: i64 = s.query_row(&OWNER, &[&customer])?;
-            let Some(id) = s.query_opt::<i64>(&ACCOUNT, &[&customer, &target])? else {
-                return Ok(Err(StatusCode::NOT_FOUND));
-            };
             if let Some((a, p, c, t, decided_at, rejected)) =
                 s.query_opt::<(
                     String,
@@ -201,11 +198,17 @@ async fn open(
                     i64,
                 )>(&EXISTING, &[&customer, &saved_key])?
             {
-                if (a, p, c) != (target, principal, count) || rejected != 0 {
+                if (a.as_str(), p, c) != (target.as_str(), principal, count) || rejected != 0 {
                     return Ok(Err(StatusCode::CONFLICT));
                 }
+                let Some(id) = s.query_opt::<i64>(&ACCOUNT, &[&customer, &target, &1_i64])? else {
+                    return Ok(Err(StatusCode::NOT_FOUND));
+                };
                 return Ok(Ok((id, t, true, decided_at)));
             }
+            let Some(id) = s.query_opt::<i64>(&ACCOUNT, &[&customer, &target, &0_i64])? else {
+                return Ok(Err(StatusCode::NOT_FOUND));
+            };
             s.execute(
                 &OPEN_REQUEST,
                 &[&customer, &saved_key, &target, &principal, &count, &now],
