@@ -44,6 +44,7 @@
     "__pycache__",
     ".evidence",
     ".cache",
+    ".claude",
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",

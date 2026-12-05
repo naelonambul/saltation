@@ -12,15 +12,19 @@
     ".claude/**",
     ".agents/skills/template-upgrade/references/owned-files.txt",
     "checks.json",
-    "scripts/tests/test_guard.py"
+    "scripts/policy.py",
+    "scripts/text-policy.json",
+    "scripts/tests/test_guard.py",
+    "scripts/tests/test_support.py",
+    "scripts/tests/test_text_policy.py"
   ],
   "approvals": [
     {
       "artifact": "plan.md",
-      "sha256": "sha256:a2b25b5ac1af916fe186d4057d5504b14c06ee131e6be3be913c900fd8a67282",
+      "sha256": "sha256:93cb101a091ad4c664115b00d83c46a9c8e56b53dff0f08ebc30a2d7d928bce3",
       "by": "naelonambul",
-      "at": "2026-12-05T11:50:01Z",
-      "write_scope_sha256": "sha256:110a73a7ac824045029690069f5337692025922623e9d5a53193886146d67235"
+      "at": "2026-12-05T12:07:33Z",
+      "write_scope_sha256": "sha256:037c33ae88572eb8d59d0c3d15c63d2dec4c5f7a27ee9df3d05db903fc3e8e57"
     }
   ]
 }
