@@ -563,11 +563,12 @@
   },
   "template": {
     "commit": "f40b5e90172501f9d61f145ed43eda20b1a3a66e",
-    "digest": "sha256:38288a618d451f380ee7cd2788b3569695c15de254e38f5f86fb4f24683f6a5c",
+    "digest": "sha256:e1755ddefa1eefaf46f62fc6ec4a4f4cea1c6c373f04ddda86a66e63160eea5a",
     "carried": [
       "changes/README.md",
       "scripts/repo.py",
       "scripts/tests/test_status.py",
+      "scripts/tests/test_upgrade.py",
       "scripts/tests/test_verify.py",
       "scripts/tests/test_workflow.py"
     ]

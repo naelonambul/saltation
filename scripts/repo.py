@@ -638,6 +638,7 @@ COMMENT_CATEGORIES = ("license", "directive", "public-api", "external-constraint
 EXCEPTION_KEYS = {"path", "text", "category", "reason", "evidence"}
 UPGRADE_COPY = (
     "scripts/repo.py", "scripts/__init__.py", "scripts/README.md", "scripts/hooks/", "scripts/tests/",
+    "scripts/policy.py", "scripts/contracts.py", "scripts/eval/",
     "changes/README.md", "changes/_template/",
     ".agents/skills/change-execution/", ".agents/skills/repository-quality/", ".agents/skills/sdlc-artifacts/",
     ".agents/skills/template-upgrade/", ".agents/skills/verification-map/",
