@@ -88,28 +88,28 @@ docker compose --profile tools run --rm generator clock live
 
 `clock show` prints the mode, the business time and the last business date whose rollover finished. In backfill mode `clock set <RFC 3339 time>` and `clock advance <seconds>` move business time forward, rolling every business date they leave (maturities, dormancy, daily close); `clock set` may move it back only while the bank has no customer. `clock live` is one-way and does nothing when the bank is already live.
 
-## Self-hosted runner on the OCI host (owner)
+## Self-hosted Oracle runner on macOS
 
-The `oracle` group needs the locally built Oracle image, which GitHub-hosted runners do not have, so its CI job runs on a self-hosted runner on the OCI host. Registration needs an owner token, so the owner runs these steps.
+The full CI route runs the `oracle` job on `[self-hosted, macOS, ARM64, saltation-oracle]`. The owner registers a macOS ARM64 runner from **Settings → Actions → Runners**, adds the `saltation-oracle` label, and runs `./svc.sh install` and `./svc.sh start` as the macOS runner user. Require approval for all outside collaborators under **Settings → Actions → General** before allowing fork workflows onto the runner.
 
-1. Load the Oracle image on the host (see above), and confirm `docker`, `git`, `bash` and `python3` work for the runner's user, which must be in the `docker` group. Docker access is root-equivalent on that host.
-2. In the repository: **Settings → Actions → General → Fork pull request workflows from outside collaborators → Require approval for all outside collaborators**. Code from forks must never run on the host without the owner's approval.
-3. In the repository: **Settings → Actions → Runners → New self-hosted runner**, choose **Linux** and **ARM64**, and run the download and `./config.sh` commands shown there on the host, in `~/actions-runner`, adding the labels:
+Install Colima, Docker CLI, Git, Bash, Python, and Homebrew coreutils for the runner user. Load the local `saltation/oracle-ee:19.19` image into Colima as described above. On the runner host, restore the executable start and completion scripts and set their absolute paths in the runner's `.env`.
 
-   ```sh
-   ./config.sh --url https://github.com/naelonambul/saltation --token <TOKEN> \
-     --name oci-saltation --labels saltation-oracle --work _work --unattended
-   sudo ./svc.sh install && sudo ./svc.sh start
-   ```
+```dotenv
+DOCKER_CONTEXT=colima
+CARGO_BUILD_JOBS=1
+ACTIONS_RUNNER_HOOK_JOB_STARTED=/absolute/path/to/hook-job-started.sh
+ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/absolute/path/to/saltation-job-completed.sh
+```
 
-4. The job selects it with `runs-on: [self-hosted, linux, ARM64, saltation-oracle]`. Stop the service (`sudo ./svc.sh stop`) to take the runner offline; the `oracle-integration` job then stays queued and the `summary` check does not pass, so nothing merges unverified.
-5. Remove it with `./config.sh remove --token <TOKEN>`.
+- The start hook takes the shared Colima lifecycle lock, starts Colima if needed, waits for `docker --context colima info`, and checks the Oracle image. Startup and readiness waits are bounded.
+- The completion hook takes the same lock and checks for running containers and other runner workers or Docker/build clients, excluding its own worker. If the lock is busy, a probe fails, or another workload is active, leave Colima running. Otherwise run a bounded `colima stop`. The stop preserves images and volumes. The next job starts Colima again.
+- After editing `.env`, wait until the runner is idle, then run `./svc.sh stop` and `./svc.sh start` from its directory. Check **Set up runner** and **Complete runner** in Actions. After an idle cleanup, `colima list` on the runner host should show `Stopped`. If the service is offline, full Oracle jobs wait for the runner.
 
 ## CI
 
-`.github/workflows/repository.yml` runs `control-plane-tests` (invoking `python3 scripts/tests/run.py` directly), `status`, `identity`, `rust`, `web`, `python`, `oracle`, and `summary`. On the `full` route, `rust`, `web`, and `python` run `python3 scripts/repo.py verify --full --group <group>` on GitHub-hosted runners and `oracle` runs on the self-hosted `saltation-oracle` runner; on the `docs-only` route (qualifying files under `docs/`), the product jobs skip full group verification and `oracle` runs on `ubuntu-latest`. `scripts/dev/ci-rust.sh` defaults to `CARGO_BUILD_JOBS=1` (with Linux GNU `lld` linking and `[profile.dev] debug = "line-tables-only"`) and enforces the `bank-service` crate boundary via `cargo tree`; the GitHub-hosted `rust` job passes `CARGO_BUILD_JOBS=4` into its container. Changes to the workflow file are pushed by the owner (`docs/host-setup.md`, "Workflow changes").
+`repository.yml` runs control-plane, status, identity, product, and summary checks. Full Rust, web, and Python checks run on GitHub-hosted runners. Full Oracle checks use the Mac runner. The docs-only route skips product verification and uses a GitHub-hosted runner for the Oracle routing check. Workflow edits follow the owner push procedure in [host setup](host-setup.md#workflow-changes).
 
-`.github/workflows/weekly-fresh.yml` runs `scripts/dev/it-oracle.sh all --fresh` on the same runner, against `main`, every Sunday at 04:00 KST (Saturday 19:00 UTC). It proves that database creation and the whole suite still work from empty volumes, which the reused test database of ordinary runs would hide. The owner can start it by hand with `gh workflow run weekly-fresh.yml`; results are the workflow's runs in the Actions tab, and GitHub emails a failed run to the owner. It is not part of `summary`, so it never blocks a pull request. It shares the runner's test database and lock with the `oracle` job of pull requests: one waits for the other, and the next `oracle` job reuses the database the weekly run leaves behind. GitHub disables scheduled workflows after 60 days without repository activity; the owner re-enables it in the Actions tab.
+`weekly-fresh.yml` shares the Mac runner and database lock. It runs the Oracle suite with fresh volumes and then browser date checks on `main` every Sunday at 04:00 KST (Saturday 19:00 UTC). Ordinary Oracle jobs reuse the warm database. The owner can dispatch `gh workflow run weekly-fresh.yml` and view results in Actions. The weekly job runs outside the required PR summary.
 
 ## OCI ARM resource budget
 
