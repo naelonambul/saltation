@@ -583,9 +583,10 @@
     "carried": [
       "scripts/repo.py",
       "scripts/tests/test_status.py",
+      "scripts/tests/test_upgrade.py",
       "scripts/tests/test_verify.py",
       "scripts/tests/test_workflow.py"
     ],
-    "digest": "sha256:5f29d57e4f4f150e88e9dac61597dc84a59900d2251e5bfa6d232ef37969f3a2"
+    "digest": "sha256:58f67470ffa483ffaea11b5d57ec6bbe85d6dd0e84f6b0fc62005f4999b88e08"
   }
 }
