@@ -14,5 +14,13 @@
   "write_scope": [
     "infra/lab/README.md"
   ],
-  "approvals": []
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:b27e5b2b15186a5987117d3b921eb04a31faf902c240dbf57a6157231f9bdaaa",
+      "by": "naelonambul",
+      "at": "2026-12-05T15:57:05Z",
+      "write_scope_sha256": "sha256:62f0e74cb1c1a14ecbfb0575f6d347f757f53ef1f713028b296b8c104fe48984"
+    }
+  ]
 }
