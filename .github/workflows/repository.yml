@@ -58,6 +58,19 @@ jobs:
         run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
       - run: python3 scripts/ops/check_policy_rules.py --oracle-disclosure-only --pr-body /tmp/pr-body.md
 
+  text-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.13"
+      - run: python3 scripts/policy.py
+
   status:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -255,7 +268,7 @@ jobs:
   # skipped, cancelled, or failed jobs all fail the summary.
   summary:
     if: always()
-    needs: [control-plane-tests, oracle-disclosure, status, identity, rust, web, python, oracle]
+    needs: [text-policy, control-plane-tests, oracle-disclosure, status, identity, rust, web, python, oracle]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
