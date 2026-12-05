@@ -102,6 +102,16 @@ class ObservabilityConfigTests(unittest.TestCase):
             "bank_process_resident_memory_bytes > 402653184",
         )
 
+    def test_pending_product_operation_warning_at_five_minutes(self) -> None:
+        text = (ROOT / "infra/observability/prometheus/alerts.yml").read_text()
+        self.assertEqual(
+            _parse_alert_expressions(text)["SaltationProductOperationPendingAgeHigh"],
+            "bank_product_operations_pending_max_age_seconds >= 300",
+        )
+        block = text.split("- alert: SaltationProductOperationPendingAgeHigh", 1)[1].split("- alert:", 1)[0]
+        self.assertRegex(block, r"for:\s*0m")
+        self.assertRegex(block, r"severity:\s*warning")
+
     def test_memory_warning_is_below_both_split_role_compose_limits(self) -> None:
         alerts = _parse_alert_expressions(
             (ROOT / "infra/observability/prometheus/alerts.yml").read_text()

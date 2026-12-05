@@ -139,7 +139,7 @@ struct Enrollment {
 struct Payment {
     idempotency_key: String,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 enum Action {
     Enroll(Enrollment),
     Contribute(Payment),
@@ -470,4 +470,48 @@ async fn close(
     Json(x): Json<Payment>,
 ) -> Reply {
     process(state, ctx, stats, who, now, no, Action::Close(x)).await
+}
+
+pub fn pending_domain() -> crate::shared::pending_operations::Domain {
+    crate::shared::pending_operations::Domain {
+        name: "savings",
+        pending: SqlStmt {
+            name: "savings.operator_pending",
+            sql: "SELECT operation_key, decided_at FROM savings_operation WHERE result IS NULL",
+        },
+        reconcile: reconcile_pending,
+    }
+}
+fn reconcile_pending(
+    state: AppState,
+    ctx: RequestContext,
+    stats: RequestStats,
+    key: String,
+) -> crate::shared::pending_operations::Recovery {
+    Box::pin(async move {
+        let saved_key = key.clone();
+        let saved = state.db.run_in(&stats, move |s| s.query_opt::<(String, String, Option<i64>, Time)>(&SqlStmt { name: "savings.operator_intent", sql: "SELECT o.request_body, o.plan_lock, COALESCE(p.customer_id, a.customer_id), o.decided_at FROM savings_operation o LEFT JOIN savings_plan p ON p.plan_no=o.plan_lock LEFT JOIN account a ON a.account_no=JSON_VALUE(o.request_body, '$.Enroll.linked_account_no') WHERE o.operation_key=:1 AND o.result IS NULL" }, &[&saved_key])).await.map_err(|e| database(&ctx, e))?;
+        let Some((body, no, Some(customer), decided)) = saved else {
+            return Err(crate::shared::pending_operations::conflict(&ctx));
+        };
+        let action: Action = serde_json::from_str(&body)
+            .map_err(|_| crate::shared::pending_operations::conflict(&ctx))?;
+        let movement =
+            product_movement::lookup(&state, &stats, &ctx.request_id, "savings", "savings", &key)
+                .await
+                .map_err(|_| ApiError::busy(&ctx))?;
+        if movement.is_none() {
+            return Err(crate::shared::pending_operations::conflict(&ctx));
+        }
+        process(
+            state,
+            ctx,
+            stats,
+            crate::shared::pending_operations::operator(customer),
+            decided,
+            no,
+            action,
+        )
+        .await
+    })
 }

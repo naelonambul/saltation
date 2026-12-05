@@ -1207,3 +1207,322 @@ async fn insurance_enrollment_pending_recovers_after_core_commit_and_deactivatio
         .unwrap();
     task.abort();
 }
+
+async fn response_loss_proxy(core: String) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let partitioned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let core = core.clone();
+        let partitioned = partitioned.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            if partitioned.load(std::sync::atomic::Ordering::SeqCst) {
+                let mut response = axum::http::Response::new(axum::body::Body::empty());
+                *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+                return response;
+            }
+            let movement = parts.method == axum::http::Method::POST
+                && parts.uri.path() == "/core/v1/movements";
+            let body = axum::body::to_bytes(body, 1_048_576).await.unwrap();
+            let response = reqwest::Client::new()
+                .request(parts.method, format!("{core}{}", parts.uri))
+                .headers(parts.headers)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let headers = response.headers().clone();
+            let body = response.bytes().await.unwrap();
+            if movement && !partitioned.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                assert!(status.is_success(), "Core must commit before response loss");
+                // Panic only the connection task, after consuming Core's committed response.
+                // Axum drops this HTTP connection without delivering the response to Service,
+                // and subsequent lookup probes from this Service instance see 503 until restart.
+                panic!("injected loss of committed Core movement response");
+            }
+            let mut response = axum::http::Response::new(axum::body::Body::from(body));
+            *response.status_mut() = status;
+            *response.headers_mut() = headers;
+            response
+        }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (address, task)
+}
+
+#[tokio::test]
+async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
+    let _clock = CLOCK_TEST.lock().await;
+    if std::env::var("insurance_real_rpc_response_loss_recovers_after_service_restart_CHILD")
+        .is_err()
+    {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(
+                "insurance_real_rpc_response_loss_recovers_after_service_restart_CHILD",
+                "1",
+            )
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", "response-loss-key")
+            .args([
+                "--exact",
+                "insurance_real_rpc_response_loss_recovers_after_service_restart",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    for operator_recovery in [false, true] {
+        let mut base = api().await;
+        let a = customer(&base, 300_000).await;
+        base.state.core_rpc_token = Some("response-loss-rpc".into());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core_url = format!("http://{}", listener.local_addr().unwrap());
+        let core = bank::core_rpc::router().with_state(base.state.clone());
+        let core_task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
+        let (proxy_url, proxy_task) = response_loss_proxy(core_url.clone()).await;
+        let client = bank::core_rpc::CoreClient::new(proxy_url, "response-loss-rpc").unwrap();
+        let service = tier1_service(&client).await;
+        let body = json!({"idempotency_key":new_id(),"linked_account_no":a.account,"product_code":"LIFE","monthly_premium":40_000,"coverage_limit":1_000_000,"term_months":12});
+        let (status, failed) = network_call(
+            &service,
+            "POST",
+            "/insurance/v1/policies",
+            &new_id(),
+            Some(&a.token),
+            Some(body.clone()),
+        )
+        .await;
+        assert!(status.is_server_error(), "{status}: {failed}");
+        drop(service);
+        let (status, pending) = network_call(
+            &base.public,
+            "GET",
+            "/mydata/v1/accounts",
+            &new_id(),
+            Some(&a.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{pending}");
+        assert!(pending["insurances"].as_array().unwrap().is_empty());
+        let demand = pending["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account_no"] == a.account)
+            .unwrap();
+        assert_eq!(demand["balance_amt"], 260_000);
+        let client = bank::core_rpc::CoreClient::new(core_url, "response-loss-rpc").unwrap();
+        let service = tier1_service(&client).await;
+        let filter = format!("%{}%", body["idempotency_key"].as_str().unwrap());
+        let operation_key: String = base.state.db.run(move |s| s.query_row(&SqlStmt {
+        name: "test.response_loss_pending_key",
+        sql: "SELECT operation_key FROM insurance_operation WHERE request_body LIKE :1 AND result IS NULL AND policy_lock IS NOT NULL",
+    }, &[&filter])).await.unwrap();
+        let reference = hex(&Sha256::digest(format!(
+            "pending:insurance:{operation_key}"
+        )));
+        let operator = service.clone().layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.headers_mut()
+                    .insert("x-internal-token", "internal-test".parse().unwrap());
+                next.run(req).await
+            },
+        ));
+        let inspect_path = "/internal/v1/product-operations/pending";
+        let reconcile_path = "/internal/v1/product-operations/reconcile";
+        let (status, denied) =
+            network_call(&service, "GET", inspect_path, &new_id(), None, None).await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "{status}: {denied}"
+        );
+        let (status, inspection) =
+            network_call(&operator, "GET", inspect_path, &new_id(), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{inspection}");
+        let entry = inspection["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["reference"] == reference)
+            .unwrap();
+        assert_eq!(entry["domain"], "insurance");
+        assert!(entry["age_seconds"].as_i64().unwrap() >= 0);
+        assert!(entry["decided_at"].is_string());
+        assert_eq!(entry.as_object().unwrap().len(), 4);
+        assert!(!entry.to_string().contains(&operation_key));
+        assert!(!entry.to_string().contains(&a.account));
+        let reconciliation = json!({"domain":"insurance","reference":reference});
+        let (status, denied) = network_call(
+            &service,
+            "POST",
+            reconcile_path,
+            &new_id(),
+            None,
+            Some(reconciliation.clone()),
+        )
+        .await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "{status}: {denied}"
+        );
+        if operator_recovery {
+            for field in ["amount", "linked_account_no"] {
+                let mut replacement = reconciliation.clone();
+                replacement[field] = json!("replacement");
+                let (status, rejected) = network_call(
+                    &operator,
+                    "POST",
+                    reconcile_path,
+                    &new_id(),
+                    None,
+                    Some(replacement),
+                )
+                .await;
+                assert!(status.is_client_error(), "{status}: {rejected}");
+            }
+            let (status, reconciled) = network_call(
+                &operator,
+                "POST",
+                reconcile_path,
+                &new_id(),
+                None,
+                Some(reconciliation),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{reconciled}");
+            let (status, visible) = network_call(
+                &service,
+                "GET",
+                "/mydata/v1/accounts",
+                &new_id(),
+                Some(&a.token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{visible}");
+            assert_eq!(visible["insurances"].as_array().unwrap().len(), 1);
+        }
+
+        let (status, recovered) = network_call(
+            &service,
+            "POST",
+            "/insurance/v1/policies",
+            &new_id(),
+            Some(&a.token),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{recovered}");
+        let (status, replay) = network_call(
+            &service,
+            "POST",
+            "/insurance/v1/policies",
+            &new_id(),
+            Some(&a.token),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        let mut expected = recovered.clone();
+        let mut actual = replay.clone();
+        for body in [&mut expected, &mut actual] {
+            if let Some(map) = body.as_object_mut() {
+                map.remove("api_tran_id");
+                map.remove("api_tran_dtm");
+                map.remove("request_id");
+            }
+        }
+        assert_eq!(expected, actual);
+        let (status, settled) = network_call(
+            &service,
+            "GET",
+            "/mydata/v1/accounts",
+            &new_id(),
+            Some(&a.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{settled}");
+        assert_eq!(settled["insurances"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            settled["insurances"][0]["policy_no"],
+            recovered["policy_no"]
+        );
+        let demand = settled["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account_no"] == a.account)
+            .unwrap();
+        assert_eq!(demand["balance_amt"], 260_000);
+        let policy_no = recovered["policy_no"].as_str().unwrap().to_owned();
+        let product: (String, i64, i64) = base.state.db.run(move |s| s.query_row(&SqlStmt {
+            name: "test.response_loss_policy_state",
+            sql: "SELECT p.status, (SELECT SUM(b.amount) FROM insurance_premium_bill b WHERE b.policy_id=p.policy_id AND b.status='PAID'), (SELECT COUNT(*) FROM insurance_premium_bill b WHERE b.policy_id=p.policy_id AND b.status='DUE') FROM insurance_policy p WHERE p.policy_no=:1",
+        }, &[&policy_no])).await.unwrap();
+        assert_eq!(product, ("ACTIVE".into(), 40_000, 1));
+        let number = format!("%{}%", body["idempotency_key"].as_str().unwrap());
+        let finished: i64 = base.state.db.run(move |s| s.query_row(&SqlStmt {
+        name: "test.response_loss_finished",
+        sql: "SELECT COUNT(*) FROM insurance_operation WHERE request_body LIKE :1 AND result IS NOT NULL AND policy_lock IS NULL",
+    }, &[&number])).await.unwrap();
+        assert_eq!(finished, 1);
+
+        let (status, inspection) =
+            network_call(&operator, "GET", inspect_path, &new_id(), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{inspection}");
+        assert!(
+            !inspection["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["reference"] == reference)
+        );
+        let counts: (i64, i64, i64) = base.state.db.run(move |s| s.query_row(&SqlStmt {
+        name: "test.response_loss_exact_effects",
+        sql: "SELECT (SELECT COUNT(*) FROM transaction_request r WHERE r.idem_key=o.operation_key), (SELECT COUNT(*) FROM transfer t JOIN transaction_request r ON r.request_id=t.request_id WHERE r.idem_key=o.operation_key), (SELECT COUNT(*) FROM insurance_premium_bill p WHERE p.idem_key=o.operation_key) FROM insurance_operation o WHERE o.operation_key=:1",
+    }, &[&operation_key])).await.unwrap();
+        assert_eq!(counts, (1, 1, 1));
+        proxy_task.abort();
+        core_task.abort();
+    }
+}
+
+async fn network_call(
+    router: &axum::Router,
+    method: &str,
+    path: &str,
+    request_id: &str,
+    bearer: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = router.clone();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut request = reqwest::Client::new()
+        .request(method.parse().unwrap(), format!("http://{address}{path}"))
+        .header("x-request-id", request_id);
+    if let Some(token) = bearer {
+        request = request.bearer_auth(token);
+    }
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let bytes = response.bytes().await.unwrap();
+    let body = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+        })
+    };
+    task.abort();
+    (status, body)
+}

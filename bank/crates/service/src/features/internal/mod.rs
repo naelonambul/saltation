@@ -31,6 +31,14 @@ const MAX_BATCH: usize = 500;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
+            "/internal/v1/product-operations/pending",
+            get(inspect_pending),
+        )
+        .route(
+            "/internal/v1/product-operations/reconcile",
+            post(reconcile_pending),
+        )
+        .route(
             "/internal/v1/sim/preflight",
             get(|ctx: RequestContext| async move {
                 Json(json!({"listener":ctx.listener.event_label(),"human":ctx.human}))
@@ -549,4 +557,67 @@ async fn seed_atm_terminals(
         &ctx,
         json!({"atm_terminals": credentials.len(), "credentials": credentials}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReconcilePending {
+    domain: String,
+    reference: String,
+}
+async fn inspect_pending(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Extension(registry): Extension<crate::shared::pending_operations::Registry>,
+) -> Result<Response, ApiError> {
+    let pending = crate::shared::pending_operations::inspect(&state, &registry)
+        .await
+        .map_err(|e| db_error(&ctx, &e))?;
+    Ok(api::ok(&ctx, json!({"operations":pending})))
+}
+async fn reconcile_pending(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Extension(stats): Extension<RequestStats>,
+    Extension(registry): Extension<crate::shared::pending_operations::Registry>,
+    crate::shared::api::Json(body): crate::shared::api::Json<ReconcilePending>,
+) -> Result<Response, ApiError> {
+    let domain = registry
+        .iter()
+        .find(|d| d.name == body.domain)
+        .ok_or_else(|| bad_request(&ctx, "unknown product domain"))?;
+    let query = domain.pending;
+    let rows = state
+        .db
+        .run_in(&stats, move |s| {
+            s.query_all::<(String, chrono::DateTime<chrono::FixedOffset>)>(&query, &[])
+        })
+        .await
+        .map_err(|e| db_error(&ctx, &e))?;
+    let key = rows
+        .into_iter()
+        .find_map(|(key, _)| {
+            (crate::shared::pending_operations::reference(domain.name, &key) == body.reference)
+                .then_some(key)
+        })
+        .ok_or_else(|| crate::shared::pending_operations::conflict(&ctx))?;
+    (domain.reconcile)(state, ctx, stats, key).await
+}
+#[cfg(test)]
+mod pending_tests {
+    use super::ReconcilePending;
+    #[test]
+    fn replacement_intent_is_rejected() {
+        for field in ["amount", "account", "decided_at", "request_body"] {
+            let mut body = serde_json::json!({"domain":"pension","reference":"opaque"});
+            body[field] = serde_json::json!(1);
+            assert!(serde_json::from_value::<ReconcilePending>(body).is_err());
+        }
+        assert!(
+            serde_json::from_value::<ReconcilePending>(
+                serde_json::json!({"domain":"pension","reference":"opaque"})
+            )
+            .is_ok()
+        );
+    }
 }

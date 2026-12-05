@@ -3,6 +3,9 @@ openapi: 3.1.0
 info:
   title: Saltation pension accounts
   version: '1.0'
+  description: >-
+    Principal-only synthetic pension accounts. Matching completed idempotent
+    requests replay their saved response, including after account closure.
 security:
 - bearerAuth: []
 paths:
@@ -24,6 +27,7 @@ paths:
           description: Owned resource unavailable
     post:
       summary: Open (transfer scope)
+      description: Opens an ACTIVE account, including when initial_contribution is zero.
       responses:
         '200':
           description: Success
@@ -80,6 +84,9 @@ paths:
         pattern: "^PEN[0-9A-F]{16}$"
     post:
       summary: Contribution (transfer scope)
+      description: >-
+        New contributions are permitted only in ACTIVE status. PAYOUT and CLOSED
+        accounts reject new contributions with HTTP 409.
       responses:
         '200':
           description: Success
@@ -113,6 +120,13 @@ paths:
         pattern: "^PEN[0-9A-F]{16}$"
     post:
       summary: Withdrawal (transfer scope)
+      description: >-
+        New WITHDRAWAL and PAYOUT operations are permitted in ACTIVE and PAYOUT
+        status. Amount must not exceed the remaining balance or 999,999,999,999 KRW.
+        A partial PAYOUT transitions ACTIVE to PAYOUT. Exhausting the remaining
+        balance with either transaction type permanently transitions to CLOSED.
+        CLOSED accounts reject new monetary mutations with HTTP 409; reads and
+        matching completed replays remain available.
       responses:
         '200':
           description: Success
@@ -186,6 +200,7 @@ components:
       additionalProperties: false
     Withdrawal:
       type: object
+      description: Amount must not exceed the account's remaining balance.
       properties:
         idempotency_key:
           type: string
@@ -226,6 +241,10 @@ components:
           - PERSONAL
         status:
           type: string
+          description: >-
+            ACTIVE permits contributions, withdrawals and payouts. PAYOUT permits
+            withdrawals and payouts only. CLOSED is permanent and rejects all new
+            monetary mutations while allowing reads and matching completed replays.
           enum:
           - ACTIVE
           - PAYOUT
