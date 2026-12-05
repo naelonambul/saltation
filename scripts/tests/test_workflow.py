@@ -62,6 +62,25 @@ class WorkflowInvariants(unittest.TestCase):
         jobs = cls.text.split("\njobs:\n", 1)[1]
         cls.jobs = re.findall(r"(?m)^  ([a-z0-9-]+):\n", jobs)
 
+    def test_oracle_disclosure_runs_unconditionally_and_scans_pr_body(self):
+        block = job_block(self.text, "oracle-disclosure")
+        self.assertIsNotNone(block)
+        self.assertNotRegex(block, r"(?m)^\s+(?:-\s+)?(?:if|needs|continue-on-error):")
+        self.assertNotIn("docs-only", block)
+        self.assertNotIn("|| true", block)
+        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", block)
+        self.assertIn("""run: printf '%s\\n' "$PR_BODY" > /tmp/pr-body.md""", block)
+        self.assertIn(
+            "      - run: python3 scripts/ops/check_policy_rules.py "
+            "--oracle-disclosure-only --pr-body /tmp/pr-body.md\n",
+            block,
+        )
+        self.assertIn("uses: actions/checkout@", block)
+        self.assertNotIn("--files-from", block)
+
+    def test_rust_build_jobs_remain_serial(self):
+        self.assertRegex(job_block(self.text, "rust"), r'(?m)^      CARGO_BUILD_JOBS: "1"$')
+
     def test_no_path_filters(self):
         self.assertNotRegex(self.triggers, r"paths(-ignore)?:")
         self.assertNotRegex(self.triggers, r"branches-ignore:")

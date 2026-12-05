@@ -115,7 +115,7 @@ flowchart LR
 
 ### Listeners & Network Boundaries
 
-Business clients and generators share one service port (`bank :8080`). The Service role (`bank-service`) delegates ledger mutations and Core-owned operations to `bank-core` over private RPC (`:8082`). In Compose, `SALTATION_CORE_RPC_TOKEN` and `SALTATION_CORE_PRODUCT_SIGNING_KEY` are required via `:?` interpolation (an unset or empty value fails Compose startup before containers launch); at runtime in split-role mode, `/healthz` reports process liveness (`200`), while Core `/core/v1/healthz` (authenticated with `X-Core-Token`) and Service `/readyz` fail closed with `503` if `SALTATION_CORE_PRODUCT_SIGNING_KEY` is missing or blank.
+Business clients and generators share one service port (`bank :8080`). The Service role (`bank-service`) delegates ledger mutations and Core-owned operations to `bank-core` over private RPC (`:8082`). In Compose, `SALTATION_CORE_RPC_TOKEN` and `SALTATION_CORE_PRODUCT_SIGNING_KEY` are required via `:?` interpolation (an unset or empty value fails Compose startup before containers launch); at runtime in split-role mode, `/healthz` reports process liveness (`200`), while Core `/core/v1/healthz` (authenticated with `X-Core-Token`) and Service `/readyz` fail closed with `503` if `SALTATION_CORE_PRODUCT_SIGNING_KEY` is missing or blank. Service readiness also requires a fresh, domain-separated HMAC nonce challenge proving that both roles share that key; mismatched keys return `503`. Core probes its own Oracle connection with non-mutating `SELECT 1 FROM DUAL` before returning readiness or a signed challenge response; Core database failure also makes Service unready.
 
 | Listener | Port / Intended caller network | Routes | Context Handling |
 |---|---|---|---|

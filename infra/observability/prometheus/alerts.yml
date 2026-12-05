@@ -56,10 +56,10 @@ groups:
           description: "Transfer p95 latency is {{ $value }}s over the last 5 minutes."
 
       - alert: SaltationBankMemoryHigh
-        expr: bank_process_resident_memory_bytes > 786432000
+        expr: bank_process_resident_memory_bytes > 402653184
         for: 2m
         labels:
           severity: warning
         annotations:
-          summary: "Saltation bank RSS exceeded 750 MiB (1 GiB container limit)"
-          description: "Bank resident memory is {{ $value }} bytes."
+          summary: "Saltation bank RSS exceeded 384 MiB (75% of the 512 MiB split-role limit)"
+          description: "Service or Core resident memory is {{ $value }} bytes; warning threshold leaves 128 MiB below each 512 MiB container limit."
