@@ -15,5 +15,13 @@
     "docs/dev-host.md",
     "docs/host-setup.md"
   ],
-  "approvals": []
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:8d92f6b44519c7a75ab235274a1b8307d899d7993eb0fdf9c8ad288a817e3370",
+      "by": "naelonambul",
+      "at": "2026-12-05T17:10:40Z",
+      "write_scope_sha256": "sha256:20e4ee504c0ca2f2bc63593794f3a7698a200c56ed3d5280cf9b79e416ff4827"
+    }
+  ]
 }
