@@ -582,11 +582,12 @@
     "commit": "5a0124677e754c862deb098c470fe2256c583adf",
     "carried": [
       "scripts/repo.py",
+      "scripts/tests/test_guard.py",
       "scripts/tests/test_status.py",
       "scripts/tests/test_upgrade.py",
       "scripts/tests/test_verify.py",
       "scripts/tests/test_workflow.py"
     ],
-    "digest": "sha256:58f67470ffa483ffaea11b5d57ec6bbe85d6dd0e84f6b0fc62005f4999b88e08"
+    "digest": "sha256:a414eaa8e36a598ce03dc9631c8330ffaf98e6505d950dbf40336e7883abd9c2"
   }
 }

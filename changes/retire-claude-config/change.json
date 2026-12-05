@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "retire-claude-config",
+  "kind": "repository",
+  "title": "Retire the repository Claude Code configuration",
+  "base": {
+    "ref": "main",
+    "commit": "d8d1b98db32bf120f18f60feae1c7e8000aae5a2"
+  },
+  "baseline": {},
+  "write_scope": [
+    ".claude/**",
+    ".agents/skills/template-upgrade/references/owned-files.txt",
+    "checks.json",
+    "scripts/tests/test_guard.py"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:a2b25b5ac1af916fe186d4057d5504b14c06ee131e6be3be913c900fd8a67282",
+      "by": "naelonambul",
+      "at": "2026-12-05T11:50:01Z",
+      "write_scope_sha256": "sha256:110a73a7ac824045029690069f5337692025922623e9d5a53193886146d67235"
+    }
+  ]
+}
