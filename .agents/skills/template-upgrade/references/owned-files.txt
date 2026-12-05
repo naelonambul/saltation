@@ -5,11 +5,6 @@
 .agents/skills/template-upgrade/references/migrations.md
 .agents/skills/template-upgrade/references/owned-files.txt
 .agents/skills/verification-map/SKILL.md
-.claude/skills/change-execution
-.claude/skills/repository-quality
-.claude/skills/sdlc-artifacts
-.claude/skills/template-upgrade
-.claude/skills/verification-map
 changes/README.md
 changes/_template/change.json
 changes/_template/plan.md

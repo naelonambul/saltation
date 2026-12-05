@@ -9,7 +9,6 @@ from pathlib import Path
 from scripts.tests.support import RepoCase
 
 GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
-SETTINGS = Path(__file__).resolve().parents[2] / ".claude" / "settings.json"
 
 
 class GuardCase(RepoCase):
@@ -425,18 +424,7 @@ class ClaudeAdapterTests(GuardCase):
                 self.assertNotIn("Traceback", proc.stderr)
 
 
-class SettingsAdapterTests(unittest.TestCase):
-    def test_settings_holds_only_hooks_calling_the_guard(self):
-        data = json.loads(SETTINGS.read_text())
-        self.assertEqual(list(data), ["hooks"])
-        self.assertEqual(list(data["hooks"]), ["PreToolUse"])
-        commands = [h["command"] for entry in data["hooks"]["PreToolUse"] for h in entry["hooks"]]
-        self.assertTrue(commands)
-        for command in commands:
-            self.assertTrue(command.endswith("scripts/hooks/guard.py claude"), command)
-        matchers = {e["matcher"] for e in data["hooks"]["PreToolUse"]}
-        self.assertEqual(matchers, {"Edit|Write|MultiEdit", "Bash", "mcp__.*(write|edit|replace|insert|create|delete|rename).*"})
-
+class GuardExecutableTests(unittest.TestCase):
     def test_guard_is_executable_python(self):
         self.assertTrue(os.access(GUARD, os.X_OK))
         self.assertTrue(GUARD.read_text().startswith("#!/usr/bin/env python3\n"))
