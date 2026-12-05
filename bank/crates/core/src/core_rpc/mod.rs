@@ -1,7 +1,7 @@
 pub mod movements;
 
 use axum::Extension;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -37,15 +37,16 @@ const SELECT_COMPLETED: crate::shared::db::SqlStmt =
     crate::sql_stmt!("core.select_completed", "sql/select_completed.sql");
 
 struct Pending {
-    sender: watch::Sender<Option<bool>>,
+    sender: watch::Sender<Option<(bool, bool)>>,
     count: usize,
     committed: bool,
+    terminal_known: bool,
 }
 
 #[derive(Default)]
 struct TrackerState {
     active: HashMap<String, Pending>,
-    recent: HashSet<String>,
+    recent: HashMap<String, bool>,
     order: VecDeque<String>,
 }
 
@@ -56,6 +57,7 @@ struct Tracked {
     tracker: Arc<RequestTracker>,
     id: String,
     committed: bool,
+    terminal_known: bool,
 }
 
 impl RequestTracker {
@@ -65,12 +67,25 @@ impl RequestTracker {
             sender: watch::channel(None).0,
             count: 0,
             committed: false,
+            terminal_known: true,
         });
         pending.count += 1;
         Tracked {
             tracker: self.clone(),
             id,
             committed: false,
+            terminal_known: false,
+        }
+    }
+
+    fn after_database_probe(&self, id: &str, committed: bool) -> CompletedResponse {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let committed = committed || state.recent.get(id) == Some(&true);
+        let in_flight = !committed && state.active.contains_key(id);
+        CompletedResponse {
+            committed,
+            in_flight,
+            terminal_known: committed || (!in_flight && state.recent.contains_key(id)),
         }
     }
 
@@ -81,20 +96,27 @@ impl RequestTracker {
                 Some(pending) => pending.sender.subscribe(),
                 None => {
                     return CompletedResponse {
-                        committed: state.recent.contains(id),
+                        committed: state.recent.get(id).copied().unwrap_or(false),
+                        terminal_known: state.recent.contains_key(id),
                         in_flight: false,
                     };
                 }
             }
         };
         match tokio::time::timeout(slice, rx.wait_for(Option::is_some)).await {
-            Ok(result) => CompletedResponse {
-                committed: result.ok().and_then(|v| *v).unwrap_or(false),
-                in_flight: false,
-            },
+            Ok(result) => {
+                let (committed, terminal_known) =
+                    result.ok().and_then(|v| *v).unwrap_or((false, false));
+                CompletedResponse {
+                    committed,
+                    terminal_known,
+                    in_flight: false,
+                }
+            }
             Err(_) => CompletedResponse {
                 committed: false,
                 in_flight: true,
+                terminal_known: false,
             },
         }
     }
@@ -104,6 +126,7 @@ impl Tracked {
     fn response<T>(mut self, outcome: T, stats: &RequestStats) -> Json<RpcResponse<T>> {
         let response = RpcResponse::new(outcome, stats);
         self.committed = response.completion_committed;
+        self.terminal_known = true;
         Json(response)
     }
 }
@@ -111,23 +134,31 @@ impl Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         let mut state = self.tracker.0.lock().unwrap_or_else(|e| e.into_inner());
-        if self.committed && state.recent.insert(self.id.clone()) {
-            state.order.push_back(self.id.clone());
-            if state.order.len() > 4096
-                && let Some(old) = state.order.pop_front()
-            {
-                state.recent.remove(&old);
-            }
-        }
-        let recent = state.recent.contains(&self.id);
+        let recent = state.recent.get(&self.id).copied();
         if let Some(pending) = state.active.get_mut(&self.id) {
             pending.count -= 1;
             pending.committed |= self.committed;
+            pending.terminal_known &= self.terminal_known;
             if pending.count == 0 {
+                let committed = pending.committed || recent == Some(true);
+                let terminal_known = committed || pending.terminal_known;
                 pending
                     .sender
-                    .send_replace(Some(pending.committed || recent));
+                    .send_replace(Some((committed, terminal_known)));
                 state.active.remove(&self.id);
+                if terminal_known {
+                    if state.recent.insert(self.id.clone(), committed).is_none() {
+                        state.order.push_back(self.id.clone());
+                    }
+                    if state.order.len() > 4096
+                        && let Some(old) = state.order.pop_front()
+                    {
+                        state.recent.remove(&old);
+                    }
+                } else {
+                    state.recent.remove(&self.id);
+                    state.order.retain(|id| id != &self.id);
+                }
             }
         }
     }
@@ -230,6 +261,7 @@ async fn completed(
         return Ok(Json(status));
     }
     let stats = RequestStats::default();
+    let request_id = request.request_id.clone();
     let row = state
         .db
         .run_in(&stats, move |s| {
@@ -237,10 +269,9 @@ async fn completed(
         })
         .await
         .map_err(|error| RpcFailure::db(db_status(error), &stats))?;
-    Ok(Json(CompletedResponse {
-        committed: row.is_some(),
-        in_flight: false,
-    }))
+    Ok(Json(
+        tracker.after_database_probe(&request_id, row.is_some()),
+    ))
 }
 
 async fn clock_set(
@@ -823,6 +854,95 @@ mod tests {
                 Err(StatusCode::FORBIDDEN)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn completion_distinguishes_terminal_missing_and_interrupted() {
+        let tracker = Arc::new(RequestTracker::default());
+        let missing = tracker.wait_completed("missing", Duration::ZERO).await;
+        assert!(!missing.terminal_known);
+        assert!(!missing.committed);
+        assert!(!missing.in_flight);
+        let guard = tracker.register("negative".into());
+        let pending = tracker.wait_completed("negative", Duration::ZERO).await;
+        assert!(pending.in_flight);
+        assert!(!pending.terminal_known);
+        let _ = guard.response((), &RequestStats::default());
+        let negative = tracker.wait_completed("negative", Duration::ZERO).await;
+        assert!(negative.terminal_known);
+        assert!(!negative.committed);
+        assert!(!negative.in_flight);
+        drop(tracker.register("interrupted".into()));
+        assert!(
+            !tracker
+                .wait_completed("interrupted", Duration::ZERO)
+                .await
+                .terminal_known
+        );
+    }
+
+    #[tokio::test]
+    async fn database_probe_rechecks_terminal_state_after_new_registration() {
+        let tracker = Arc::new(RequestTracker::default());
+        let _ = tracker
+            .register("reused".into())
+            .response((), &RequestStats::default());
+        let before = tracker.wait_completed("reused", Duration::ZERO).await;
+        assert!(before.terminal_known);
+        assert!(!before.committed);
+
+        let guard = tracker.register("reused".into());
+        let during = tracker.after_database_probe("reused", false);
+        assert!(during.in_flight);
+        assert!(!during.terminal_known);
+        assert!(!during.committed);
+
+        let positive = tracker.after_database_probe("reused", true);
+        assert!(positive.committed);
+        assert!(positive.terminal_known);
+
+        drop(guard);
+        let interrupted = tracker.after_database_probe("reused", false);
+        assert!(!interrupted.in_flight);
+        assert!(!interrupted.terminal_known);
+        assert!(!interrupted.committed);
+
+        let _ = tracker
+            .register("reused".into())
+            .response((), &RequestStats::default());
+        let terminal = tracker.after_database_probe("reused", false);
+        assert!(terminal.terminal_known);
+        assert!(!terminal.in_flight);
+        assert!(!terminal.committed);
+    }
+
+    #[tokio::test]
+    async fn evicted_terminal_outcome_is_unknown() {
+        let tracker = Arc::new(RequestTracker::default());
+        for id in 0..4097 {
+            let _ = tracker
+                .register(id.to_string())
+                .response((), &RequestStats::default());
+        }
+        assert!(
+            !tracker
+                .wait_completed("0", Duration::ZERO)
+                .await
+                .terminal_known
+        );
+        assert!(
+            tracker
+                .wait_completed("4096", Duration::ZERO)
+                .await
+                .terminal_known
+        );
+    }
+
+    #[test]
+    fn completion_probe_excludes_product_movements() {
+        assert!(
+            include_str!("sql/select_completed.sql").contains("request_type <> 'PRODUCT_MOVEMENT'")
+        );
     }
 
     #[tokio::test]

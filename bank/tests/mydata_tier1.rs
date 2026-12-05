@@ -294,6 +294,46 @@ async fn mydata_installment_and_insurance_tier1_end_to_end() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{forbidden_other}");
 }
 
+async fn assert_public_completion(
+    api: &common::Api,
+    request_id: &str,
+    method: &str,
+    endpoint: &str,
+    status: StatusCode,
+    response: &serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let request_id = request_id.to_owned();
+    let rows: Vec<String> = api
+        .state
+        .db
+        .run(move |s| {
+            s.query_all(
+                &bank::sql_stmt!("test.outcome_related", "sql/outcome_related.sql"),
+                &[&request_id],
+            )
+        })
+        .await
+        .unwrap();
+    let events: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    let completions: Vec<_> = events
+        .iter()
+        .filter(|event| event["event_type"] == "request.completed")
+        .collect();
+    assert_eq!(completions.len(), 1, "{method} {endpoint}: {events:?}");
+    let completion = completions[0];
+    assert_eq!(completion["payload"]["http_status"], status.as_u16());
+    assert_eq!(completion["payload"]["endpoint"], endpoint);
+    assert_eq!(completion["payload"]["method"], method);
+    assert!(completion["payload"]["duration_ms"].as_u64().is_some());
+    assert_eq!(completion["rsp_code"], response["rsp_code"]);
+    assert_eq!(completion["bank_rsp_code"], response["bank_rsp_code"]);
+    assert_eq!(events.last().unwrap()["event_id"], completion["event_id"]);
+    events
+}
+
 #[tokio::test]
 async fn mydata_tier1_split_service_and_core_http_movements() {
     let _clock = CLOCK_TEST.lock().await;
@@ -338,11 +378,12 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
     );
     let service_router = bank::app::service_router(service_state);
 
+    let request_id = new_id();
     let (status, opened) = call(
         &service_router,
         "POST",
         "/installment/v1/contracts",
-        &new_id(),
+        &request_id,
         Some(&a.token),
         Some(json!({
             "idempotency_key": format!("split-inst-{}", new_id()),
@@ -353,12 +394,29 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{opened}");
+    let completion_events = assert_public_completion(
+        &base,
+        &request_id,
+        "POST",
+        "/installment/v1/contracts",
+        status,
+        &opened,
+    )
+    .await;
+    assert_eq!(
+        completion_events
+            .iter()
+            .filter(|event| event["event_type"] == "product.movement")
+            .count(),
+        1
+    );
 
+    let request_id = new_id();
     let (status, enrolled) = call(
         &service_router,
         "POST",
         "/insurance/v1/policies",
-        &new_id(),
+        &request_id,
         Some(&a.token),
         Some(json!({
             "idempotency_key": format!("split-pol-{}", new_id()),
@@ -371,17 +429,45 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{enrolled}");
+    let completion_events = assert_public_completion(
+        &base,
+        &request_id,
+        "POST",
+        "/insurance/v1/policies",
+        status,
+        &enrolled,
+    )
+    .await;
+    assert_eq!(
+        completion_events
+            .iter()
+            .filter(|event| event["event_type"] == "product.movement")
+            .count(),
+        1
+    );
 
+    let request_id = new_id();
     let (status, summary) = call(
         &service_router,
         "GET",
         "/mydata/v1/accounts",
-        &new_id(),
+        &request_id,
         Some(&a.token),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{summary}");
+    let completion_events = assert_public_completion(
+        &base,
+        &request_id,
+        "GET",
+        "/mydata/v1/accounts",
+        status,
+        &summary,
+    )
+    .await;
+    assert_eq!(completion_events.len(), 1);
+
     let demand = summary["accounts"]
         .as_array()
         .unwrap()
@@ -390,6 +476,45 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
         .unwrap();
     assert_eq!(demand["balance_amt"], 460_000);
     assert_eq!(demand["withdrawable_amt"], 460_000);
+    let empty = customer(&base, 0).await;
+    let rejected_body = json!({
+        "idempotency_key": new_id(),
+        "linked_account_no": empty.account,
+        "product_code": "LIFE",
+        "monthly_premium": 40_000,
+        "coverage_limit": 1_000_000,
+        "term_months": 12
+    });
+    for replay in [false, true] {
+        let request_id = new_id();
+        let (status, rejected) = call(
+            &service_router,
+            "POST",
+            "/insurance/v1/policies",
+            &request_id,
+            Some(&empty.token),
+            Some(rejected_body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{rejected}");
+        let events = assert_public_completion(
+            &base,
+            &request_id,
+            "POST",
+            "/insurance/v1/policies",
+            StatusCode::CONFLICT,
+            &rejected,
+        )
+        .await;
+        let movements: Vec<_> = events
+            .iter()
+            .filter(|event| event["event_type"] == "product.movement")
+            .collect();
+        assert_eq!(movements.len(), usize::from(!replay));
+        if !replay {
+            assert_eq!(movements[0]["outcome"], "rejected");
+        }
+    }
     core_task.abort();
 }
 

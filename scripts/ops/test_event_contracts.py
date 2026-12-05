@@ -736,6 +736,12 @@ class EventContracts(unittest.TestCase):
                     with self.assertRaises(ValidationError):
                         self.validate_event({**event, "payload": {**payload, field: value}})
 
+    def test_unknown_core_completion(self):
+        self.validate_event(envelope("request.completed", {**BALANCE_COMPLETION, "core_completion": "unknown"}, "MOBILE"))
+        for value in ("committed", "not_committed", "UNKNOWN", "", None, True, 1):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                self.validate_event(envelope("request.completed", {**BALANCE_COMPLETION, "core_completion": value}, "MOBILE"))
+
     def test_missing_required_field(self):
         payload = SESSION_EXPIRED.copy()
         del payload["session_id"]
