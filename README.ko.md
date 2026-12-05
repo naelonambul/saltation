@@ -231,7 +231,7 @@ sequenceDiagram
 | **G** | **해외 카드 부정 결제 (Card Misuse Abroad)** | 전후 24시간 윈도우 내 고객의 세션 및 ATM 사용은 국내에 있는 상태에서, 결제 이력이 없는 해외 가맹점에서 외화(`USD`, `EUR`, `JPY`, `CNY`)로 대면/온라인 카드 결제 발생 | `CARD_AUTHORIZATION` (승인 및 거절), `card_payment` 행, 국내 `AUTH_SESSION` / `ATM_SESSION`; `card.authorized`, `card.declined` | 200 | 2 |
 | **—** | **정상 유사 거래 (Benign Lookalikes)** | 해외여행, 실제 해외여행 중 대면 카드 결제, 해외 온라인 쇼핑, 휴대폰 기기 변경, 일회성 고액 구매, 가구 내 공용 네트워크 | 금액, 시간대, 국가에서 **A**, **E**, **F**, **G**와 분포가 겹침 | 2,000 | 7 |
 
-A–G 외에도 `saltation-gen generator-mydata`가 MyData Tier 1/2 금융 상품 사기 시나리오(**M1**: 건강보험 반복 청구, **M2**: 2인 페어링 자동차보험 청구, **M3**: 할부 개설 직후 MyData 조회, **M4**: 투자 매매·출금 및 연금 출금)를 일반 상품 활동과 함께 구동하며, `RecoveryJournal` 기반 재개(`--resume`, `--recover-exited-owner`)와 전송 전 `truth.labels` 기록을 수행합니다.
+A–G 외에도 `saltation-gen generator-mydata`가 MyData Tier 1/2 금융 상품 사기 시나리오(**M1**: 건강보험 반복 청구, **M2**: 2인 페어링 자동차보험 청구, **M3**: 할부 개설 직후 MyData 조회, **M4**: 투자 매매·출금 및 연금 출금)를 일반 상품 활동과 함께 구동하며, 동일한 `--run-id`로 다시 실행하는 저널 기반 복구와 전송 전 `truth.labels` 기록을 지원합니다. 비정상 종료로 소유권이 남아 있다면 이전 프로세스가 종료되었는지 확인한 뒤, `_id`가 실행 ID이고 `kind`가 `generator-mydata`인 `truth.runs` 문서의 `owner` 값을 읽어 `--recover-exited-owner <OWNER>`로 전달합니다.
 
 ### 정답 라벨(Ground Truth) 분리
 
