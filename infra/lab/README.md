@@ -1,6 +1,6 @@
 # Saltation VMware Lab (`x86_64` Native, Docker-Free)
 
-Multi-VM `x86_64` deployment of Saltation on a Windows host running VMware Workstation Pro using [`win-vmware-lab`](https://github.com/naelonambul/win-vmware-lab) (Windows PowerShell 5.1 + Terraform `elsudano/vmworkstation` via `vmrest` + dedicated Linux Ansible controller VM `lab-controller` on Bridged LAN `VMnet0`), running every component natively without Docker.
+Deploy Saltation without Docker on bridged Windows VMware Workstation guests with [win-vmware-lab](https://github.com/naelonambul/win-vmware-lab). The lab uses PowerShell 5.1, Terraform `elsudano/vmworkstation` via `vmrest`, and the Linux Ansible controller `lab-controller`.
 
 ## Topology (5 VMs, 14 vCPU / 20 GB RAM)
 
@@ -18,13 +18,11 @@ Every VM attaches a Bridged NIC on `VMnet0` with a non-overlapping static LAN IP
 
 ## Prerequisites
 
-1. A Windows `x86_64` host prepared with [`win-vmware-lab`](https://github.com/naelonambul/win-vmware-lab):
-   - Preflight passes: `.\lab.cmd network`, `.\windows\setup.cmd Status -Json`, and `.\lab.cmd status` (exit `0`).
-   - Base VMs prepared for both `ubuntu-24.04` and `oraclelinux-8`, plus `lab-controller` running (`.\lab.cmd setup --image ubuntu-24.04` and `.\lab.cmd setup --image oraclelinux-8`).
-2. The owner-downloaded Oracle Database 19c EE x86-64 RPM (`oracle-database-ee-19c-1.0-1.x86_64.rpm`) obtained under the Oracle Technology Network (OTN) developer license. Never commit this file.
-3. A local, untracked secrets file inside **`lab-controller`** (`~/.config/saltation-lab/secrets.yml`, `chmod 600`), matching the keys in [secrets.yml.example](secrets.yml.example). Because `.\lab.cmd configure` runs `ansible-playbook` inside `lab-controller` as user `lab`, `lookup('env', 'HOME')/.config/saltation-lab/secrets.yml` resolves on `lab-controller`. Set `sim_token` and `internal_token` to distinct quoted random hex strings. The bank and generator smoke test use these credentials on port 8080. Set `core_rpc_token` and `core_product_signing_key` to distinct quoted random hex strings in that file. Both bank units use `core_rpc_token` as `SALTATION_CORE_RPC_TOKEN` to authenticate loopback RPC calls and `core_product_signing_key` as `SALTATION_CORE_PRODUCT_SIGNING_KEY` to sign and verify product movements; in split-role mode, both `saltation-bank-core.service` (`/core/v1/healthz` with `X-Core-Token`) and `saltation-bank.service` (`/readyz`) fail closed with `503` if `SALTATION_CORE_PRODUCT_SIGNING_KEY` is missing or blank.
+1. A Windows x86-64 host with `win-vmware-lab`, prepared `ubuntu-24.04` and `oraclelinux-8` bases (`lab.cmd setup --image <image>`), and a running `lab-controller`. The preflight below must pass.
+2. The owner-downloaded Oracle 19c EE RPM (`oracle-database-ee-19c-1.0-1.x86_64.rpm`) under the OTN developer license. Keep it untracked.
+3. On `lab-controller`, as the `lab` user, create `~/.config/saltation-lab/secrets.yml` with mode `600` and the keys from [secrets.yml.example](secrets.yml.example). Use distinct quoted random hex strings for `sim_token`, `internal_token`, `core_rpc_token`, and `core_product_signing_key`. The first two authenticate Bank and generator smoke requests on port 8080. The Bank units use the other two for loopback RPC authentication and signing product movements. Keep the signing key stable on redeploy.
 
-> **Template note:** `win-vmware-lab` uses JSON (`vms.tfvars.example.json`). The older HCL `vms.tfvars.example` is retained for reference only.
+Use `vms.tfvars.example.json` for VMware. The HCL example is archival.
 
 ## Step 1: Provision and Boot All 5 VMs (`win-vmware-lab`)
 
@@ -49,7 +47,7 @@ Copy-Item <path-to-saltation>\infra\lab\vms.tfvars.example.json .\vms.tfvars.jso
 .\lab.cmd check
 ```
 
-> **Note on `saltation-oracle` disk space:** `vms.tfvars.example.json` allocates `45 GB` (`disk_gb: 45`) to `saltation-oracle` for Oracle 19c EE + smoke and backfill headroom.
+The example gives Oracle 45 GB for Oracle 19c EE, smoke tests, and backfill.
 
 ## Step 2: Deploy MongoDB, Bank (Rust), Web (nginx), and Generator
 
@@ -79,12 +77,12 @@ scp -B -i "$pdir\id_ed25519" `
 .\lab.cmd configure <path-to-saltation>\infra\lab\ansible\wire-and-smoke.yml
 ```
 
-`wire-and-smoke.yml` discovers each VM's Bridged LAN IP from Ansible facts (falling back to `ansible_host`, overridable via `-e oracle_lan_ip=... -e mongo_lan_ip=... -e bank_lan_ip=... -e web_lan_ip=...`). On `saltation-bank`, both units run `/usr/local/bin/bank`:
+`wire-and-smoke.yml` discovers bridged IPs from facts, falls back to `ansible_host`, and accepts `oracle_lan_ip`, `mongo_lan_ip`, `bank_lan_ip`, and `web_lan_ip` overrides. Both units run `/usr/local/bin/bank`.
 
-- `saltation-bank-core.service` runs first with `SALTATION_ROLE=core`. It applies Oracle migrations, handles rollover, runs the single MongoDB outbox relay, serves metrics on `127.0.0.1:9101`, and writes logs to `/var/log/saltation-core`. The playbook checks `http://127.0.0.1:8082/core/v1/healthz` with the `X-Core-Token` header (which returns `503` if `SALTATION_CORE_PRODUCT_SIGNING_KEY` is missing or blank).
-- `saltation-bank.service` depends on the core unit and runs with `SALTATION_ROLE=service`. It calls Core RPC over loopback, uses `SALTATION_CORS_ORIGINS` for `saltation-web`, serves metrics on `:9100`, and writes logs to `/var/log/saltation`. (In Docker Compose deployments, Alloy and Prometheus similarly separate Service and Core telemetry under `job="bank"` and `job="bank-core"`.)
+- `saltation-bank-core.service` (`SALTATION_ROLE=core`) handles Oracle migrations, rollover, and the sole MongoDB outbox relay. Logs are in `/var/log/saltation-core`; metrics listen on `127.0.0.1:9101`.
+- `saltation-bank.service` (`SALTATION_ROLE=service`) depends on Core, calls it via loopback, and sets `SALTATION_CORS_ORIGINS` for the web VM. Logs are in `/var/log/saltation`; metrics listen on `:9100`. Compose telemetry uses jobs `bank` and `bank-core`.
 
-Before the smoke test, the playbook checks service readiness at `:8080/readyz`, both metrics endpoints at `:9100/metrics` and `:9101/metrics` on the bank VM, and web health at `saltation-web:8088/healthz`. It also verifies that `saltation-gen` cannot reach Core RPC (`:8082`) or Core metrics (`:9101`) on the bank VM's LAN IP. The smoke test seeds 20 customers and 5 counterparties from `saltation-gen`, switches the simulated clock to `live`, drives transfers, and verifies delivered `bank_logs.events` and `truth.labels` counts on `saltation-mongo`.
+HTTP 503 from Core health or Service readiness on a fresh install can mean `SALTATION_CORE_PRODUCT_SIGNING_KEY` is blank. Check that the protected `core_product_signing_key` is set without printing it. Supply it and rerun the playbook. Verify `127.0.0.1:8082/core/v1/healthz` with `X-Core-Token`, `:8080/readyz`, both metrics endpoints, and `saltation-web:8088/healthz`. The playbook also checks that the generator cannot reach Core RPC or metrics on the Bank LAN address, seeds 20 customers and 5 counterparties, switches the clock to `live`, drives transfers, and verifies MongoDB `bank_logs.events` and `truth.labels` counts.
 
 To roll an upgraded `saltation-bank` VM back to single-service `SALTATION_ROLE=all`, stop and disable `saltation-bank-core.service`, remove `/etc/systemd/system/saltation-bank-core.service` and `/etc/saltation-bank-core.env`, and run `systemctl daemon-reload` before reapplying the previous playbook so two outbox relays cannot run together.
 
@@ -100,7 +98,9 @@ Set these keys as single-line YAML strings in the private `~/.config/saltation-l
 - `rustfs_access_key` and `rustfs_secret_key` authenticate RustFS clients, including bootstrap and the sink. Update the Lakekeeper warehouse's stored S3 credential when rotating these keys.
 - `lakekeeper_pg_password` authenticates Lakekeeper to its PostgreSQL role. Keep `lakekeeper_pg_encryption_key` stable across redeployments that reuse the catalog database.
 
-PostgreSQL 16 listens on `127.0.0.1:5432` inside the Lakehouse VM. Before starting RustFS and Lakekeeper, the playbook activates and verifies a persistent nftables allowlist on the `lake` host. It permits SSH on TCP `22` and limits TCP `9000` (RustFS), `8181` (Lakekeeper), and `9102` (metrics) to loopback and the `iggy` hosts' `ansible_host` IPs. An unlisted `lab-controller` keeps SSH access without gaining access to those three service ports; pass `lakehouse_allowed_cidrs` only for additional trusted addresses or CIDRs that explicitly need access. Set `lakehouse_allowed_sources` to the Iggy VMs' service-traffic IPs if those differ from their inventory IPs. The RustFS console, table-catalog credential vending, and scanner are disabled. Lakekeeper handles Iceberg catalog operations, and the connectors HTTP API is disabled. [RustFS 1.0.7](https://github.com/rustfs/rustfs/releases/tag/1.0.7) · [Lakekeeper v0.15.1](https://github.com/lakekeeper/lakekeeper/releases/tag/v0.15.1)
+PostgreSQL 16 binds to `127.0.0.1:5432`. Before starting RustFS and Lakekeeper, `lakehouse.yml` verifies a persistent nftables allowlist. SSH remains reachable from the LAN, including from controllers excluded from the service allowlist. TCP `9000`, `8181`, and `9102` accept loopback and Iggy inventory addresses. Override service addresses via `lakehouse_allowed_sources` and grant additional hosts via `lakehouse_allowed_cidrs`. After a DHCP lease change, refresh those values and `lake_lan_ip` from the live inventory before reapplying Lakehouse and Sail. RustFS console, catalog credential vending, scanner, and the connectors HTTP API are disabled. [RustFS 1.0.7](https://github.com/rustfs/rustfs/releases/tag/1.0.7) · [Lakekeeper v0.15.1](https://github.com/lakekeeper/lakekeeper/releases/tag/v0.15.1)
+
+If Ansible Core 2.16 rejects a mapping as command `stdin` at **Verify the live Lakehouse allowlist sources**, use `{{ lakehouse_firewall_sources.stdout | from_json | to_json }}` for that task's `stdin` in the staged playbook. Keep the live nftables check and rerun the probes below.
 
 ### Deploy
 
@@ -194,13 +194,15 @@ foreach ($project in 'pipelines', 'ml') {
 .\lab.cmd configure (Join-Path $sailStage 'sail.yml')
 ```
 
-The playbook defaults to the Lakehouse VM's `ansible_host`. If you set `lake_lan_ip` during Stage 10 deployment, pass the same override to `sail.yml`. The playbook reads the RustFS keys from the private lab secrets file and writes root-only job environments. Each wrapper starts its own systemd scope with a `2G` memory cap by default. Set `sail_memory_max` at deployment to override that cap.
+Pass the same `lake_lan_ip` override to `sail.yml` if used for Lakehouse. Sail reads the private RustFS keys, writes root-only job environments, and runs each job in its own systemd scope. The default memory cap is `2G` and can be changed with `sail_memory_max`.
 
-On the Sail VM, run `sudo saltation-pipelines` after Bronze has data. Run `saltation-pipelines` as a single serialized writer against the `lake` host. Set `AI_READY_SNAPSHOT_ID` to its emitted `ai_ready_snapshot_id` and `MODEL_VERSION` to the version to archive, then launch ML.
+After Bronze has data, run `sudo saltation-pipelines` as a single writer. Use its emitted `ai_ready_snapshot_id` for ML.
 
 ```bash
 sudo saltation-ml --snapshot-id "${AI_READY_SNAPSHOT_ID:?}" --model-version "${MODEL_VERSION:?}"
 ```
+
+For a downstream-only fixture, seed Bronze directly, check AI Ready rows, and read back the snapshot's ML artifact. If an Iggy alias stands in for the Sail address in the firewall source list, limit the fixture play to `localhost,lake,sail` to avoid running Iggy tasks on Sail. A direct Bronze fixture covers Sail and ML; test the Iggy connector separately.
 
 ## Step 5: Graceful Shutdown and Cleanup
 
@@ -215,9 +217,17 @@ With the optional tiers running, shut down the Iggy VMs after stopping the bank 
 # .\lab.cmd destroy --confirm=saltation-bank,saltation-gen,saltation-mongo,saltation-oracle,saltation-web --dry-run
 ```
 
+## Classic deployment and shutdown
+
+Stage `classic-service-facts.yml` and `classic/` with the entry playbook. Keep a reachable Bank guest in inventory for Kafka's source allowlist. Its service can stay stopped for a storage-only check.
+
+Check a replicated Kafka produce/consume round trip, a file with three live HDFS replicas, and stable Kafka and HDFS IDs across reapply. Verify a Spark job on YARN reaches completion with an application ID and registered executors. Hadoop MapReduce remains unverified after an ApplicationMaster startup failure.
+
+Stop writers and compute jobs before Kafka. Check `Result`, `ExecMainStatus`, and the journal on each broker even if VMware reports power off. The rebuild saw two broker exit-code failures and one stop timeout. On restart, check the existing cluster ID, quorum, in-sync replicas, and produce/consume before admitting writers.
+
 ## Native x86 CPU and Stack Calibration
 
-Start from the Windows `win-vmware-lab` host directory. Run `.\lab.cmd network`, `.\windows\setup.cmd Status -Json`, and `.\lab.cmd status` to inspect power, bridge state, and `vmrest`. Terraform manages VMware Workstation through loopback `vmrest`, and `lab-controller` connects to each guest with pinned Ed25519 host keys. Keep unrelated VMs powered off during calibration runs.
+From the Windows lab directory, check power, bridge, and `vmrest` as in Step 1. The controller connects to each guest with pinned Ed25519 keys. Keep unrelated guests off.
 
 Record guest vCPU and memory from `vms.tfvars.json`/`vmrest`, guest `cpu.max` and `cpu.stat` for workload cgroups, service health, and the Git revision or binary digest. Measure Windows available memory and paging before and during the run, accounting for each powered VMware guest and `lab-controller`.
 
