@@ -550,6 +550,23 @@
         "bash",
         "docker"
       ]
+    },
+    {
+      "id": "text-policy",
+      "group": "core",
+      "argv": [
+        "python3",
+        "scripts/policy.py"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 60,
+      "paths": [
+        "**"
+      ],
+      "requires": [
+        "python3",
+        "git"
+      ]
     }
   ],
   "gates": {
@@ -562,15 +579,14 @@
     "comments": "comment-ratchet"
   },
   "template": {
-    "commit": "f40b5e90172501f9d61f145ed43eda20b1a3a66e",
-    "digest": "sha256:e1755ddefa1eefaf46f62fc6ec4a4f4cea1c6c373f04ddda86a66e63160eea5a",
+    "commit": "5a0124677e754c862deb098c470fe2256c583adf",
     "carried": [
-      "changes/README.md",
       "scripts/repo.py",
       "scripts/tests/test_status.py",
       "scripts/tests/test_upgrade.py",
       "scripts/tests/test_verify.py",
       "scripts/tests/test_workflow.py"
-    ]
+    ],
+    "digest": "sha256:58f67470ffa483ffaea11b5d57ec6bbe85d6dd0e84f6b0fc62005f4999b88e08"
   }
 }

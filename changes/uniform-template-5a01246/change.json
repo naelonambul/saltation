@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "id": "uniform-template-5a01246",
+  "kind": "repository",
+  "title": "Apply the unified template and restore product verification",
+  "base": {
+    "ref": "main",
+    "commit": "d17633fc2a777f94b9c2c5f0b6e0c20a6d1c8d52"
+  },
+  "baseline": {},
+  "write_scope": [
+    ".agents/skills/change-execution/SKILL.md",
+    ".agents/skills/repository-quality/SKILL.md",
+    ".agents/skills/sdlc-artifacts/SKILL.md",
+    ".agents/skills/template-upgrade/SKILL.md",
+    ".agents/skills/template-upgrade/references/migrations.md",
+    ".agents/skills/template-upgrade/references/owned-files.txt",
+    ".agents/skills/verification-map/SKILL.md",
+    ".claude/skills/change-execution",
+    ".claude/skills/repository-quality",
+    ".claude/skills/sdlc-artifacts",
+    ".claude/skills/template-upgrade",
+    ".claude/skills/verification-map",
+    ".github/main-protection.json",
+    ".github/pull_request_template.md",
+    ".github/workflows/repository.yml",
+    "AGENTS.md",
+    "REVIEW.md",
+    "changes/README.md",
+    "changes/_template/plan.md",
+    "checks.json",
+    "scripts/README.md",
+    "scripts/contracts.py",
+    "scripts/eval/__init__.py",
+    "scripts/eval/harness.py",
+    "scripts/eval/probes.py",
+    "scripts/eval/protocol.json",
+    "scripts/eval/scorecard.schema.json",
+    "scripts/hooks/README.md",
+    "scripts/hooks/guard.py",
+    "scripts/policy.py",
+    "scripts/repo.py",
+    "scripts/tests/test_ablation.py",
+    "scripts/tests/test_audit_regressions.py",
+    "scripts/tests/test_contracts.py",
+    "scripts/tests/test_synthesis.py",
+    "scripts/tests/test_text_policy.py",
+    "scripts/text-policy.json"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:de662744576fb2f73117c30d1f3995fe5cbe7e2597f4dbe8ff3cf5af64e525ed",
+      "by": "naelonambul",
+      "at": "2026-12-05T08:22:59Z",
+      "write_scope_sha256": "sha256:20e9c4ab3df3014fb5925967ae525bfc45286a06fdc47d9c8b298808c7ef8539"
+    }
+  ]
+}

@@ -1,17 +1,11 @@
-# Saltation Agent Instructions
+# Repository Agent Instructions
 
-Hard rules are enforced by `scripts/repo.py`, `scripts/ops/check_policy_rules.py`, `scripts/tests/test_comments.py`, and CI. Only irreducible judgment calls live here.
+Surface conflicts with the owner's decisions or approved intent, specification and plan; do not silently resolve them by changing the authority. Do not invent approval, identity, verification or platform-support claims.
 
-## Authority & Safety
+Preserve pre-existing work and shared resources when ownership, current use or deletion impact is uncertain. Obtain the owner's decision before an irreversible action whose consequences are unclear.
 
-- Explicit human owner decisions are final. Never silently resolve a contradiction by overriding `intent.md` or `spec.md`; surface conflicts to the owner.
-- Never self-approve change artifacts (`repo.py approve` is owner-only) and never weaken tests, lints, type checks, or security checks to make validation pass.
-- Do not force-push, rewrite shared history, or push without explicit approval. Use the agent identity (`agent-git`/`agent-gh`), never owner credentials.
-- Do not delete, overwrite, or re-ignore pre-existing local files without establishing their origin first.
+Choose the smallest change and native toolchain that meet the approved need. Do not weaken an oracle to make a result pass. Judge whether the tests prove the intended behavior, not merely whether they are green.
 
-## Saltation Invariants
+Use independent review for material security, persistence, concurrency, public-interface or verification changes. The owner decides product ambiguity, acceptable residual risk and merge authorization; local checks cannot authenticate that decision.
 
-- All `scripts/**/*.py` files must be comment-free and docstring-free (except `#!/usr/bin/env python3` on mode `100755`). Encode durable facts in names, assertions, tests, or checks.
-- Keep Rust crate dependencies one-way (`app -> features -> shared`; no cross-feature imports in `bank/src/` or `bank/crates/{common,core,service}/src/`).
-- Never commit measured Oracle Database performance numbers (OTN license). Raw captures stay in ignored `.evidence/`.
-- Before reporting done, run affected unit tests, `python3 scripts/ops/check_policy_rules.py`, `python3 scripts/repo.py status --change <id>`, and `oracle_pr_route.py` + `repo.py verify` (`--full` unless `docs-only`). Report exact commands and results; `blocked` is never pass.
+For completion, run `python3 scripts/oracle_pr_route.py --local-change <id>` and use `repo.py verify --full` unless the route is `docs-only`. Report the route and verification result.

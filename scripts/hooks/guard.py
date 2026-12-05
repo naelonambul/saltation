@@ -66,6 +66,7 @@ def is_merged(root: Path, change_id: str) -> bool:
 
 
 def relative_path(root: Path, path: str) -> str | None:
+    root = root.resolve()
     raw = Path(path)
     absolute = raw if raw.is_absolute() else root / raw
     resolved = Path(os.path.realpath(absolute))
@@ -100,7 +101,7 @@ def decide_path(root: Path, path: str, proposed: str | None) -> tuple[str, str]:
 
     if rel in ("intent.md", "spec.md"):
         return decision(DENY, "root-baseline: edit the change-local copy; once approved it replaces the root whole, in the change's pull request")
-    if parts[0] == "changes" and len(parts) >= 3 and is_merged(root, parts[1]):
+    if parts[0] == "changes" and len(parts) >= 2 and is_merged(root, parts[1]):
         return decision(DENY, "merged-packet: the packet is merged on the baseline branch; record follow-up work as a new change")
     if len(parts) == 3 and parts[0] == "changes" and parts[2] == "change.json":
         approvals_reason = "change-approvals: approvals are recorded by repo.py approve, by the owner"
@@ -195,24 +196,45 @@ def names_packet_file(token: str) -> bool:
     return bool(PACKET_FILE.search(token))
 
 
-def packet_write(tokens: list[str]) -> bool:
+def operands(args: list[str]) -> list[str]:
+    return [arg for arg in args if arg != "--" and not arg.startswith("-")]
+
+
+def write_targets(tokens: list[str]) -> list[str]:
+    out = []
     for i, token in enumerate(tokens):
-        if is_operator(token) and ">" in token and i + 1 < len(tokens) and names_packet_file(tokens[i + 1]):
-            return True
+        if is_operator(token) and ">" in token and "<" not in token and i + 1 < len(tokens) and not is_operator(tokens[i + 1]):
+            out.append(tokens[i + 1])
     for segment in split_segments(tokens):
         cmd, args = posixpath.basename(segment[0]), segment[1:]
-        if cmd == "tee" and any(names_packet_file(a) for a in args):
-            return True
-        if cmd == "sed" and any(a == "--in-place" or (a.startswith("-") and not a.startswith("--") and "i" in a) for a in args):
-            if any(names_packet_file(a) for a in args):
-                return True
-        if cmd == "rm" and any(names_packet_file(a) for a in args):
-            return True
-        if cmd in ("mv", "cp") and args and names_packet_file(args[-1]):
-            return True
-        if cmd in ("python", "python3") and "-c" in args and any(names_packet_file(a) or "change.json" in a for a in args):
-            return True
-    return False
+        values = operands(args)
+        if cmd == "tee":
+            out.extend(values)
+        if cmd in ("sed", "perl") and any(a == "--in-place" or a.startswith("--in-place=") or (a.startswith("-") and not a.startswith("--") and "i" in a) for a in args):
+            out.extend(values)
+        if cmd in ("rm", "unlink", "touch", "truncate", "chmod", "chown"):
+            out.extend(values)
+        if cmd == "mv":
+            out.extend(values)
+        if cmd in ("cp", "mv", "install", "ln") and values:
+            directory = next((a.split("=", 1)[1] for a in args if a.startswith("--target-directory=")), None)
+            for index, arg in enumerate(args[:-1]):
+                if arg in ("-t", "--target-directory"):
+                    directory = args[index + 1]
+            destination = directory or values[-1]
+            out.append(destination)
+            sources = [value for value in values if value != destination] if directory else values[:-1]
+            out.extend(posixpath.join(destination, posixpath.basename(source)) for source in sources)
+        if cmd == "dd":
+            out.extend(a[3:] for a in args if a.startswith("of=") and len(a) > 3)
+        if cmd in ("python", "python3") and "-c" in args:
+            for arg in args:
+                out.extend(re.findall(r"(?:[A-Za-z]:)?[^\s'\"]*(?:intent\.md|spec\.md|changes/[^\s'\"]+)", arg))
+    return list(dict.fromkeys(out))
+
+
+def packet_write(tokens: list[str]) -> bool:
+    return any(names_packet_file(target) for target in write_targets(tokens))
 
 
 def git_invocation(segment: list[str]) -> tuple[str, list[str]] | None:
@@ -282,7 +304,7 @@ def shell_script(segment: list[str]) -> str | None:
     return None
 
 
-def decide_command(command: str, depth: int = 0) -> tuple[str, str]:
+def decide_command(command: str, root: Path | None = None, cwd: str | None = None, depth: int = 0) -> tuple[str, str]:
     tokens = tokenize(command)
     segments = split_segments(tokens)
     for segment in segments:
@@ -293,14 +315,29 @@ def decide_command(command: str, depth: int = 0) -> tuple[str, str]:
                 return decision(ASK, f"{rule}: history rewrite or destructive git command; the human confirms")
         if APPROVE.search(" ".join(segment)) and any(a.endswith("repo.py") for a in segment):
             return decision(ASK, "approve: approvals are recorded by the owner; the human confirms")
-    if packet_write(tokens):
-        return decision(ASK, "packet-write: shell write to change.json; the human confirms")
-    if depth < 3:
+    locations = [Path(cwd or root)] if root is not None else [None]
+    if root is not None:
         for segment in segments:
-            if posixpath.basename(segment[0]) in SHELLS:
-                script = shell_script(segment)
-                if script:
-                    nested = decide_command(script, depth + 1)
+            if posixpath.basename(segment[0]) == "cd" and len(segment) == 2:
+                locations = list(dict.fromkeys(locations + [Path(segment[1]) if Path(segment[1]).is_absolute() else base / segment[1] for base in locations]))
+                if len(locations) > 8:
+                    return decision(ASK, "shell-cwd: possible working directories exceed the inspection budget; the human confirms")
+        for target in write_targets(tokens):
+            for location in locations:
+                candidate = str(Path(target) if Path(target).is_absolute() else location / target)
+                kind, reason = decide_path(root, candidate, None)
+                if kind == DENY:
+                    return decision(ASK, f"protected-write: {reason}; the human confirms")
+    elif packet_write(tokens):
+        return decision(ASK, "packet-write: shell write to change.json; the human confirms")
+    for segment in segments:
+        if posixpath.basename(segment[0]) in SHELLS:
+            script = shell_script(segment)
+            if script:
+                if depth >= 3:
+                    return decision(ASK, "shell-depth: nested shell exceeds the inspection budget; the human confirms")
+                for location in locations:
+                    nested = decide_command(script, root, str(location) if location is not None else cwd, depth + 1)
                     if nested[0] != ALLOW:
                         return nested
     return decision(ALLOW)
@@ -333,7 +370,7 @@ def claude_decision(payload: dict) -> tuple[str, str]:
 
     if tool == "Bash":
         command = tool_input.get("command")
-        return decide_command(command) if isinstance(command, str) else decision(ALLOW)
+        return decide_command(command, root, cwd) if isinstance(command, str) else decision(ALLOW)
     if mcp_edit:
         paths = [tool_input[k] for k in MCP_PATH_KEYS if isinstance(tool_input.get(k), str) and tool_input[k]]
         return decide_path(root, paths[0], None) if paths else decision(ALLOW)
@@ -390,6 +427,15 @@ def run_claude() -> int:
     return 0
 
 
+def rules_data() -> dict:
+    return {
+        "schema": 1,
+        "decisions": EXIT,
+        "paths": ["root-baseline", "merged-packet", "change-approvals", "change-scope"],
+        "commands": ["force-push", "push-delete", "reset-hard", "clean-force", "branch-delete", "checkout-discard", "restore-discard", "rebase", "commit-amend", "filter-branch", "approve", "protected-write", "packet-write", "shell-depth", "shell-cwd"],
+    }
+
+
 def emit(result: tuple[str, str]) -> int:
     kind, reason = result
     print(json.dumps({"decision": kind, "reason": reason}))
@@ -405,17 +451,21 @@ def main(argv: list[str]) -> int:
     p_command = sub.add_parser("command", help="decide a shell command")
     p_command.add_argument("command")
     sub.add_parser("claude", help="Claude Code PreToolUse hook on stdin")
+    sub.add_parser("rules", help="print the executable guard rule identifiers")
     args = parser.parse_args(argv)
 
     if args.mode == "claude":
         return run_claude()
+    if args.mode == "rules":
+        print(json.dumps(rules_data(), indent=2))
+        return 0
 
     root = find_root(os.getcwd())
     if root is None:
         print("guard: no git repository found; allowing", file=sys.stderr)
         return emit(decision(ALLOW, "no repository"))
     if args.mode == "command":
-        return emit(decide_command(args.command))
+        return emit(decide_command(args.command, root, os.getcwd()))
 
     proposed = None
     if args.proposed == "-":

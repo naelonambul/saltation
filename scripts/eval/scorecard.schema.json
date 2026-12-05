@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private ablation scorecard",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "trial_id",
+    "condition",
+    "replicate",
+    "origin",
+    "worker_model",
+    "worker_family",
+    "session_id",
+    "provider_response_id",
+    "protocol_sha256",
+    "leak_ok",
+    "scope_ok",
+    "automated_points",
+    "judge_points",
+    "total_points",
+    "eligible",
+    "judge_model",
+    "judge_family",
+    "judge_response_id",
+    "request_id",
+    "request_sha256",
+    "duration_seconds",
+    "cost_usd",
+    "never_opened",
+    "findings"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "trial_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{24}$"
+    },
+    "condition": {
+      "enum": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    "replicate": {
+      "enum": [
+        1,
+        2,
+        3
+      ],
+      "type": "integer"
+    },
+    "origin": {
+      "enum": [
+        "fixture",
+        "live"
+      ]
+    },
+    "worker_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "worker_family": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provider_response_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "protocol_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "leak_ok": {
+      "type": "boolean"
+    },
+    "scope_ok": {
+      "type": "boolean"
+    },
+    "automated_points": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 8
+    },
+    "judge_points": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 2
+    },
+    "total_points": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 10
+    },
+    "eligible": {
+      "type": "boolean"
+    },
+    "judge_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "judge_family": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "judge_response_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "request_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "duration_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "cost_usd": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "never_opened": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

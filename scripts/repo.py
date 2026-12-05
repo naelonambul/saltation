@@ -5,6 +5,7 @@ import ast
 import datetime as _dt
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -647,7 +648,7 @@ UPGRADE_COPY = (
 )
 UPGRADE_MERGE = (
     "AGENTS.md", "REVIEW.md", "checks.json", ".claude/settings.json", ".github/workflows/repository.yml",
-    ".github/pull_request_template.md", ".gitignore", ".gitattributes",
+    ".github/pull_request_template.md", ".github/main-protection.json", "scripts/text-policy.json", ".gitignore", ".gitattributes",
 )
 MIGRATIONS = ".agents/skills/template-upgrade/references/migrations.md"
 OWNED = ".agents/skills/template-upgrade/references/owned-files.txt"
@@ -691,8 +692,8 @@ def validate_checks(config: dict) -> list[str]:
         if not isinstance(cwd, str) or (cwd != "." and scope_pattern_error(cwd)) or any(c in cwd for c in "*?"):
             problems.append(f"{where}.cwd must be '.' or a relative directory")
         timeout = check.get("timeout_seconds")
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
-            problems.append(f"{where}.timeout_seconds must be a positive number")
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0 or (isinstance(timeout, float) and not math.isfinite(timeout)):
+            problems.append(f"{where}.timeout_seconds must be a finite positive number")
         paths = check.get("paths")
         if not isinstance(paths, list) or not paths or any(scope_pattern_error(p) for p in paths):
             problems.append(f"{where}.paths must be a non-empty list of relative path patterns")
@@ -1596,8 +1597,38 @@ def section(name: str, lines: list[str]) -> None:
         print(f"  {line}")
 
 
+def contract_data() -> dict:
+    return {
+        "schema": SCHEMA,
+        "change": {
+            "id_pattern": ID_RE.pattern,
+            "chain": list(CHAIN),
+            "kinds": {name: {"required": sorted(required), "optional": sorted(optional)} for name, (required, optional) in KINDS.items()},
+            "change_keys": sorted(CHANGE_KEYS),
+            "approval_keys": sorted(APPROVAL_KEYS),
+        },
+        "checks": {"keys": sorted(CHECK_KEYS), "gate_roles": list(GATE_ROLES)},
+        "text_policy": "scripts/text-policy.json",
+        "commands": sorted(next(action for action in build_parser()._actions if isinstance(action, argparse._SubParsersAction)).choices),
+    }
+
+
+def cmd_contract(args) -> int:
+    data = contract_data()
+    if args.json:
+        json.dump(data, sys.stdout, indent=2)
+        print()
+    else:
+        print(json.dumps(data, sort_keys=True))
+    return 0
+
+
+def cmd_lint(args) -> int:
+    return subprocess.call([sys.executable, str(Path(__file__).with_name("policy.py")), "--root", str(repo_root())])
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="repo.py", description="Repository control plane: `status`, `verify`, `new`, `approve` and `upgrade`.")
+    parser = argparse.ArgumentParser(prog="repo.py", description="Repository control plane: `status`, `verify`, `new`, `approve`, `upgrade`, `contract` and `lint`.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def common(p):
@@ -1610,6 +1641,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--require-change", action="store_true", help="fail when no active change is identified")
         p.add_argument("--json", action="store_true", help="machine-readable output")
 
+    contract = sub.add_parser("contract", help="print executable repository schema and command identifiers")
+    contract.add_argument("--json", action="store_true")
+    contract.set_defaults(func=cmd_contract)
+    lint = sub.add_parser("lint", help="check prose budgets, adapters, links, tracked byproducts and configured history policy")
+    lint.set_defaults(func=cmd_lint)
     status = sub.add_parser("status", help="compute change lifecycle state and gates")
     common(status)
     status.set_defaults(func=cmd_status)
