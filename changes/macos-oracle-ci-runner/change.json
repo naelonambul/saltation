@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "macos-oracle-ci-runner",
+  "kind": "repository",
+  "title": "Route Oracle CI and weekly-fresh workflows to macOS ARM64 Mac mini runner",
+  "base": {
+    "ref": "main",
+    "commit": "7c86f3e94a7084d614cdd88a166eb97a708ab54d"
+  },
+  "baseline": {},
+  "write_scope": [
+    ".github/workflows/repository.yml",
+    ".github/workflows/weekly-fresh.yml",
+    "scripts/tests/test_workflow.py"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:2af74a975ba835138573b97507cd1e138a4fa6b3b902b9dab73e5e6e8a881b73",
+      "by": "owner",
+      "at": "2026-12-04T23:33:13Z",
+      "write_scope_sha256": "sha256:f690c799bf631b740b58065654cad343210f21810d95a1835a944000247ba81a"
+    }
+  ]
+}

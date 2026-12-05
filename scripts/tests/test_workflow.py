@@ -124,7 +124,7 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertIn('python3 -Es "$base_dir/scripts/repo.py" status $REPO_ARGS', status)
         self.assertIn("needs: [status, identity, control-plane-tests]", oracle)
         docs_only = "needs.status.outputs.verification_mode == 'docs-only'"
-        self.assertIn(docs_only + """ && '["ubuntu-latest"]' || '["self-hosted","linux","ARM64","saltation-oracle"]'""", oracle)
+        self.assertIn(docs_only + """ && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]'""", oracle)
         self.assertIn(docs_only + " && 'docs-only' || 'full'", oracle)
         self.assertIn("github.event.pull_request.base.sha || github.event.before", self.text)
         self.assertIn("github.event.pull_request.head.sha || github.sha", self.text)

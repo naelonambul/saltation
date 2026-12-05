@@ -190,21 +190,31 @@ jobs:
       - if: needs.status.outputs.verification_mode != 'docs-only'
         run: python3 scripts/repo.py verify $REPO_ARGS --full --group python
 
-  # Allocate OCI only when the Oracle check group applies and trusted gates pass.
+  # Allocate the self-hosted Mac mini Oracle runner only when the Oracle check group applies and trusted gates pass.
   oracle:
     needs: [status, identity, control-plane-tests]
-    runs-on: ${{ fromJSON(needs.status.outputs.verification_mode == 'docs-only' && '["ubuntu-latest"]' || '["self-hosted","linux","ARM64","saltation-oracle"]') }}
+    runs-on: ${{ fromJSON(needs.status.outputs.verification_mode == 'docs-only' && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]') }}
     timeout-minutes: 120
     env:
       ORACLE_MODE: ${{ needs.status.outputs.verification_mode == 'docs-only' && 'docs-only' || 'full' }}
+      CARGO_BUILD_JOBS: "1"
+      DOCKER_CONTEXT: colima
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: env.ORACLE_MODE == 'docs-only'
         with:
           python-version: "3.14"
+      - name: Expose macOS CI tools
+        if: env.ORACLE_MODE == 'full'
+        shell: bash
+        run: |
+          test -x /opt/homebrew/opt/coreutils/libexec/gnubin/timeout
+          python3 --version
+          printf '%s\n' /opt/homebrew/opt/coreutils/libexec/gnubin >> "$GITHUB_PATH"
       - name: Write PR body
         if: github.event_name == 'pull_request'
         env:
