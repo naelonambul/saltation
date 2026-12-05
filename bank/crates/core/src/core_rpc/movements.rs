@@ -226,12 +226,6 @@ fn attempt(
             .codes(code, Some(bank_code))
             .payload(payload),
     )?;
-    outbox::record(
-        s,
-        &Event::for_request(&c.ctx, "request.completed", c.now, "PRODUCT", result)
-            .codes(code, Some(bank_code))
-            .payload(json!({"request_type":"PRODUCT_MOVEMENT","http_status":200})),
-    )?;
     s.commit()?;
     Ok(Some(MovementResponse {
         record,

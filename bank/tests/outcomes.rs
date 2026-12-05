@@ -987,11 +987,68 @@ fn contract_operations() -> BTreeSet<(String, String)> {
     operations
 }
 
+async fn product_outcomes(api: &Api) {
+    for (opening, expected) in [(100_000, StatusCode::OK), (0, StatusCode::CONFLICT)] {
+        let customer = customer(api, opening).await;
+        let body = json!({
+            "idempotency_key": new_id(),
+            "linked_account_no": customer.account,
+            "product_code": "LIFE",
+            "monthly_premium": 40_000,
+            "coverage_limit": 1_000_000,
+            "term_months": 12
+        });
+        for replay in [false, true] {
+            let id = new_id();
+            let (status, response) = call(
+                &api.public,
+                "POST",
+                "/insurance/v1/policies",
+                &id,
+                Some(&customer.token),
+                Some(body.clone()),
+            )
+            .await;
+            assert_eq!(status, expected, "{response}");
+            let completion =
+                assert_completion(api, &id, "POST", "/insurance/v1/policies", expected).await;
+            assert_eq!(completion["rsp_code"], response["rsp_code"]);
+            assert_eq!(completion["bank_rsp_code"], response["bank_rsp_code"]);
+            let all = related(api, &id).await;
+            let movements: Vec<_> = all
+                .iter()
+                .filter(|event| event["event_type"] == "product.movement")
+                .collect();
+            assert_eq!(movements.len(), usize::from(!replay), "{all:?}");
+            if !replay && expected == StatusCode::CONFLICT {
+                assert_eq!(movements[0]["outcome"], "rejected");
+            }
+        }
+        for endpoint in ["/mydata/v1/institutions", "/mydata/v1/accounts"] {
+            let id = new_id();
+            let (status, response) = call(
+                &api.public,
+                "GET",
+                endpoint,
+                &id,
+                Some(&customer.token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+            let completion = assert_completion(api, &id, "GET", endpoint, status).await;
+            assert_eq!(completion["rsp_code"], response["rsp_code"]);
+            assert_eq!(related(api, &id).await.len(), 1);
+        }
+    }
+}
+
 // One test serializes constraint DDL with all requests in this file.
 #[tokio::test]
 async fn outcomes() {
     let metrics = bank::shared::telemetry::metrics_handle();
     let api = api().await;
+    product_outcomes(&api).await;
     let a = customer(&api, 5_000_000).await;
     let b = customer(&api, 0).await;
     let mut coverage = Coverage {

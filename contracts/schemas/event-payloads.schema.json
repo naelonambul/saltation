@@ -24,6 +24,10 @@
         "method": {
           "type": "string"
         },
+        "core_completion": {
+          "type": "string",
+          "const": "unknown"
+        },
         "duration_ms": {
           "type": "integer",
           "minimum": 0,

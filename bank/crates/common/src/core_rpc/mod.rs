@@ -134,6 +134,8 @@ pub struct CompletedRequest {
 #[derive(Serialize, Deserialize)]
 pub struct CompletedResponse {
     #[serde(default)]
+    pub terminal_known: bool,
+    #[serde(default)]
     pub in_flight: bool,
     pub committed: bool,
 }
@@ -193,3 +195,15 @@ pub enum CoreMovementRpcError {
 mod failure;
 pub mod routes;
 pub use failure::RpcFailure;
+
+#[cfg(test)]
+mod completion_tests {
+    use super::CompletedResponse;
+
+    #[test]
+    fn legacy_negative_completion_is_not_proven_terminal() {
+        let response: CompletedResponse =
+            serde_json::from_str(r#"{"committed":false,"in_flight":false}"#).unwrap();
+        assert!(!response.terminal_known);
+    }
+}

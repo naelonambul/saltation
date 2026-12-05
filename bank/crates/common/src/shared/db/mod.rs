@@ -270,6 +270,7 @@ impl Db {
 pub struct StatementStats {
     pub count: u32,
     pub completion_committed: bool,
+    pub core_completion_unknown: bool,
     pub pending_touch: Option<crate::shared::auth::PendingTouch>,
     pub outcome_endpoint: Option<String>,
     pub outcome_method: Option<String>,

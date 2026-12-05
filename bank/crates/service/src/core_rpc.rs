@@ -4,7 +4,6 @@ use bank_common::core_rpc::accounts::{AccountBalance, CustomerAccounts, HistoryP
 use bank_common::core_rpc::internal::{ClockAdvance, ClockSet};
 use bank_common::core_rpc::routes::*;
 pub use bank_common::core_rpc::*;
-use bank_common::shared::db::StatementStats;
 use bank_common::shared::{db::DbError, telemetry::RequestStats};
 use movements::MovementError;
 use serde::{Serialize, de::DeserializeOwned};
@@ -105,16 +104,18 @@ impl CoreClient {
                 .bytes()
                 .await
                 .map_err(CoreMovementRpcError::transport)?;
-            let decoded: RpcResponse<movements::MovementResponse> =
+            let mut decoded: RpcResponse<movements::MovementResponse> =
                 serde_json::from_slice(&body)
                     .map_err(|error| CoreMovementRpcError::Config(error.to_string()))?;
+            decoded.completion_committed = false;
             return Ok(decoded.into_outcome(stats));
         }
         let closed = response
             .headers()
             .get(CLOSED_DAY_HEADER)
             .is_some_and(|value| value == "1");
-        if let Ok(body) = response.json::<RpcResponse<()>>().await {
+        if let Ok(mut body) = response.json::<RpcResponse<()>>().await {
+            body.completion_committed = false;
             body.into_outcome(stats);
         }
         Err(CoreMovementRpcError::status(status, closed))
@@ -150,14 +151,17 @@ impl CoreClient {
             .await
             .map_err(transport_error)?;
         if response.status() == StatusCode::NOT_FOUND {
-            response
+            let mut body = response
                 .json::<RpcResponse<()>>()
                 .await
-                .map_err(transport_error)?
-                .into_outcome(stats);
+                .map_err(transport_error)?;
+            body.completion_committed = false;
+            body.into_outcome(stats);
             return Ok(None);
         }
-        let record: RpcResponse<movements::MovementRecord> = Self::decode(response, stats).await?;
+        let mut record: RpcResponse<movements::MovementRecord> =
+            Self::decode_movement(response, stats).await?;
+        record.completion_committed = false;
         Ok(Some(record.into_outcome(stats)))
     }
 
@@ -439,28 +443,6 @@ impl CoreClient {
         Ok(response.into_outcome(stats))
     }
 
-    async fn check_completion_committed(
-        &self,
-        request_id: &str,
-        stats: &RequestStats,
-    ) -> Result<bool, DbError> {
-        loop {
-            let response: CompletedResponse = self
-                .post(
-                    COMPLETED_PATH,
-                    request_id,
-                    &CompletedRequest {
-                        request_id: request_id.to_owned(),
-                    },
-                    stats,
-                )
-                .await?;
-            if !response.in_flight {
-                return Ok(response.committed);
-            }
-        }
-    }
-
     async fn mutate<T: Serialize, R: DeserializeOwned>(
         &self,
         path: &str,
@@ -468,24 +450,56 @@ impl CoreClient {
         stats: &RequestStats,
         command: T,
     ) -> Result<R, DbError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let request = MutationRequest::new(command, stats);
-        match self
-            .post::<_, RpcResponse<R>>(path, request_id, &request, stats)
-            .await
-        {
-            Ok(response) => Ok(response.into_outcome(stats)),
+        let result = tokio::time::timeout_at(
+            deadline.min(tokio::time::Instant::now() + Duration::from_secs(15)),
+            self.post::<_, RpcResponse<R>>(path, request_id, &request, stats),
+        )
+        .await
+        .unwrap_or(Err(DbError::Busy));
+        match result {
+            Ok(mut response) => {
+                if path == MOVEMENTS_PATH {
+                    response.completion_committed = false;
+                }
+                Ok(response.into_outcome(stats))
+            }
             Err(err) => {
-                if !matches!(
-                    self.check_completion_committed(request_id, stats).await,
-                    Ok(false)
-                ) {
-                    stats
+                if path != MOVEMENTS_PATH
+                    && !stats
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .merge(&StatementStats {
-                            completion_committed: true,
-                            ..StatementStats::default()
-                        });
+                        .completion_committed
+                {
+                    let state = reconcile(deadline, || {
+                        self.post::<_, CompletedResponse>(
+                            COMPLETED_PATH,
+                            request_id,
+                            CompletedRequest {
+                                request_id: request_id.to_owned(),
+                            },
+                            stats,
+                        )
+                    })
+                    .await;
+                    match state {
+                        CompletionState::Committed => {
+                            stats
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .completion_committed = true;
+                        }
+                        CompletionState::NotCommitted => {}
+                        CompletionState::Unknown(reason) => {
+                            let mut guard = stats.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.completion_committed = false;
+                            guard.core_completion_unknown = true;
+                            drop(guard);
+                            metrics::counter!("bank_core_completion_unknown_total", "reason" => reason).increment(1);
+                            tracing::warn!(%request_id, reason, core_completion = "unknown", "Core completion could not be established");
+                        }
+                    }
                 }
                 Err(err)
             }
@@ -521,7 +535,7 @@ impl CoreClient {
         &self,
         path: &str,
         request_id: &str,
-        request: &T,
+        request: T,
         stats: &RequestStats,
     ) -> Result<R, DbError> {
         let builder = self
@@ -529,13 +543,32 @@ impl CoreClient {
             .post(format!("{}{path}", self.base_url))
             .header(CORE_TOKEN_HEADER, &self.token)
             .header(REQUEST_ID_HEADER, request_id)
-            .json(request);
+            .json(&request);
         let builder = match (path, &self.product_token_override) {
             (MOVEMENTS_PATH, Some(token)) => builder.header(PRODUCT_TOKEN_HEADER, token),
             _ => builder,
         };
         let response = builder.send().await.map_err(transport_error)?;
-        Self::decode(response, stats).await
+        if path == MOVEMENTS_PATH {
+            Self::decode_movement(response, stats).await
+        } else {
+            Self::decode(response, stats).await
+        }
+    }
+
+    async fn decode_movement<R: DeserializeOwned>(
+        response: reqwest::Response,
+        stats: &RequestStats,
+    ) -> Result<R, DbError> {
+        let isolated = RequestStats::default();
+        let result = Self::decode(response, &isolated).await;
+        let mut remote = isolated.lock().unwrap_or_else(|e| e.into_inner());
+        remote.completion_committed = false;
+        stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .merge(&remote);
+        result
     }
 
     async fn decode<R: DeserializeOwned>(
@@ -553,6 +586,63 @@ impl CoreClient {
             StatusCode::SERVICE_UNAVAILABLE => Err(DbError::Busy),
             status => Err(DbError::Config(format!("Core RPC returned {status}"))),
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CompletionState {
+    Committed,
+    NotCommitted,
+    Unknown(&'static str),
+}
+
+async fn reconcile<F: Future<Output = Result<CompletedResponse, DbError>>>(
+    deadline: tokio::time::Instant,
+    probe: impl Fn() -> F,
+) -> CompletionState {
+    reconcile_with(
+        deadline,
+        || async { tokio::time::timeout_at(deadline, probe()).await.ok() },
+        tokio::time::Instant::now,
+        tokio::time::sleep_until,
+        |cap| rand::random_range(0..=cap),
+    )
+    .await
+}
+
+async fn reconcile_with<
+    F: Future<Output = Option<Result<CompletedResponse, DbError>>>,
+    S: Future<Output = ()>,
+>(
+    deadline: tokio::time::Instant,
+    probe: impl Fn() -> F,
+    now: impl Fn() -> tokio::time::Instant,
+    sleep: impl Fn(tokio::time::Instant) -> S,
+    jitter: impl Fn(u64) -> u64,
+) -> CompletionState {
+    let mut backoff_ms = 25;
+    loop {
+        if now() >= deadline {
+            return CompletionState::Unknown("deadline");
+        }
+        let response = match probe().await {
+            None => return CompletionState::Unknown("deadline"),
+            Some(Err(_)) => return CompletionState::Unknown("probe_failure"),
+            Some(Ok(response)) => response,
+        };
+        if response.committed {
+            return CompletionState::Committed;
+        }
+        if !response.in_flight {
+            return if response.terminal_known {
+                CompletionState::NotCommitted
+            } else {
+                CompletionState::Unknown("missing_tracker")
+            };
+        }
+        let jitter = jitter(backoff_ms / 2);
+        sleep(deadline.min(now() + Duration::from_millis(backoff_ms + jitter))).await;
+        backoff_ms = (backoff_ms * 2).min(500);
     }
 }
 
@@ -801,8 +891,238 @@ impl CoreOps for CoreClient {
 mod tests {
     use super::*;
     use axum::{Router, routing::post};
+    use bank_common::shared::db::StatementStats;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+    #[tokio::test]
+    async fn reconciliation_terminal_states() {
+        for (committed, terminal_known, expected) in [
+            (true, false, CompletionState::Committed),
+            (false, true, CompletionState::NotCommitted),
+            (false, false, CompletionState::Unknown("missing_tracker")),
+        ] {
+            let actual = reconcile(tokio::time::Instant::now() + Duration::from_secs(1), || {
+                std::future::ready(Ok(CompletedResponse {
+                    committed,
+                    terminal_known,
+                    in_flight: false,
+                }))
+            })
+            .await;
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn reconciliation_probe_failure_is_unknown() {
+        assert_eq!(
+            reconcile(tokio::time::Instant::now() + Duration::from_secs(1), || {
+                std::future::ready(Err(DbError::Busy))
+            })
+            .await,
+            CompletionState::Unknown("probe_failure")
+        );
+    }
+
+    #[tokio::test]
+    async fn reconciliation_expired_aggregate_deadline_never_probes() {
+        assert_eq!(
+            reconcile(tokio::time::Instant::now(), || async {
+                panic!("expired deadline must not probe")
+            })
+            .await,
+            CompletionState::Unknown("deadline")
+        );
+    }
+
+    #[tokio::test]
+    async fn reconciliation_pending_is_bounded() {
+        let start = tokio::time::Instant::now();
+        let now = std::cell::Cell::new(start);
+        let calls = std::cell::Cell::new(0);
+        let sleeps = std::cell::RefCell::new(Vec::new());
+        let deadline = start + Duration::from_secs(20);
+        let result = reconcile_with(
+            deadline,
+            || {
+                calls.set(calls.get() + 1);
+                std::future::ready(Some(Ok(CompletedResponse {
+                    committed: false,
+                    terminal_known: false,
+                    in_flight: true,
+                })))
+            },
+            || now.get(),
+            |until| {
+                sleeps.borrow_mut().push(until - now.get());
+                now.set(until);
+                std::future::ready(())
+            },
+            |cap| cap,
+        )
+        .await;
+        assert_eq!(result, CompletionState::Unknown("deadline"));
+        assert_eq!(now.get(), deadline);
+        assert_eq!(calls.get(), sleeps.borrow().len());
+        assert!(calls.get() < 40);
+        assert!(
+            sleeps
+                .borrow()
+                .iter()
+                .all(|d| *d <= Duration::from_millis(750))
+        );
+        assert_eq!(sleeps.borrow()[0], Duration::from_millis(37));
+    }
+
+    #[tokio::test]
+    async fn reconciliation_hung_probe_is_bounded() {
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            reconcile_with(
+                start + Duration::from_secs(20),
+                || std::future::ready(None),
+                || start,
+                |_| async { panic!("timed out probe must not sleep") },
+                |_| 0,
+            )
+            .await,
+            CompletionState::Unknown("deadline")
+        );
+    }
+
+    #[tokio::test]
+    async fn reconciliation_cancellation_drops_probe() {
+        struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut future = Box::pin(reconcile(
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            || async {
+                let _guard = Dropped(dropped.clone());
+                std::future::pending().await
+            },
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(future.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(future);
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    async fn mock_client(rpc: Router) -> (CoreClient, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = CoreClient::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "secret",
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+        (client, server)
+    }
+
+    #[tokio::test]
+    async fn mutation_error_preserves_only_proven_ownership() {
+        for committed in [false, true] {
+            let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = probes.clone();
+            let rpc = Router::new()
+                .route(
+                    PAYEES_DELETE_PATH,
+                    post(move || async move {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({
+                                "outcome": null, "statement_count": 2,
+                                "completion_committed": committed
+                            })),
+                        )
+                    }),
+                )
+                .route(
+                    COMPLETED_PATH,
+                    post(move || {
+                        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        async { StatusCode::SERVICE_UNAVAILABLE }
+                    }),
+                );
+            let (client, server) = mock_client(rpc).await;
+            let stats = RequestStats::default();
+            assert!(
+                client
+                    .mutate::<_, bool>(PAYEES_DELETE_PATH, "request", &stats, ())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(stats.lock().unwrap().completion_committed, committed);
+            assert_eq!(
+                probes.load(std::sync::atomic::Ordering::SeqCst),
+                usize::from(!committed)
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn movements_never_merge_legacy_completion_ownership() {
+        let value = json!({"ctx":{"request_id":"sample","listener":"PUBLIC","human":false},"now":"2026-01-01T00:00:00+09:00","kind":"credit","amount":10,"target_account_no":"123","reason":"LOAN_DISBURSEMENT","product_domain":"loans","product_ref":"contract","idempotency_key":"key","caller_kind":"PRODUCT_SERVICE","caller_id":"Loans-1"});
+        let command: movements::MovementCommand = serde_json::from_value(value.clone()).unwrap();
+        let mut record = value;
+        for key in ["ctx", "now", "caller_kind", "caller_id"] {
+            record.as_object_mut().unwrap().remove(key);
+        }
+        record["occurred_at"] = json!("2026-01-01T00:00:00+09:00");
+        record["status"] = json!("DONE");
+        record["version"] = json!(1);
+        record["balances_after"] = json!({});
+        for status in [StatusCode::OK, StatusCode::CONFLICT] {
+            let outcome = if status.is_success() {
+                json!({"record": record, "replayed": false})
+            } else {
+                Value::Null
+            };
+            let rpc = Router::new().route(
+                MOVEMENTS_PATH,
+                post(move || {
+                    let outcome = outcome.clone();
+                    async move {
+                        (
+                            status,
+                            Json(json!({
+                                "outcome": outcome, "statement_count": 3,
+                                "completion_committed": true
+                            })),
+                        )
+                    }
+                }),
+            );
+            let (client, server) = mock_client(rpc).await;
+            for typed in [false, true] {
+                let stats = RequestStats::default();
+                let success = if typed {
+                    client
+                        .post_movement_typed("sample", &stats, &command, "token")
+                        .await
+                        .is_ok()
+                } else {
+                    client
+                        .post_movement("sample", &stats, &command, "token")
+                        .await
+                        .is_ok()
+                };
+                assert_eq!(success, status.is_success());
+                assert!(!stats.lock().unwrap().completion_committed);
+                assert_eq!(stats.lock().unwrap().count, 3);
+            }
+            server.abort();
+        }
+    }
+
     #[tokio::test]
     async fn interrupted_response_body_is_transport() {
         use http_body_util::{BodyExt, Full};
@@ -863,45 +1183,6 @@ mod tests {
         let stats = stats.lock().unwrap();
         assert_eq!(stats.count, 6);
         assert_eq!(stats.slowest, remote.lock().unwrap().slowest);
-    }
-
-    #[tokio::test]
-    async fn mutate_retains_ownership_after_pending_probe_and_failure() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = calls.clone();
-        let rpc = Router::new().route(
-            COMPLETED_PATH,
-            post(move || {
-                let counter = counter.clone();
-                async move {
-                    if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                        Ok(Json(CompletedResponse {
-                            committed: false,
-                            in_flight: true,
-                        }))
-                    } else {
-                        Err(StatusCode::SERVICE_UNAVAILABLE)
-                    }
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = CoreClient::new(
-            format!("http://{}", listener.local_addr().unwrap()),
-            "secret",
-        )
-        .unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
-        let stats = RequestStats::default();
-        assert!(
-            client
-                .mutate::<_, bool>(PAYEES_DELETE_PATH, "request", &stats, ())
-                .await
-                .is_err()
-        );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert!(stats.lock().unwrap().completion_committed);
-        server.abort();
     }
 
     #[tokio::test]
