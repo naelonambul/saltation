@@ -164,6 +164,8 @@ def check(root: Path) -> dict:
         return {"ok": False, "findings": [f"policy unavailable: {exc}"], "active_bytes": 0}
     active = {p for p in paths if active_text(p)}
     limits = data["limits"]
+    forbidden_components = set(data["forbidden_components"])
+    require_claude_adapters = ".claude" not in forbidden_components
     findings = [f"{p}: active prose has no byte budget; encode the rule or register an explicit budget" for p in sorted(active - limits.keys())]
     findings += [f"{p}: budget names a missing active file" for p in sorted(limits.keys() - active)]
     total = 0
@@ -188,15 +190,16 @@ def check(root: Path) -> dict:
             name = Path(rel).parent.name
             if not re.match(rf"\A---\nname: {re.escape(name)}\ndescription: [^\n]+\n---\n", text):
                 findings.append(f"{rel}: skill frontmatter must match its directory name and have a description")
-            adapter = root / ".claude/skills" / name
-            if not adapter.is_symlink() or os.readlink(adapter) != f"../../.agents/skills/{name}" or not adapter.joinpath("SKILL.md").is_file():
-                findings.append(f"{rel}: missing or broken canonical skill adapter")
+            if require_claude_adapters:
+                adapter = root / ".claude/skills" / name
+                if not adapter.is_symlink() or os.readlink(adapter) != f"../../.agents/skills/{name}" or not adapter.joinpath("SKILL.md").is_file():
+                    findings.append(f"{rel}: missing or broken canonical skill adapter")
     if total > data["active_max_bytes"]:
         findings.append(f"active prose: {total} bytes exceeds {data['active_max_bytes']}")
     for rel in paths:
         parts = PurePosixPath(rel).parts
-        if any(p in data["forbidden_components"] for p in parts) or any(rel.endswith(s) for s in data["forbidden_suffixes"]):
-            findings.append(f"{rel}: generated or credential-like file must not be tracked")
+        if forbidden_components.intersection(parts) or any(rel.endswith(s) for s in data["forbidden_suffixes"]):
+            findings.append(f"{rel}: forbidden file path must not be tracked")
         if any((p == ".env" or p.startswith(".env.")) and not p.endswith(".example") for p in parts):
             findings.append(f"{rel}: environment secrets must not be tracked")
     for rel in paths:

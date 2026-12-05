@@ -581,12 +581,16 @@
   "template": {
     "commit": "5a0124677e754c862deb098c470fe2256c583adf",
     "carried": [
+      "scripts/policy.py",
       "scripts/repo.py",
+      "scripts/tests/test_guard.py",
       "scripts/tests/test_status.py",
+      "scripts/tests/test_support.py",
+      "scripts/tests/test_text_policy.py",
       "scripts/tests/test_upgrade.py",
       "scripts/tests/test_verify.py",
       "scripts/tests/test_workflow.py"
     ],
-    "digest": "sha256:58f67470ffa483ffaea11b5d57ec6bbe85d6dd0e84f6b0fc62005f4999b88e08"
+    "digest": "sha256:937df6be485d55f5f7a349c0e2bcf6c0b64370b368f51d2b629408b1ba56ea07"
   }
 }

@@ -104,6 +104,24 @@ class TextPolicy(unittest.TestCase):
         adapter.write_text("../../.agents/skills/example")
         self.assertFalse(self.check()["ok"])
 
+    def test_forbidden_claude_paths_require_no_skill_adapter(self):
+        name = ".agents/skills/example/SKILL.md"
+        self.data["active_max_bytes"] = 500
+        self.data["limits"][name] = 300
+        self.data["forbidden_components"].append(".claude")
+        self.paths.append(name)
+        self.write(name, "---\nname: example\ndescription: Use for a domain judgment.\n---\n")
+        self.assertTrue(self.check()["ok"])
+
+        self.paths.extend([".claude/settings.json", ".claude/skills/example"])
+        self.assertEqual(self.check()["findings"], [
+            ".claude/settings.json: forbidden file path must not be tracked",
+            ".claude/skills/example: forbidden file path must not be tracked",
+        ])
+
+        self.write(name, "---\nname: wrong\ndescription: Use for a domain judgment.\n---\n")
+        self.assertIn(f"{name}: skill frontmatter must match its directory name and have a description", self.check()["findings"])
+
     def test_approval_bound_history_cannot_be_silently_rewritten(self):
         self.write("changes/x/plan.md", "original\n")
         digest = "sha256:" + hashlib.sha256(b"original\n").hexdigest()
