@@ -168,6 +168,15 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S>
 where
     CoreState: axum::extract::FromRef<S>,
 {
+    router_with_signing_key(std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY").ok())
+}
+
+pub fn router_with_signing_key<S: Clone + Send + Sync + 'static>(
+    signing_key: Option<String>,
+) -> Router<S>
+where
+    CoreState: axum::extract::FromRef<S>,
+{
     Router::new()
         .route("/core/v1/healthz", get(healthz))
         .route("/core/v1/clock/set", post(clock_set))
@@ -196,9 +205,7 @@ where
         .route(DEPOSITS_EXECUTE_PATH, post(execute_deposit))
         .route(LOANS_DETAIL_PATH, post(read_loan_detail))
         .route(LOANS_EXECUTE_PATH, post(execute_loan))
-        .layer(Extension(Arc::new(
-            std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY").ok(),
-        )))
+        .layer(Extension(Arc::new(signing_key)))
         .layer(Extension(Arc::new(RequestTracker::default())))
 }
 
@@ -232,7 +239,9 @@ pub use bank_common::core_rpc::{
     MutationRequest, ProductAccountRequest, RecipientRequest, RpcResponse, SessionTouch,
     TransferResultsRequest, product_token,
 };
-use bank_common::core_rpc::{RpcFailure, routes::*};
+use bank_common::core_rpc::{
+    ReadinessChallenge, RpcFailure, readiness_proof, routes::*, verify_readiness,
+};
 fn db_status(error: DbError) -> StatusCode {
     match error {
         DbError::Busy => StatusCode::SERVICE_UNAVAILABLE,
@@ -318,22 +327,52 @@ async fn clock_go_live(
     Ok(api::ok(&ctx, clock))
 }
 
+const READY_PING: crate::shared::db::SqlStmt = crate::shared::db::SqlStmt {
+    name: "core.readyz",
+    sql: "SELECT 1 FROM DUAL",
+};
+
 async fn healthz(
     _: CoreToken,
+    State(state): State<CoreState>,
     Extension(signing_key): Extension<Arc<Option<String>>>,
+    Query(challenge): Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    if signing_key
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|key| !key.is_empty())
-    {
-        (StatusCode::OK, Json(json!({ "ok": true })))
-    } else {
-        (
+    let Some(key) = signing_key.as_deref().filter(|key| !key.trim().is_empty()) else {
+        return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "ok": false, "product_signing_key": "missing" })),
-        )
+            Json(json!({"ok": false, "product_signing_key": "missing"})),
+        );
+    };
+    let challenge = if challenge.is_empty() {
+        None
+    } else {
+        Some(ReadinessChallenge {
+            nonce: challenge.get("nonce").cloned().unwrap_or_default(),
+            proof: challenge.get("proof").cloned().unwrap_or_default(),
+        })
+    };
+    if challenge.as_ref().is_some_and(|challenge| {
+        !verify_readiness(Some(key), &challenge.nonce, &challenge.proof, false)
+    }) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"ok": false})));
     }
+    if !matches!(
+        state.db.run(|s| s.query_row::<i64>(&READY_PING, &[])).await,
+        Ok(1)
+    ) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ok": false, "oracle": "unavailable"})),
+        );
+    }
+    let body = match challenge {
+        Some(challenge) => {
+            json!({"ok": true, "proof": readiness_proof(key, &challenge.nonce, true)})
+        }
+        None => json!({"ok": true}),
+    };
+    (StatusCode::OK, Json(body))
 }
 
 async fn tracked_admission<T>(
@@ -829,6 +868,20 @@ async fn get_movement(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readiness_auth_rejects_wrong_keys_and_reflected_responses() {
+        let nonce = "a".repeat(64);
+        let proof = readiness_proof("key", &nonce, false);
+        assert!(verify_readiness(Some("key"), &nonce, &proof, false));
+        assert!(!verify_readiness(Some("other"), &nonce, &proof, false));
+        assert!(!verify_readiness(
+            Some("key"),
+            &nonce,
+            &readiness_proof("key", &nonce, true),
+            false
+        ));
+    }
+
     #[test]
     fn product_token_binds_both_identifiers() {
         let token = product_token("secret", "ab", "c");

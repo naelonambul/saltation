@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import tempfile
@@ -52,6 +54,75 @@ class PolicyRulesTests(unittest.TestCase):
                 "use crate::shared::clock::now;\n"
             )
             self.assertEqual(policy.check_rust_boundaries(root), [])
+
+    def test_recursive_import_boundaries(self):
+        forbidden = (
+            "mod nested { use super::super::super::pension; }",
+            "use crate::features as f;",
+            "use crate::{features::pension};",
+            "use crate::{features::{pension::{self, run as r}}};",
+            "use crate::features::*;",
+            "use crate::features::{self as f};",
+            "use super::super::pension::run;",
+            "use super::super::{pension::{run}};",
+            "use super::super::*;",
+            "use crate::r#features::r#pension::run;",
+            "fn f() { crate::features::pension::run(); }",
+        )
+        allowed = (
+            "use crate::{features::{savings::{self, run}}, shared::clock};",
+            "mod nested { use super::super::helper; }",
+            "use super::helper;",
+            "use self::helper;",
+            "/* outer /* nested */ crate::features::pension */",
+            'const S: &str = r###"quote "# crate::features::pension"###;',
+            'const S: &[u8] = br##"crate::features::pension"##;',
+            'const S: &str = "escaped \\" crate::features::pension";',
+            "fn f<'a>(x: &'a str) { let c = '\\''; }",
+            "// use crate::{features::pension};\nuse crate::shared::clock;",
+        )
+        for source, rejected in [(s, True) for s in forbidden] + [(s, False) for s in allowed]:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                target = root / "bank/crates/service/src/features/savings/job.rs"
+                target.parent.mkdir(parents=True)
+                target.write_text(source)
+                self.assertEqual(bool(policy.check_rust_boundaries(root)), rejected)
+
+    def test_archive_cli_and_pr_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "safe.md").write_text("Oracle integration passed.\n")
+            (root / "bad.md").write_text("Oracle achieved 1200 tps\n")
+            body = root / "body.txt"
+            manifest = root / "files.txt"
+            args = ["--oracle-disclosure-only", "--files-from", str(manifest), "--pr-body", str(body)]
+            for delimiter in ("\n", "\0"):
+                manifest.write_text("safe.md" + delimiter)
+                body.write_text("Oracle integration passed.")
+                self.assertEqual(policy.main(args, root), 0)
+                body.write_text("Oracle measured 100 ms")
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(policy.main(args, root), 1)
+                self.assertIn("PR body:1", err.getvalue())
+                body.write_text("")
+                manifest.write_text(delimiter.join(["safe.md", "bad.md"]))
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(policy.main(args, root), 1)
+                self.assertIn("bad.md:1", err.getvalue())
+            manifest.write_text("safe.md\n")
+            self.assertEqual(policy.main(["--files-from", str(manifest)], root), 0)
+            for invalid in ("../outside.md", "/outside.md", "missing.md"):
+                manifest.write_text(invalid)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(policy.main(args, root), 1)
+            manifest.unlink()
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(policy.main(args, root), 1)
+            manifest.write_text("safe.md")
+            body.unlink()
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(policy.main(args, root), 1)
 
     def test_gate_excuse_rejects_all_forbidden_phrases_with_whitespace_normalization(self):
         phrases = (

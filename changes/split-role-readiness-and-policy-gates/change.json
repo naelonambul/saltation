@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "id": "split-role-readiness-and-policy-gates",
+  "kind": "behavior",
+  "title": "Enforce split-role readiness key agreement, align RSS alert with 512m limits, and harden OTN and Rust boundary gates",
+  "base": {
+    "ref": "main",
+    "commit": "bc55330bb9eed53138028375fa0e3742197047c4"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:f9a712fc6dbf73b3eb483c210379a4a0670ea3e4cebfb1dead15e7780a45309a"
+  },
+  "write_scope": [
+    "README.md",
+    "bank/crates/common/src/core_rpc/**",
+    "bank/crates/core/src/core_rpc/**",
+    "bank/crates/service/src/app.rs",
+    "bank/crates/service/src/core_rpc.rs",
+    "bank/tests/listeners.rs",
+    "infra/observability/prometheus/**",
+    "scripts/ops/check_policy_rules.py",
+    "scripts/ops/test_policy_rules.py",
+    "scripts/ops/test_compose_budget.py",
+    "scripts/ops/test_retention.py",
+    "scripts/tests/test_workflow.py",
+    ".github/workflows/repository.yml",
+    "checks.json"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:f9a712fc6dbf73b3eb483c210379a4a0670ea3e4cebfb1dead15e7780a45309a",
+      "by": "owner",
+      "at": "2026-12-05T01:58:23Z"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:923673c991b679766478a89f79fc9f84e107fc7a67680a7ac3bb8303bd380d25",
+      "by": "owner",
+      "at": "2026-12-05T01:58:23Z",
+      "write_scope_sha256": "sha256:976945d63015ea6b0462a8e1c56e3dfedb81a2da268cd6d2858703c15119d205"
+    }
+  ]
+}

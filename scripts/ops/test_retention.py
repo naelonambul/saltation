@@ -99,8 +99,35 @@ class ObservabilityConfigTests(unittest.TestCase):
         self.assertIn("> 0.3", exprs.get("SaltationTransferLatencyHigh", ""))
         self.assertEqual(
             exprs.get("SaltationBankMemoryHigh"),
-            "bank_process_resident_memory_bytes > 786432000",
+            "bank_process_resident_memory_bytes > 402653184",
         )
+
+    def test_memory_warning_is_below_both_split_role_compose_limits(self) -> None:
+        alerts = _parse_alert_expressions(
+            (ROOT / "infra/observability/prometheus/alerts.yml").read_text()
+        )
+        expression = re.fullmatch(
+            r"bank_process_resident_memory_bytes > ([0-9]+)",
+            alerts["SaltationBankMemoryHigh"],
+        )
+        self.assertIsNotNone(expression)
+        threshold = int(expression.group(1))
+        self.assertGreater(threshold, 0)
+        compose = (ROOT / "infra/compose/compose.yml").read_text()
+        for service in ("bank", "bank-core"):
+            with self.subTest(service=service):
+                block = re.search(
+                    rf"(?ms)^  {service}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)",
+                    compose,
+                )
+                self.assertIsNotNone(block)
+                memory = re.search(
+                    r"limits:\s*\{[^}]*memory:\s*([0-9]+)([kmg])\s*\}",
+                    block.group(1),
+                )
+                self.assertIsNotNone(memory)
+                limit = int(memory.group(1)) * 1024 ** ("kmg".index(memory.group(2)) + 1)
+                self.assertLess(threshold, limit)
 
     def test_service_and_core_telemetry_jobs_are_separated(self) -> None:
         prom = (ROOT / "infra/observability/prometheus/prometheus.yml").read_text(encoding="utf-8")

@@ -182,23 +182,30 @@ impl CoreClient {
             .await
     }
     pub async fn healthz(&self) -> Result<(), DbError> {
-        let status = self
+        let key = std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| DbError::Config("Core readiness signing key missing".into()))?;
+        let nonce = rand::random::<[u8; 32]>()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let response = self
             .client
             .get(format!("{}/core/v1/healthz", self.base_url))
             .header(CORE_TOKEN_HEADER, &self.token)
+            .query(&ReadinessChallenge {
+                proof: readiness_proof(&key, &nonce, false),
+                nonce: nonce.clone(),
+            })
             .send()
             .await
-            .map_err(transport_error)?
-            .status();
-        if status.is_success() {
-            Ok(())
-        } else if status == StatusCode::SERVICE_UNAVAILABLE {
-            Err(DbError::Busy)
-        } else {
-            Err(DbError::Config(format!(
-                "Core health check returned {status}"
-            )))
+            .map_err(transport_error)?;
+        if !response.status().is_success() {
+            return Err(DbError::Busy);
         }
+        let body: Value = response.json().await.map_err(transport_error)?;
+        validate_readiness_response(&key, &nonce, &body)
     }
 
     pub async fn read_customer_accounts(
@@ -1236,5 +1243,33 @@ mod tests {
             Some(("mutation".into(), Duration::from_nanos(20)))
         );
         server.abort();
+    }
+}
+
+fn validate_readiness_response(key: &str, nonce: &str, body: &Value) -> Result<(), DbError> {
+    if body["ok"] == true
+        && body["proof"]
+            .as_str()
+            .is_some_and(|proof| verify_readiness(Some(key), nonce, proof, true))
+    {
+        Ok(())
+    } else {
+        Err(DbError::Busy)
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    #[test]
+    fn rejects_unsigned_wrong_key_and_replayed_responses() {
+        let nonce = "a".repeat(64);
+        let body = serde_json::json!({"ok": true, "proof": readiness_proof("key", &nonce, true)});
+        assert!(validate_readiness_response("key", &nonce, &body).is_ok());
+        assert!(validate_readiness_response("other", &nonce, &body).is_err());
+        assert!(validate_readiness_response("key", &"b".repeat(64), &body).is_err());
+        assert!(
+            validate_readiness_response("key", &nonce, &serde_json::json!({"ok":true})).is_err()
+        );
     }
 }

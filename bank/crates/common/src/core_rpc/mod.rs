@@ -207,3 +207,59 @@ mod completion_tests {
         assert!(!response.terminal_known);
     }
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct ReadinessChallenge {
+    pub nonce: String,
+    pub proof: String,
+}
+
+pub fn readiness_proof(key: &str, nonce: &str, response: bool) -> String {
+    product_token(
+        key,
+        if response {
+            "readiness-response-v1"
+        } else {
+            "readiness-request-v1"
+        },
+        nonce,
+    )
+}
+
+pub fn verify_readiness(key: Option<&str>, nonce: &str, proof: &str, response: bool) -> bool {
+    let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
+        return false;
+    };
+    if nonce.len() != 64 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let expected = readiness_proof(key, nonce, response);
+    proof.len() == expected.len()
+        && proof
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    #[test]
+    fn proof_binds_key_nonce_and_direction() {
+        let nonce = "a".repeat(64);
+        let proof = readiness_proof("key", &nonce, false);
+        assert!(verify_readiness(Some("key"), &nonce, &proof, false));
+        for key in [None, Some(""), Some(" "), Some("other")] {
+            assert!(!verify_readiness(key, &nonce, &proof, false));
+        }
+        assert!(!verify_readiness(
+            Some("key"),
+            &"b".repeat(64),
+            &proof,
+            false
+        ));
+        assert!(!verify_readiness(Some("key"), &nonce, &proof, true));
+        assert!(!verify_readiness(Some("key"), "bad", &proof, false));
+    }
+}

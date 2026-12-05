@@ -1478,10 +1478,120 @@ async fn split_role_readiness_requires_product_signing_key() {
         json!({
             "status": "not_ready",
             "oracle": "ok",
-            "core": "ok",
-            "product_signing_key": "missing"
+            "core": "unavailable"
         })
     );
     drop(bad_service);
+    for (key, expected) in [
+        (" ", StatusCode::SERVICE_UNAVAILABLE),
+        ("wrong-key", StatusCode::SERVICE_UNAVAILABLE),
+        (SIGNING_KEY, StatusCode::OK),
+    ] {
+        let logs = LogDir::new();
+        let service = ChildGuard(
+            bank_command("service", &logs)
+                .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", key)
+                .env("SALTATION_CORE_RPC_URL", format!("http://{good_rpc}"))
+                .env("SALTATION_PUBLIC_ADDR", &bad_public)
+                .env("SALTATION_METRICS_ADDR", &bad_service_metrics)
+                .spawn()
+                .unwrap(),
+        );
+        let response = wait_for_response(client.get(format!("http://{bad_public}/readyz"))).await;
+        assert_eq!(response.status(), expected);
+        drop(service);
+    }
     drop(good_core);
+}
+
+#[tokio::test]
+async fn core_readiness_probes_database_and_authenticates_challenge() {
+    let state = state().await;
+    let core_state = bank_core::core_rpc::CoreState {
+        db: state.db.clone(),
+        clock: state.clock.clone(),
+        core_rpc_token: Some(RPC_TOKEN.into()),
+    };
+    let nonce = "a".repeat(64);
+    for key in [
+        None,
+        Some(""),
+        Some(" "),
+        Some("wrong-key"),
+        Some(SIGNING_KEY),
+    ] {
+        let router = bank_core::core_rpc::router_with_signing_key(key.map(str::to_owned))
+            .with_state(core_state.clone());
+        let proof = bank_common::core_rpc::readiness_proof(SIGNING_KEY, &nonce, false);
+        let response = router
+            .oneshot(
+                Request::get(format!("/core/v1/healthz?nonce={nonce}&proof={proof}"))
+                    .header("x-core-token", RPC_TOKEN)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if key == Some(SIGNING_KEY) {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        );
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core_url = format!("http://{}", listener.local_addr().unwrap());
+    let live_core = bank_core::core_rpc::router_with_signing_key(Some(SIGNING_KEY.into()))
+        .with_state(core_state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, live_core).await.unwrap() });
+    let listeners =
+        std::array::from_fn::<_, 2, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [public, metrics] = listeners
+        .each_ref()
+        .map(|listener| listener.local_addr().unwrap().to_string());
+    drop(listeners);
+    let logs = LogDir::new();
+    let service = ChildGuard(
+        bank_command("service", &logs)
+            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
+            .env("SALTATION_CORE_RPC_URL", &core_url)
+            .env("SALTATION_PUBLIC_ADDR", &public)
+            .env("SALTATION_METRICS_ADDR", &metrics)
+            .spawn()
+            .unwrap(),
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let ready_url = format!("http://{public}/readyz");
+    wait_for_ok(client.get(&ready_url)).await;
+    state.db.close().unwrap();
+    let response = client.get(&ready_url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"status": "not_ready", "oracle": "ok", "core": "unavailable"})
+    );
+    drop(service);
+    server.abort();
+    let router = bank_core::core_rpc::router_with_signing_key(Some(SIGNING_KEY.into()))
+        .with_state(core_state);
+    let response = router
+        .oneshot(
+            Request::get("/core/v1/healthz")
+                .header("x-core-token", RPC_TOKEN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["oracle"],
+        "unavailable"
+    );
 }
