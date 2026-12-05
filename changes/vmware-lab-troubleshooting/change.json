@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "vmware-lab-troubleshooting",
+  "kind": "implementation",
+  "title": "Document Saltation VMware rebuild troubleshooting",
+  "base": {
+    "ref": "main",
+    "commit": "d8d1b98db32bf120f18f60feae1c7e8000aae5a2"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "infra/lab/README.md"
+  ],
+  "approvals": []
+}
