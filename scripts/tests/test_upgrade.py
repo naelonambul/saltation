@@ -313,6 +313,13 @@ class Upgrade(RepoCase):
         self.write_checks(template={**pin, "carried": ["scripts/tests/test_local.py"]})
         self.assertIn("must be tracked files listed in", self.surface("checks-invalid")[0])
 
+    def test_unified_template_copy_paths_are_scoped(self):
+        from scripts import repo
+        for path in ("scripts/contracts.py", "scripts/policy.py", "scripts/eval/harness.py"):
+            self.assertTrue(repo.in_copy_group(path, repo.UPGRADE_COPY), path)
+        for path in ("scripts/evaluate.py", "scripts/contracts.py.bak", "scripts/ops/check.py"):
+            self.assertFalse(repo.in_copy_group(path, repo.UPGRADE_COPY), path)
+
     def test_status_without_the_manifest_is_invalid(self):
         pin = self.pin(self.report("--to", self.c["c3"], "--from", self.c["c1"]))
         self.apply_c3(pin)
