@@ -1,7 +1,11 @@
 mod format;
 
+mod mydata;
 mod recovery;
+pub use mydata::MyDataJournal;
+mod safety;
 mod stage6;
+pub use safety::check_safe;
 mod store;
 
 pub use format::{RUST_JOURNAL_FORMAT, run_journal_format};

@@ -115,3 +115,37 @@ impl<'ast> Visit<'ast> for Imports<'_> {
         syn::visit::visit_path(self, node);
     }
 }
+
+#[test]
+fn shared_journals_cannot_import_feature_secret_validation() {
+    for source in [
+        "use crate::features::stage6::check_safe;",
+        "use saltation_gen::features::{stage6::check_safe as validate};",
+        "fn validate() { crate::features::stage6::check_safe(); }",
+    ] {
+        let mut imports = Imports {
+            layer: "shared",
+            feature_depth: 3,
+            violations: Vec::new(),
+        };
+        imports.visit_file(&syn::parse_file(source).unwrap());
+        assert!(!imports.violations.is_empty(), "accepted {source}");
+    }
+}
+
+#[test]
+fn features_share_validation_through_shared_contracts() {
+    for source in [
+        "use crate::shared::truth::check_safe;",
+        "use crate::shared::truth::{MyDataJournal, check_safe as validate};",
+        "fn validate() { crate::shared::truth::check_safe(); }",
+    ] {
+        let mut imports = Imports {
+            layer: "features",
+            feature_depth: 3,
+            violations: Vec::new(),
+        };
+        imports.visit_file(&syn::parse_file(source).unwrap());
+        assert!(imports.violations.is_empty(), "rejected {source}");
+    }
+}

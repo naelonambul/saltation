@@ -12,7 +12,36 @@ docker build --platform linux/arm64 --provenance=false -t saltation/generator:lo
 
 ## Resumable `generator-mydata`
 
-`saltation-gen generator-mydata` persists its planned actor/M2 roster, pre-dispatch journal entries (`RecoveryJournal`, `kind = "generator-mydata"`), and per-step progress in MongoDB `truth`. On interruption, rerun with the same `--run-id` and `--resume` to reconcile in-flight requests and preserve M2 two-party pairings; if an abrupt exit left a stale Bank lease in `truth.stage6_leases`, pass `--recover-exited-owner <OWNER>` with the exited owner token. Fault-injection recovery tests live in `generator/tests/mydata_driver.rs`.
+`saltation-gen generator-mydata` persists its planned actor/M2 roster, pre-dispatch journal entries, and progress in MongoDB `truth`. On interruption, rerun with the same `--run-id` and original inputs to recover journaled work and preserve M2 two-party pairings.
+
+If an abrupt exit leaves an owner claim, first confirm that the previous generator process has exited. Read `owner` from the `truth.runs` document whose `_id` is the run ID and `kind` is `generator-mydata`, then pass that token as `--recover-exited-owner <OWNER>` when rerunning. For example, in `mongosh`:
+
+```javascript
+db.getSiblingDB("truth").runs.findOne(
+  { _id: "<RUN_ID>", kind: "generator-mydata" },
+  { _id: 1, owner: 1 }
+)
+```
+
+Fault-injection recovery tests live in `generator/tests/mydata_driver.rs`.
+
+MyData recovery uses a bounded `truth.runs` manifest and separate
+`truth.mydata_actors`, `truth.mydata_operations`, and `truth.mydata_attempts`
+collections. Generation-scoped records become visible through a fenced manifest
+publication, supporting standalone MongoDB. Resume checks
+the journal schema, build and workload identity, inputs, ordered actor plan,
+and operation plan before sending HTTP traffic, including completed-run reuse.
+Legacy embedded journals are rejected; use a new run ID instead of attempting
+automatic migration.
+
+The summary reports `operations_completed` for completed logical product and
+read operations, `attempts_confirmed` for confirmed dispatch attempts (including
+logins), `attempts_uncertain` for attempts whose completion was not durably
+confirmed, and `labels_written` for unique label keys. An uncertain attempt is
+not proof that the server received a request. Product replays retain their
+request IDs and idempotency keys; each new login receives a fresh pre-labeled
+request ID. Tokens stay in memory, and credentials are resolved from
+`truth.roster` instead of being stored in the journal.
 
 ## Historical Mac mini Python-vs-Rust comparison
 

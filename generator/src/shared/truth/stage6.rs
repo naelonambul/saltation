@@ -1,3 +1,4 @@
+use super::check_safe;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
@@ -38,23 +39,6 @@ const GENERATED_FIELDS: [&str; 4] = [
     "request_ids",
     "request_key",
     "idempotency_key",
-];
-const SECRET_FIELDS: [&str; 15] = [
-    "access_token",
-    "atm_pin",
-    "atm_session_token",
-    "auth",
-    "authorization",
-    "card_token",
-    "code",
-    "password",
-    "pin",
-    "refresh_token",
-    "reset_code",
-    "secret",
-    "session_token",
-    "sms_code",
-    "token",
 ];
 
 const ROW_CHANGED: &str = "stage 6 operation owner or state changed";
@@ -766,25 +750,6 @@ fn owns_predecessor(lease: Option<&Document>, owner: &Bson) -> bool {
                     .get_array("predecessor_owners")
                     .is_ok_and(|owners| owners.contains(owner))
         })
-}
-
-fn check_safe(document: &Document) -> Result<(), RecoveryError> {
-    fn check_value(value: &Bson) -> Result<(), RecoveryError> {
-        match value {
-            Bson::Document(document) => check_safe(document),
-            Bson::Array(items) => items.iter().try_for_each(check_value),
-            _ => Ok(()),
-        }
-    }
-    for (key, value) in document {
-        if SECRET_FIELDS.contains(&key.to_lowercase().replace('-', "_").as_str()) {
-            return Err(RecoveryError::conflict(
-                "credential fields cannot be stored in the stage 6 journal",
-            ));
-        }
-        check_value(value)?;
-    }
-    Ok(())
 }
 
 fn same_shape(row: &Document, record: &Document) -> bool {
