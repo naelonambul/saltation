@@ -242,6 +242,44 @@ components:
           properties:
             created: { type: integer, minimum: 0 }
 paths:
+  /internal/v1/product-operations/pending:
+    get:
+      summary: Inspect pending product operations without customer or idempotency identifiers
+      responses:
+        '200':
+          description: Common envelope plus operations with domain, opaque reference, nonnegative age_seconds, and decided_at timestamp. Age uses wall time; no operation is deleted by age.
+        '403':
+          description: Missing or invalid X-Internal-Token
+  /internal/v1/product-operations/reconcile:
+    post:
+      summary: Recover a persisted pending intent after looking up its Core movement
+      description: Accepts no replacement financial intent. Returns the domain response after normal idempotent finalization. Unknown or unsettled references and non-reconstructible legacy intents remain pending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, reference]
+              properties:
+                domain:
+                  type: string
+                  enum: [installment, savings, insurance, investment, pension]
+                reference:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
+      responses:
+        '200':
+          description: Common envelope with recovered domain result
+        '400':
+          description: Invalid domain or request fields
+        '403':
+          description: Missing or invalid X-Internal-Token
+        '409':
+          description: Reference no longer pending, intent not reconstructible, or Core movement not recorded
+        '503':
+          description: Core lookup unavailable; intent retained
   /internal/v1/sim/preflight:
     get:
       operationId: simulationPreflight

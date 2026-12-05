@@ -63,3 +63,12 @@ groups:
         annotations:
           summary: "Saltation bank RSS exceeded 384 MiB (75% of the 512 MiB split-role limit)"
           description: "Service or Core resident memory is {{ $value }} bytes; warning threshold leaves 128 MiB below each 512 MiB container limit."
+
+      - alert: SaltationProductOperationPendingAgeHigh
+        expr: bank_product_operations_pending_max_age_seconds >= 300
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Saltation product operation pending for at least five minutes"
+          description: "Domain {{ $labels.domain }} has a pending operation aged {{ $value }}s; inspect persisted intent and Core status before reconciliation."

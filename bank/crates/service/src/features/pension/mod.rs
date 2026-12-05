@@ -150,7 +150,7 @@ struct Withdrawal {
     tx_type: String,
     amount: i64,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 enum Action {
     Open(OpenAccount),
     Contribute(Contribution),
@@ -250,6 +250,7 @@ impl Action {
                 return Ok(Start::Error(StatusCode::NOT_FOUND));
             };
             if status == "CLOSED"
+                || (op == "contribute" && status != "ACTIVE")
                 || (op == "withdraw" && amount > balance)
                 || (op == "contribute"
                     && total
@@ -473,4 +474,48 @@ async fn withdraw(
     Json(x): Json<Withdrawal>,
 ) -> Reply {
     process(state, ctx, stats, who, now, no, Action::Withdrawal(x)).await
+}
+
+pub fn pending_domain() -> crate::shared::pending_operations::Domain {
+    crate::shared::pending_operations::Domain {
+        name: "pension",
+        pending: SqlStmt {
+            name: "pension.operator_pending",
+            sql: "SELECT operation_key, decided_at FROM pension_operation WHERE result IS NULL",
+        },
+        reconcile: reconcile_pending,
+    }
+}
+fn reconcile_pending(
+    state: AppState,
+    ctx: RequestContext,
+    stats: RequestStats,
+    key: String,
+) -> crate::shared::pending_operations::Recovery {
+    Box::pin(async move {
+        let saved_key = key.clone();
+        let saved = state.db.run_in(&stats, move |s| s.query_opt::<(String, String, Option<i64>, Time)>(&SqlStmt { name: "pension.operator_intent", sql: "SELECT o.request_body, o.pension_lock, COALESCE(p.customer_id, a.customer_id), o.decided_at FROM pension_operation o LEFT JOIN pension_account p ON p.pension_no=o.pension_lock LEFT JOIN account a ON a.account_no=JSON_VALUE(o.request_body, '$.Open.linked_account_no') WHERE o.operation_key=:1 AND o.result IS NULL" }, &[&saved_key])).await.map_err(|e| database(&ctx, e))?;
+        let Some((body, no, Some(customer), decided)) = saved else {
+            return Err(crate::shared::pending_operations::conflict(&ctx));
+        };
+        let action: Action = serde_json::from_str(&body)
+            .map_err(|_| crate::shared::pending_operations::conflict(&ctx))?;
+        let movement =
+            product_movement::lookup(&state, &stats, &ctx.request_id, "pension", "pension", &key)
+                .await
+                .map_err(|_| ApiError::busy(&ctx))?;
+        if movement.is_none() {
+            return Err(crate::shared::pending_operations::conflict(&ctx));
+        }
+        process(
+            state,
+            ctx,
+            stats,
+            crate::shared::pending_operations::operator(customer),
+            decided,
+            no,
+            action,
+        )
+        .await
+    })
 }

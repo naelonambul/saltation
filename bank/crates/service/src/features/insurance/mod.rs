@@ -197,7 +197,7 @@ struct Claim {
     incident_date: NaiveDate,
     claim_amount: i64,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 enum Action {
     Enroll(Enrollment),
     Premium(Payment),
@@ -267,17 +267,12 @@ impl Action {
     }
     fn prepare(&self, s: &mut Session, c: i64, no: String, now: Time) -> Result<Start, DbError> {
         let body = json!(self).to_string();
-        let body = if matches!(self, Self::Enroll(x) if !x.insured_parties.is_empty()) {
-            hex(&Sha256::digest(body.as_bytes()))
-        } else {
-            body
-        };
         let mut p = match self {
             Self::Enroll(x) => {
                 let key = digest("enroll", c, None, self.key());
                 let saved = s.query_opt::<(String, Time, Option<String>)>(&OPERATION, &[&key])?;
                 if let Some((prior, _, result)) = &saved {
-                    if prior != &body {
+                    if !matches_saved_intent(s, &key, prior, &body)? {
                         return Ok(Start::Error(StatusCode::CONFLICT));
                     }
                     if let Some(result) = result {
@@ -341,7 +336,7 @@ impl Action {
         let saved = s.query_opt::<(String, Time, Option<String>)>(&OPERATION, &[&p.key])?;
         p.is_retry = saved.is_some();
         if let Some((prior, ts, result)) = &saved {
-            if prior != &body {
+            if !matches_saved_intent(s, &p.key, prior, &body)? {
                 return Ok(Start::Error(StatusCode::CONFLICT));
             }
             if let Some(result) = result {
@@ -359,7 +354,8 @@ impl Action {
             if s.query_opt::<String>(&PENDING, &[&p.no])?.is_some() {
                 return Ok(Start::Error(StatusCode::CONFLICT));
             }
-            s.execute(&RESERVE, &[&p.key, &p.no, &body, &now])?;
+            let stored = persist_intent(s, &p.key, &body, now)?;
+            s.execute(&RESERVE, &[&p.key, &p.no, &stored, &now])?;
         }
         s.commit()?;
         Ok(Start::Run(p))
@@ -619,9 +615,160 @@ async fn claim(
     process(state, ctx, stats, who, now, no, Action::Claim(x)).await
 }
 
+fn fragment_key(key: &str, index: usize) -> String {
+    hex(&Sha256::digest(format!("insurance-intent:{key}:{index}")))
+}
+fn intent_fragments(mut remaining: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    while !remaining.is_empty() {
+        let mut end = remaining.len().min(2000);
+        while !remaining.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (part, rest) = remaining.split_at(end);
+        parts.push(part);
+        remaining = rest;
+    }
+    parts
+}
+fn persist_intent(s: &mut Session, key: &str, body: &str, now: Time) -> Result<String, DbError> {
+    if body.len() <= 2000 {
+        return Ok(body.to_owned());
+    }
+    let parts = intent_fragments(body);
+    let count = parts.len();
+    for (index, part) in parts.into_iter().enumerate() {
+        s.execute(&SqlStmt {
+            name: "insurance.intent_fragment",
+            sql: "INSERT INTO insurance_operation (operation_key, request_body, decided_at, result) VALUES (:1, :2, :3, '{\"intent_fragment\":true}')",
+        }, &[&fragment_key(key, index), &part, &now])?;
+    }
+    let value: Value = parse(body.to_owned())?;
+    Ok(json!({"intent_parts":count,"Enroll":{"linked_account_no":value["Enroll"]["linked_account_no"]}}).to_string())
+}
+fn reload_intent(s: &mut Session, key: &str, stored: &str) -> Result<String, DbError> {
+    let count = serde_json::from_str::<Value>(stored)
+        .ok()
+        .and_then(|v| v["intent_parts"].as_u64());
+    let Some(count) = count else {
+        return Ok(stored.to_owned());
+    };
+    if !(1..=32).contains(&count) {
+        return Err(DbError::Config("invalid insurance intent fragments".into()));
+    }
+    let mut body = String::new();
+    for index in 0..count {
+        let part: String = s.query_row(&SqlStmt {
+            name: "insurance.load_intent_fragment",
+            sql: "SELECT request_body FROM insurance_operation WHERE operation_key=:1 AND result='{\"intent_fragment\":true}' AND policy_lock IS NULL",
+        }, &[&fragment_key(key, index as usize)])?;
+        body.push_str(&part);
+    }
+    Ok(body)
+}
+fn matches_saved_intent(
+    s: &mut Session,
+    key: &str,
+    stored: &str,
+    body: &str,
+) -> Result<bool, DbError> {
+    let prior = reload_intent(s, key, stored)?;
+    Ok(prior == body || prior == hex(&Sha256::digest(body.as_bytes())))
+}
+
+pub fn pending_domain() -> crate::shared::pending_operations::Domain {
+    crate::shared::pending_operations::Domain {
+        name: "insurance",
+        pending: SqlStmt {
+            name: "insurance.operator_pending",
+            sql: "SELECT operation_key, decided_at FROM insurance_operation WHERE result IS NULL",
+        },
+        reconcile: reconcile_pending,
+    }
+}
+fn reconcile_pending(
+    state: AppState,
+    ctx: RequestContext,
+    stats: RequestStats,
+    key: String,
+) -> crate::shared::pending_operations::Recovery {
+    Box::pin(async move {
+        let saved_key = key.clone();
+        let saved = state.db.run_in(&stats, move |s| s.query_opt::<(String, String, Option<i64>, Time)>(&SqlStmt { name: "insurance.operator_intent", sql: "SELECT o.request_body, o.policy_lock, COALESCE(p.customer_id, a.customer_id), o.decided_at FROM insurance_operation o LEFT JOIN insurance_policy p ON p.policy_no=o.policy_lock LEFT JOIN account a ON a.account_no=JSON_VALUE(o.request_body, '$.Enroll.linked_account_no') WHERE o.operation_key=:1 AND o.result IS NULL" }, &[&saved_key])).await.map_err(|e| database(&ctx, e))?;
+        let Some((body, no, Some(customer), decided)) = saved else {
+            return Err(crate::shared::pending_operations::conflict(&ctx));
+        };
+        let intent_key = key.clone();
+        let body = state
+            .db
+            .run_in(&stats, move |s| reload_intent(s, &intent_key, &body))
+            .await
+            .map_err(|e| database(&ctx, e))?;
+        let action: Action = serde_json::from_str(&body)
+            .map_err(|_| crate::shared::pending_operations::conflict(&ctx))?;
+        let movement = product_movement::lookup(
+            &state,
+            &stats,
+            &ctx.request_id,
+            "insurance",
+            "insurance-service",
+            &key,
+        )
+        .await
+        .map_err(|_| ApiError::busy(&ctx))?;
+        if movement.is_none() {
+            return Err(crate::shared::pending_operations::conflict(&ctx));
+        }
+        process(
+            state,
+            ctx,
+            stats,
+            crate::shared::pending_operations::operator(customer),
+            decided,
+            no,
+            action,
+        )
+        .await
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decide_claim, digest};
+    #[test]
+    fn enrollment_intent_round_trips_with_unicode_parties() {
+        let value = serde_json::json!({"Enroll":{
+            "idempotency_key":"recovery", "linked_account_no":"123456",
+            "product_code":"AUTO", "monthly_premium":10000,
+            "coverage_limit":1000000, "term_months":12,
+            "insured_parties": (0..5).map(|_| serde_json::json!({
+                "insured_name":"가".repeat(64), "relation_code":"SELF",
+                "vehicle_no":"나".repeat(20)
+            })).collect::<Vec<_>>()
+        }});
+        let action: super::Action = serde_json::from_value(value.clone()).unwrap();
+        assert!(action.valid());
+        let body = serde_json::to_string(&action).unwrap();
+        let parts = super::intent_fragments(&body);
+        assert_eq!(parts.concat(), body);
+        assert!(parts.iter().all(|part| part.len() <= 2000));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&parts.concat()).unwrap(),
+            value
+        );
+        let large = "가".repeat(2000);
+        let parts = super::intent_fragments(&large);
+        assert!(parts.len() > 1);
+        assert_eq!(parts.concat(), large);
+        assert!(parts.iter().all(|part| part.len() <= 2000));
+        assert_ne!(super::fragment_key("key", 0), super::fragment_key("key", 1));
+        assert_ne!(
+            super::fragment_key("key", 0),
+            super::fragment_key("other", 0)
+        );
+        assert!(serde_json::from_str::<super::Action>(&"a".repeat(64)).is_err());
+    }
+
     #[test]
     fn movement_keys_scope_customer_policy_and_operation() {
         let key = digest("premium", 1, Some(2), "abc");

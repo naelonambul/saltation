@@ -261,6 +261,30 @@ fn cors() -> CorsLayer {
 }
 
 pub fn service_router(state: AppState) -> Router {
+    let registry = std::sync::Arc::new(vec![
+        features::installment::pending_domain(),
+        features::savings::pending_domain(),
+        features::insurance::pending_domain(),
+        features::investment::pending_domain(),
+        features::pension::pending_domain(),
+    ]);
+    let sample_state = state.clone();
+    let sample_registry = std::sync::Arc::downgrade(&registry);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let Some(sample_registry) = sample_registry.upgrade() else {
+                break;
+            };
+            if let Err(error) =
+                crate::shared::pending_operations::inspect(&sample_state, &sample_registry).await
+            {
+                tracing::warn!(%error, "pending operation metrics refresh failed");
+            }
+        }
+    });
     let control = features::internal::router()
         .merge(features::deposits::identity_router())
         .merge(features::admin::seed_router())
@@ -271,7 +295,8 @@ pub fn service_router(state: AppState) -> Router {
             .merge(features::cards::payment_router())
             .merge(features::inbound::router())
             .merge(features::atm::router())
-            .merge(control),
+            .merge(control)
+            .layer(axum::Extension(registry)),
         state,
     )
 }
@@ -312,6 +337,71 @@ mod tests {
     use axum::body::Body;
     use axum::extract::ConnectInfo;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn pending_operator_routes_require_internal_authorization() {
+        let auth = IngressAuth::new(Some("sim"), Some("internal")).unwrap();
+        let router = Router::new()
+            .route(
+                "/internal/v1/product-operations/pending",
+                get(|| async { "ok" }),
+            )
+            .route(
+                "/internal/v1/product-operations/reconcile",
+                axum::routing::post(|| async { "ok" }),
+            )
+            .layer(from_fn(internal_guard))
+            .layer(from_fn_with_state(auth, ingress));
+        for (method, path) in [(Method::GET, "pending"), (Method::POST, "reconcile")] {
+            for token in [None, Some("wrong"), Some("internal")] {
+                let mut request = Request::builder()
+                    .method(method.clone())
+                    .uri(format!("/internal/v1/product-operations/{path}"))
+                    .header("x-sim-token", "sim");
+                if let Some(token) = token {
+                    request = request.header("x-internal-token", token);
+                }
+                let response = router
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    if token == Some("internal") {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pending_registry_covers_each_product_once() {
+        let entries = [
+            features::installment::pending_domain(),
+            features::savings::pending_domain(),
+            features::insurance::pending_domain(),
+            features::investment::pending_domain(),
+            features::pension::pending_domain(),
+        ];
+        let names: std::collections::BTreeSet<_> = entries.iter().map(|entry| entry.name).collect();
+        assert_eq!(
+            names,
+            [
+                "installment",
+                "savings",
+                "insurance",
+                "investment",
+                "pension"
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(names.len(), entries.len());
+    }
 
     #[tokio::test]
     async fn business_context_resolves_both_credentials_independently() {

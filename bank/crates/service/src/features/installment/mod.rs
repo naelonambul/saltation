@@ -433,6 +433,90 @@ async fn repay(
         json!({"contract_no":no,"transfer_id":transfer,"amount":amount}),
     ))
 }
+pub fn pending_domain() -> crate::shared::pending_operations::Domain {
+    crate::shared::pending_operations::Domain {
+        name: "installment",
+        pending: SqlStmt {
+            name: "installment.operator_pending",
+            sql: "SELECT JSON_ARRAY('open', r.customer_id, r.idem_key RETURNING VARCHAR2(2000)), r.decided_at FROM installment_open_request r WHERE r.rejected=0 AND r.decided_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM installment_contract c WHERE c.customer_id=r.customer_id AND c.idem_key=r.idem_key) UNION ALL SELECT JSON_ARRAY('repay', r.customer_id, r.idem_key, r.contract_id RETURNING VARCHAR2(2000)), r.occurred_at FROM installment_repayment r WHERE r.transfer_id IS NULL AND r.rejected=0",
+        },
+        reconcile: reconcile_pending,
+    }
+}
+fn reconcile_pending(
+    state: AppState,
+    ctx: RequestContext,
+    stats: RequestStats,
+    identity: String,
+) -> crate::shared::pending_operations::Recovery {
+    Box::pin(async move {
+        let parts: serde_json::Value = serde_json::from_str(&identity)
+            .map_err(|_| crate::shared::pending_operations::conflict(&ctx))?;
+        let customer = parts[1]
+            .as_i64()
+            .ok_or_else(|| crate::shared::pending_operations::conflict(&ctx))?;
+        let client = parts[2]
+            .as_str()
+            .ok_or_else(|| crate::shared::pending_operations::conflict(&ctx))?
+            .to_owned();
+        let contract = parts[3].as_i64();
+        let movement_key = key(customer, contract, &client);
+        let movement = product_movement::lookup(
+            &state,
+            &stats,
+            &ctx.request_id,
+            "installment",
+            "installment-service",
+            &movement_key,
+        )
+        .await
+        .map_err(|_| ApiError::busy(&ctx))?;
+        if movement.is_none() {
+            return Err(crate::shared::pending_operations::conflict(&ctx));
+        }
+        let saved_client = client.clone();
+        let who = crate::shared::pending_operations::operator(customer);
+        if let Some(id) = contract {
+            let saved = state.db.run_in(&stats, move |s| s.query_opt::<(String, i64, DateTime<FixedOffset>)>(&SqlStmt { name: "installment.operator_repay", sql: "SELECT c.contract_no, r.amount, r.occurred_at FROM installment_repayment r JOIN installment_contract c ON c.contract_id=r.contract_id WHERE r.customer_id=:1 AND r.idem_key=:2 AND r.contract_id=:3 AND r.transfer_id IS NULL AND r.rejected=0" }, &[&customer, &saved_client, &id])).await.map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?;
+            let Some((no, amount, now)) = saved else {
+                return Err(crate::shared::pending_operations::conflict(&ctx));
+            };
+            repay(
+                BusinessTime(now),
+                State(state),
+                ctx,
+                Extension(stats),
+                who,
+                Path(no),
+                Json(Repay {
+                    idempotency_key: client,
+                    amount,
+                }),
+            )
+            .await
+        } else {
+            let saved = state.db.run_in(&stats, move |s| s.query_opt::<(String, i64, i64, DateTime<FixedOffset>)>(&SqlStmt { name: "installment.operator_open", sql: "SELECT linked_account_no, principal, installment_count, decided_at FROM installment_open_request WHERE customer_id=:1 AND idem_key=:2 AND rejected=0 AND decided_at IS NOT NULL" }, &[&customer, &saved_client])).await.map_err(|e| outcome::map_db_error(&ctx, "installment", &e))?;
+            let Some((linked_account_no, principal, installment_count, now)) = saved else {
+                return Err(crate::shared::pending_operations::conflict(&ctx));
+            };
+            open(
+                BusinessTime(now),
+                State(state),
+                ctx,
+                Extension(stats),
+                who,
+                Json(Open {
+                    idempotency_key: client,
+                    linked_account_no,
+                    principal,
+                    installment_count,
+                }),
+            )
+            .await
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
