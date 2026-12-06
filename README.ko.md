@@ -177,7 +177,7 @@ sequenceDiagram
   - 어댑터가 자체 세션 풀을 관리하여 각 세션을 `+09:00`(KST)으로 초기화하고, 대기 요청에 도착 순서(FIFO)대로 세션을 할당하며, 획득 타임아웃 초과 시 재시도 가능한 `503` 응답을 반환합니다.
 - **타입화된 MyData 읽기 모델 및 스냅샷 격리** ([`bank/crates/service/src/features/mydata/`](bank/crates/service/src/features/mydata)):
   - `GET /mydata/v1/accounts`는 6개 상품 컬렉션 조회를 Oracle `SET TRANSACTION READ ONLY` 스냅샷 내부에서 타입화된 `Serialize` 구조체로 프로젝션하며, 롤백 정리와 풀 세션 반환 후 제한된 비동기 `ORA-01466` 재시도를 보장합니다.
-- **SQL 및 인덱스 튜닝** ([`docs/oracle-tuning-baseline.md`](docs/oracle-tuning-baseline.md), [`scripts/dev/oracle-tune/`](scripts/dev/oracle-tune)):
+- **SQL 및 인덱스 튜닝** ([`scripts/dev/oracle-tune/`](scripts/dev/oracle-tune)):
   - 20,000명 고객 및 3년 분량 시뮬레이션 스키마(`SALTATION_TUNE`)에서 ASH(Active Session History), 세션 카운터, `ALLSTATS LAST` 실행 계획을 기반으로 측정했습니다.
   - 요청당 중복 왕복 쿼리를 줄이고, 거래 내역 페이지네이션과 일마감 쿼리에 맞춰 인덱스 컬럼 순서를 조정했으며, 미사용 인덱스를 제거하고 복원된 아웃박스 워크로드의 옵티마이저 통계를 검증했습니다.
 
