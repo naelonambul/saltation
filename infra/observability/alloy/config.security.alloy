@@ -1,0 +1,129 @@
+// Bank operational logs (preserved from config.alloy) + Snort 3 security logs.
+// Selective edge split:
+//   - snort_alert -> Loki (hot dashboards) + Kafka security_events (otlp_json)
+//   - snort_conn  -> Kafka security_events ONLY (high-volume flow telemetry -> Lakehouse)
+
+local.file_match "bank" {
+  path_targets = [{ "__path__" = "/var/log/saltation/app*.log", "job" = "bank" }]
+}
+
+local.file_match "bank_core" {
+  path_targets = [{ "__path__" = "/var/log/saltation/core/app*.log", "job" = "bank-core" }]
+}
+
+loki.source.file "bank" {
+  targets    = local.file_match.bank.targets
+  forward_to = [loki.process.bank.receiver]
+}
+
+loki.source.file "bank_core" {
+  targets    = local.file_match.bank_core.targets
+  forward_to = [loki.process.bank.receiver]
+}
+
+loki.process "bank" {
+  stage.json {
+    expressions = { level = "level", listener = "listener" }
+  }
+  stage.labels {
+    values = { level = "", listener = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+// Snort 3 passive NIDS logs under per-run generation directories (/var/log/snort/run-*).
+// Trailing `*` on alert_json.txt* ensures timestamp-suffixed rollover files remain discoverable.
+local.file_match "snort_alert" {
+  path_targets = [{
+    "__path__" = "/var/log/snort/run-*/*alert_json.txt*",
+    "job"      = "snort",
+    "log_type" = "alert",
+    "sensor"   = "oci-bank",
+  }]
+}
+
+local.file_match "snort_conn" {
+  path_targets = [{
+    "__path__" = "/var/log/snort/run-*/*file_connector_extractor_conn.json_transmit",
+    "job"      = "snort",
+    "log_type" = "conn",
+    "sensor"   = "oci-bank",
+  }]
+}
+
+// Alerts -> Loki (hot monitoring) + Kafka (Bronze/Silver/IDS)
+loki.source.file "snort_alert" {
+  targets    = local.file_match.snort_alert.targets
+  forward_to = [loki.process.snort_alert.receiver, otelcol.receiver.loki.snort.receiver]
+}
+
+loki.process "snort_alert" {
+  stage.label_drop {
+    values = ["filename"]
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+// Connection flows -> Kafka only (avoid Loki ingestion/retention bloat)
+loki.source.file "snort_conn" {
+  targets    = local.file_match.snort_conn.targets
+  forward_to = [otelcol.receiver.loki.snort.receiver]
+}
+
+otelcol.receiver.loki "snort" {
+  output {
+    logs = [otelcol.processor.batch.snort.input]
+  }
+}
+
+otelcol.processor.batch "snort" {
+  timeout             = "2s"
+  send_batch_size     = 256
+  send_batch_max_size = 512
+
+  output {
+    logs = [otelcol.exporter.kafka.security.input]
+  }
+}
+
+otelcol.storage.file "kafka_queue" {
+  directory        = "/var/lib/alloy/data/kafka-queue"
+  create_directory = true
+}
+
+otelcol.exporter.kafka "security" {
+  brokers          = ["kafka:9092"]
+  protocol_version = "3.6.0"
+  timeout          = "5s"
+
+  logs {
+    topic    = "security_events"
+    encoding = "otlp_json"
+  }
+
+  producer {
+    required_acks     = -1
+    compression       = "lz4"
+    max_message_bytes = 1000000
+  }
+
+  sending_queue {
+    enabled       = true
+    num_consumers = 2
+    queue_size    = 2000
+    storage       = otelcol.storage.file.kafka_queue.handler
+  }
+
+  retry_on_failure {
+    enabled          = true
+    initial_interval = "5s"
+    max_interval     = "30s"
+    max_elapsed_time = "300s"
+  }
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

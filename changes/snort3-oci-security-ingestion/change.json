@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "snort3-oci-security-ingestion",
+  "kind": "architecture",
+  "title": "Add Snort 3 passive NIDS and Alloy selective Loki/Kafka ingestion on OCI ARM64",
+  "base": {
+    "ref": "main",
+    "commit": "7c3d2c8fc3d810fe72263824ecfa6edfa615ed38"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "infra/security/**",
+    "infra/observability/alloy/**",
+    "infra/compose/**",
+    "scripts/ops/check_compose_budget.py",
+    "scripts/ops/test_compose_budget.py"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:ebf2a024c5ab24412dcc3ca6934d193b937402f0c5d9b3e48e42a7f4d5125f79",
+      "by": "ckh",
+      "at": "2026-12-05T23:57:59Z",
+      "write_scope_sha256": "sha256:b0e9aa7abdaaaef817b8709fe208b95f1d1da252fe2a749731cd27eb01c5a086",
+      "note": "Owner approved write_scope update in chat"
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+# Additive Snort 3 passive NIDS overlay for OCI ARM64 Docker Compose.
+# Usage:
+#   docker compose -f compose.yml -f classic.yml -f classic-bank.yml -f classic-limits.yml -f security.yml --profile local up -d
+#
+# Snort attaches to the `bank` container's network namespace (`service:bank`)
+# in passive afpacket mode across all `eth*` interfaces, writing each run into
+# an isolated generation spool directory (`/var/log/snort/run-<ts>-<suffix>`) so
+# restarts never truncate unread `extractor.conn` or `alert_json` files.
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  snort:
+    platform: linux/arm64
+    image: openeuler/snort3:3.13.2.0-oe2403sp4@sha256:3d6b9ab3a1d621a342c08559b296a381a1179724f894fa2f4ee580c7855c139d
+    profiles: [local, ci, security]
+    network_mode: "service:bank"
+    depends_on:
+      bank: { condition: service_started }
+    cap_add:
+      - NET_RAW
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        set --
+        for d in /sys/class/net/eth*; do
+          [ -e "$$d" ] || continue
+          set -- "$$@" -i "$${d##*/}"
+        done
+        if [ "$$#" -eq 0 ]; then
+          echo "No eth* interfaces in the bank network namespace" >&2
+          exit 1
+        fi
+        RUN_DIR="$$(mktemp -d "/var/log/snort/run-$$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
+        chmod 0755 "$$RUN_DIR"
+        cd "$$RUN_DIR"
+        exec snort -c /etc/snort/snort.lua "$$@" -z 0 -l "$$RUN_DIR" -k none -m 022
+    volumes:
+      - ../security/snort/snort.lua:/etc/snort/snort.lua:ro
+      - ../security/snort/rules:/etc/snort/rules:ro
+      - snortlogs:/var/log/snort
+    deploy:
+      resources:
+        limits: { cpus: "0.20", memory: 256m }
+    logging: *logging
+
+  alloy:
+    # Alloy v1.9.2 has an upstream otelcol.exporter.kafka topic routing bug (#3884/#3890)
+    # fixed in v1.10.1+. Public-preview enables otelcol.storage.file persistent queue.
+    image: grafana/alloy:v1.10.1@sha256:582f5a5169cd67a2bdbf98777c1a6f596203f573cdef5c021749fd3279605768
+    command:
+      - run
+      - --stability.level=public-preview
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ../observability/alloy/config.security.alloy:/etc/alloy/config.alloy:ro
+      - snortlogs:/var/log/snort:ro
+    networks: [obs, classic_data]
+    depends_on:
+      loki: { condition: service_started }
+      kafka: { condition: service_healthy }
+
+volumes:
+  snortlogs: {}

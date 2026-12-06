@@ -6,7 +6,7 @@ services:
   mongo:
     deploy:
       resources:
-        limits: {cpus: "0.40", memory: 3g}
+        limits: {cpus: "0.20", memory: 3056m}
   bank:
     deploy:
       resources:

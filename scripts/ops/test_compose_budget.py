@@ -346,6 +346,8 @@ class RuntimeCliTests(unittest.TestCase):
     def test_inventory_declaration_and_inputs_are_validated(self):
         invalid = [
             ["runtime"],
+            ["runtime", "--security", "--no-external-connectors"],
+            ["runtime", "--platform", "--security", "--no-external-connectors"],
             ["runtime", "--no-external-connectors", "--external-connector", "edge"],
             ["runtime", "--external-connector=--bad"],
             ["runtime", "--external-connector", "edge", "--external-connector", "edge"],
@@ -405,6 +407,26 @@ class ClassicMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetError, "do not match"):
             budget.runtime_classic_phase("saltation", members + storage + [generator], [edge])
 
+    def test_security_runtime_requires_exact_inventory(self):
+        members = [container(name, nano=100_000_000) for name in budget.CLASSIC_BASE]
+        sensor = container("snort", nano=250_000_000)
+        with self.assertRaisesRegex(budget.BudgetError, "do not match"):
+            budget.runtime_classic_phase("saltation", members, [], security=True)
+        with self.assertRaisesRegex(budget.BudgetError, "unknown"):
+            budget.runtime_classic_phase("saltation", members + [sensor], [])
+        with self.assertRaisesRegex(budget.BudgetError, "wrong Compose service type"):
+            budget.runtime_classic_phase("saltation", members + [sensor._replace(oneoff="true")], [], security=True)
+
+        edge = container("edge", project="", nano=150_000_000)
+        model = {"services": {"generator": rendered_service("tools", "0.30", MIB)}}
+        with patch.object(budget, "runtime_inventory", return_value=(members + [sensor], [edge])), \
+                patch.object(budget, "render_compose", return_value=model) as render, redirect_stdout(io.StringIO()) as output:
+            result = budget.main(["runtime", "--classic", "--security", "--external-connector", "edge",
+                                  "--plan-driver", "generator"])
+        self.assertEqual(result, 0)
+        render.assert_called_once_with(classic=True, security=True)
+        self.assertIn("classic-security-generator: 17/10 vCPU", output.getvalue())
+
     def test_static_classic_limits_include_connector_and_host_headroom(self):
         services = {
             name: rendered_service(
@@ -417,6 +439,14 @@ class ClassicMatrixTests(unittest.TestCase):
             services[name] = rendered_service("local", "0.55", 512 * MIB)
         phases = budget.static_classic_matrix({"services": services})
         self.assertEqual(phases["classic-bronze"].cpu, Decimal("3.85"))
+        secure = {**services, "snort": rendered_service("local", "0.05", MIB)}
+        secure_phases = budget.static_classic_matrix({"services": secure}, security=True)
+        for phase, limits in phases.items():
+            self.assertEqual(secure_phases[phase.replace("classic-", "classic-security-")],
+                             budget.Limits(limits.cpu + Decimal("0.05"), limits.memory + MIB))
+        secure["snort"]["deploy"]["resources"]["limits"]["cpus"] = "0.051"
+        with self.assertRaisesRegex(budget.BudgetError, "classic-security-bronze exceeds budget"):
+            budget.static_classic_matrix({"services": secure}, security=True)
         services["bronze"]["deploy"]["resources"]["limits"]["cpus"] = "0.51"
         with self.assertRaisesRegex(budget.BudgetError, "classic-bronze exceeds budget"):
             budget.static_classic_matrix({"services": services})
