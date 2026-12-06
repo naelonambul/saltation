@@ -63,3 +63,7 @@ services:
     deploy:
       resources:
         limits: {cpus: "0.17", memory: 1152m}
+  ml:
+    deploy:
+      resources:
+        limits: {cpus: "0.40", memory: 1g}

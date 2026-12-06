@@ -394,6 +394,77 @@ class RuntimeCliTests(unittest.TestCase):
 
 
 class ClassicMatrixTests(unittest.TestCase):
+    def test_rendered_ml_budgets(self):
+        for security, phase, cpu, memory in (
+            (False, "classic-ml", "3.24", 15_149_826_048),
+            (True, "classic-security-ml", "3.44", 15_418_261_504),
+        ):
+            with self.subTest(phase=phase):
+                model = budget.render_compose(classic=True, security=security)
+                phases = budget.static_classic_matrix(model, security=security)
+                self.assertEqual(phases[phase], budget.Limits(Decimal(cpu), memory))
+
+    def test_ml_profile_and_dependencies(self):
+        model = budget.render_compose(classic=True)
+        budget.static_classic_matrix(model)
+        for name, field, value in (
+            ("ml", "profiles", ["tools"]),
+            ("ml", "profiles", ["ml", "local"]),
+            ("ml", "depends_on", {"namenode": {}}),
+            ("bank", "depends_on", {"ml": {}}),
+        ):
+            with self.subTest(name=name, field=field, value=value):
+                with patch.dict(model["services"][name], {field: value}):
+                    with self.assertRaises(budget.BudgetError):
+                        budget.static_classic_matrix(model)
+
+    def test_active_and_planned_ml_include_actual_connector(self):
+        edge = container("edge", project="", nano=230_000_000)
+        model = {"services": {"ml": rendered_service("ml", "0.40", 1024 * MIB)}}
+        for security, phase in ((False, "classic-ml"), (True, "classic-security-ml")):
+            members = [container(name, nano=100_000_000) for name in budget.CLASSIC_BASE]
+            if security:
+                members.append(container("snort", nano=100_000_000))
+            ml = container("ml", oneoff="true", nano=400_000_000, memory=1024 * MIB)
+            expected = budget.Limits(Fraction(len(members), 10) + Fraction(63, 100),
+                                     (len(members) + 1025) * MIB)
+            with self.subTest(phase=phase):
+                self.assertEqual(budget.runtime_classic_phase("saltation", members + [ml], [edge],
+                                                              security=security), (phase, expected))
+                args = ["runtime", "--classic", "--plan-driver", "ml", "--external-connector", "edge"]
+                if security:
+                    args.append("--security")
+                with patch.object(budget, "runtime_inventory", return_value=(members, [edge])), \
+                        patch.object(budget, "render_compose", return_value=model) as render, \
+                        redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(budget.main(args), 0)
+                render.assert_called_once_with(classic=True, security=security)
+                self.assertIn(f"{phase}: {expected.cpu} vCPU", output.getvalue())
+
+    def test_ml_rejects_incompatible_runtime_inventory(self):
+        members = [container(name, nano=100_000_000) for name in budget.CLASSIC_BASE]
+        ml = container("ml", oneoff="true", nano=400_000_000)
+        for name in ("ml", "bronze", "generator", "loadtest", *budget.CLASSIC_STORAGE):
+            extra = container(name, id="other", nano=100_000_000,
+                              oneoff="false" if name in budget.CLASSIC_STORAGE else "true")
+            with self.subTest(name=name), self.assertRaises(budget.BudgetError):
+                budget.runtime_classic_phase("saltation", members + [ml, extra], [])
+        with self.assertRaises(budget.BudgetError):
+            budget.runtime_classic_phase("saltation", members + [ml._replace(oneoff="false")], [])
+        with self.assertRaises(budget.BudgetError):
+            budget.runtime_classic_phase("saltation", members + [ml], [], security=True)
+        with self.assertRaises(budget.BudgetError):
+            budget.runtime_classic_phase("saltation", members + [ml], [], planned_tool="ml")
+
+    def test_ml_rejects_one_unit_above_either_cap(self):
+        members = [container(name, nano=100_000_000) for name in budget.CLASSIC_BASE]
+        cpu_room = 3_900_000_000 - 100_000_000 * len(members)
+        memory_room = 22_000_000_000 - MIB * len(members)
+        for nano, memory in ((cpu_room + 1, MIB), (400_000_000, memory_room + 1)):
+            ml = container("ml", oneoff="true", nano=nano, memory=memory)
+            with self.subTest(nano=nano, memory=memory), self.assertRaisesRegex(budget.BudgetError, "exceeds"):
+                budget.runtime_classic_phase("saltation", members + [ml], [])
+
     def test_load_drivers_and_bronze_use_separate_phases(self):
         members = [container(name, nano=100_000_000) for name in budget.CLASSIC_BASE]
         edge = container("edge", project="", nano=150_000_000)
@@ -435,6 +506,7 @@ class ClassicMatrixTests(unittest.TestCase):
             )
             for name in budget.CLASSIC_SERVICES
         }
+        services["ml"] = rendered_service("ml", "0.40", 1024 * MIB)
         for name in ("bank-core", "bank"):
             services[name] = rendered_service("local", "0.55", 512 * MIB)
         phases = budget.static_classic_matrix({"services": services})

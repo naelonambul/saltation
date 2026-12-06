@@ -11,6 +11,23 @@ colima start --cpu 6 --memory 10 --disk 100
 
 Docker must find the Homebrew CLI plugins: `~/.docker/config.json` contains `"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]`.
 
+## Classic ML baselines
+
+Use Bash `dc` from [Classic rollout](oci-classic-rollout.md). After export, stop Bronze, Hadoop/YARN and load drivers. One operator serializes all jobs. Set PROJECT to the project name. Use absolute paths for INPUT (exports and labels) and OUTPUT (writable by UID 10001). List actual connectors or set `peers=(--no-external-connectors)`. With Snort, add `-f infra/compose/security.yml` to dc and `--security` to preflight.
+
+```bash
+peers=(--external-connector saltation-edge)
+ml() {
+  python3 scripts/ops/check_compose_budget.py runtime --classic --project "${PROJECT:?}" --plan-driver ml "${peers[@]}" &&
+  "${dc[@]}" -p "$PROJECT" --profile ml run --rm --no-deps -v "${INPUT:?}:/inputs:ro" -v "${OUTPUT:?}:/outputs" ml "$@"
+}
+ml fds-baseline --snapshot-dir /inputs/fds --model-version V1 --output-dir /outputs &&
+  ml ids-baseline --snapshot-dir /inputs/ids --labels /inputs/labels.json \
+    --split-cutoff "${ISO_CUTOFF:?}" --snapshot-id "${SNAPSHOT_ID:?}" --model-version V2 --output-dir /outputs
+```
+
+Use the matching ISO cutoff. For fixtures, replace `--snapshot-id` with `--fixture-id`. Check outputs.
+
 ## Oracle image
 
 Oracle Database 19c Enterprise Edition is built locally from Oracle's official scripts and never published. The installation zip is downloaded by the owner after accepting Oracle's license.
@@ -131,7 +148,7 @@ Replace `saltation-edge` with the actual container name or ID. Repeat the option
 
 ### Fresh synthetic generator runs on OCI ARM64
 
-Use the qualified Rust image for new run IDs on a dedicated synthetic bank. Use the same project name, environment file and server overlays as the running stack. The overlay pins the qualified digest. Clear any `SALTATION_OCI_GENERATOR_IMAGE` override from the shell and environment file for a fresh run. The example uses the regular OCI server profile. On Stage 10, add `-f infra/compose/platform.yml --profile platform` to `stack_compose` and add `--platform` to both budget audits.
+For new run IDs, use a dedicated synthetic bank and its running project, environment file and overlays. Clear `SALTATION_OCI_GENERATOR_IMAGE` in the shell and env file to use the pinned digest. On Stage 10, add `-f infra/compose/rust-platform.yml --profile platform` to `stack_compose` and add `--platform` to both budget audits.
 
 ```bash
 project=saltation
@@ -195,7 +212,7 @@ Stage 9 broker-only operators can still run `platform up -d iggy` with `IGGY_PAS
 
    ```sh
    platform() {
-     docker compose -f infra/compose/compose.yml -f infra/compose/platform.yml --env-file infra/compose/.env --profile local --profile platform "$@"
+     docker compose -f infra/compose/compose.yml -f infra/compose/rust-platform.yml --env-file infra/compose/.env --profile local --profile platform "$@"
    }
    python3 scripts/ops/check_compose_budget.py static
    platform up -d --no-deps --wait oracle mongo bank web alloy loki prometheus grafana
@@ -256,9 +273,9 @@ platform stop iggy-connect lakekeeper lakekeeper-migrate catalog-pg rustfs
 
 ## Stage 11 OCI on-demand pipelines and ML
 
-Use the `platform` helper from Stage 10, which supplies both Compose files, the private environment file, and the `platform` profile. Ensure the Stage 10 lakehouse is running and Bronze has data. Both jobs reuse the RustFS keys in the private environment file. Build the local images before the run window with `platform --profile pipelines build pipelines` and `platform --profile ml build ml`.
+Use the Stage 10 `platform` helper with the running lakehouse and populated Bronze. Both jobs use RustFS keys from the private environment file. Prebuild with `platform --profile pipelines build pipelines` and `platform --profile ml build ml`.
 
-Under N-7, run one of `generator`, `loadtest`, `pipelines`, and `ml` at a time. Use the shared operator session to serialize each runtime preflight and launch through job exit. The preflight reads the current Docker state, so keep other operators from launching jobs or changing the stack during that interval. Use `--no-deps` to launch only the batch container against the audited services. Use the actual connector inventory in both commands.
+Under N-7, serialize generator, loadtest, pipelines and ML. One operator controls stack changes and launches from each preflight through job exit. Declare the actual connectors in both checks. Use `--effective` only on the local Linux Docker host.
 
 ```sh
 python3 scripts/ops/check_compose_budget.py runtime --effective --platform --plan-driver pipelines --external-connector saltation-edge &&

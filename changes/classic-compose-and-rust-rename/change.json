@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "classic-compose-and-rust-rename",
+  "kind": "architecture",
+  "title": "Rename platform.yml to rust-platform.yml and add Classic ML batch service",
+  "base": {
+    "ref": "main",
+    "commit": "476143c88d3a27e3aadaf68d794b4f4af0993197"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "infra/compose/**",
+    "scripts/ops/**",
+    "docs/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:a6dd330fc4fa780b1854477bb3a0b57134e3898576b83f150a8b67d588e14417",
+      "by": "ckh",
+      "at": "2026-12-06T03:11:08Z",
+      "write_scope_sha256": "sha256:23041163ffec491713fcacb38cde67a362551b00b737edfcbd76d9d5896398ac",
+      "note": "Owner approved in chat"
+    }
+  ]
+}

@@ -25,10 +25,12 @@ SERVICES = frozenset(SERVER + TOOLS)
 PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + PLATFORM_INIT + ON_DEMAND)
 CLASSIC_STORAGE = ("namenode", "datanode", "resourcemanager", "nodemanager")
 CLASSIC_BASE = frozenset(SERVER + ("kafka",))
-CLASSIC_SERVICES = CLASSIC_BASE.union(CLASSIC_STORAGE, TOOLS, ("bronze",))
+CLASSIC_JOBS = (*TOOLS, "bronze", "ml")
+CLASSIC_SERVICES = CLASSIC_BASE.union(CLASSIC_STORAGE, CLASSIC_JOBS)
 CLASSIC_PHASES = {
     "classic-server": CLASSIC_BASE,
     **{f"classic-{tool}": CLASSIC_BASE | {tool} for tool in TOOLS},
+    "classic-ml": CLASSIC_BASE | {"ml"},
     "classic-bronze-ready": CLASSIC_BASE.union(CLASSIC_STORAGE),
     "classic-bronze": CLASSIC_BASE.union(CLASSIC_STORAGE, ("bronze",)),
 }
@@ -177,7 +179,12 @@ def static_classic_matrix(model, *, security=False):
             raise BudgetError(f"{name} must use the tools profile exclusively")
         if name in (*CLASSIC_STORAGE, "bronze") and profiles != ["bronze"]:
             raise BudgetError(f"{name} must use the bronze profile exclusively")
-        if set(service.get("depends_on", {})) & set((*TOOLS, "bronze")):
+        if name == "ml" and profiles != ["ml"]:
+            raise BudgetError("ml must use the ml profile exclusively")
+        dependencies = set(service.get("depends_on", {}))
+        if name == "ml" and dependencies - CLASSIC_BASE:
+            raise BudgetError("ml depends on services outside its phase")
+        if dependencies.intersection(CLASSIC_JOBS):
             raise BudgetError(f"{name} must not automatically start an on-demand job")
         limits[name] = static_limits(name, service)
     return {
@@ -207,7 +214,7 @@ def render_compose(include_platform=False, *, classic=False, security=False):
            if key in os.environ}
     files = ["-f", "infra/compose/compose.yml"]
     if include_platform:
-        files.extend(["-f", "infra/compose/platform.yml"])
+        files.extend(["-f", "infra/compose/rust-platform.yml"])
     if classic:
         for filename in ("classic.yml", "classic-bank.yml", "classic-limits.yml"):
             files.extend(["-f", f"infra/compose/{filename}"])
@@ -370,7 +377,7 @@ def runtime_classic_phase(project, containers, connectors, planned_tool=None, *,
         name = member.service
         if member.project != project or name not in services or name in limits:
             raise BudgetError(f"unknown or duplicate classic project member {name!r}")
-        if (member.oneoff.lower() == "true") != (name in (*TOOLS, "bronze")):
+        if (member.oneoff.lower() == "true") != (name in CLASSIC_JOBS):
             raise BudgetError(f"{name} has the wrong Compose service type")
         limits[name] = member.limits(name)
     for connector in connectors:
@@ -378,7 +385,7 @@ def runtime_classic_phase(project, containers, connectors, planned_tool=None, *,
             raise BudgetError("an external connector belongs to the selected Compose project")
         external_limits.append(connector.limits(f"external connector {connector.id[:12]}"))
     if planned_tool:
-        if limits.keys() & set((*TOOLS, "bronze")):
+        if limits.keys() & set(CLASSIC_JOBS):
             raise BudgetError("a tool is already active before the proposed launch")
         candidate = static_limits(planned_tool, render_compose(classic=True, security=security)["services"][planned_tool])
         limits[planned_tool] = Limits(Fraction(candidate.cpu), candidate.memory)
@@ -434,7 +441,7 @@ def parse_args(argv):
     topology.add_argument(
         "--platform",
         action="store_true",
-        help="use merged compose.yml + platform.yml limits when evaluating --plan-driver",
+        help="use merged compose.yml + rust-platform.yml limits when evaluating --plan-driver",
     )
     runtime.add_argument("--security", action="store_true", help="require Snort in the classic phase")
     runtime.add_argument("--effective", action="store_true", help="read cgroup v2 on the local Linux Docker host")
@@ -452,8 +459,8 @@ def parse_args(argv):
     if args.mode == "runtime":
         if args.security and not args.classic:
             runtime.error("--security requires --classic")
-        if args.classic and args.plan_driver in BATCH_JOBS:
-            runtime.error("--classic supports bronze, generator and loadtest")
+        if args.classic and args.plan_driver == "pipelines":
+            runtime.error("--classic supports bronze, ml, generator and loadtest")
         if not args.classic and args.plan_driver == "bronze":
             runtime.error("bronze requires --classic")
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project):
