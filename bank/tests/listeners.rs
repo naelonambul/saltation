@@ -375,11 +375,7 @@ fn bank_command(role: &str, logs: &LogDir) -> Command {
         .env("SALTATION_LOG_DIR", &logs.0)
         .env("SALTATION_CORE_RPC_TOKEN", RPC_TOKEN)
         .env("SALTATION_MAINTENANCE_MINUTES", "0");
-    for key in [
-        "MONGO_URI",
-        "MONGO_HOST",
-        "KAFKA_BOOTSTRAP_SERVERS",
-    ] {
+    for key in ["MONGO_URI", "MONGO_HOST", "KAFKA_BOOTSTRAP_SERVERS"] {
         cmd.env_remove(key);
     }
     cmd
