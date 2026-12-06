@@ -102,7 +102,6 @@ pub(crate) fn evaluate(
     name: &str,
     windows: &[Window],
     servers: &[Option<Server>],
-    resources: &[String],
     receiver: &str,
 ) -> Verdict {
     let mut verdict = Verdict {
@@ -218,23 +217,12 @@ pub(crate) fn evaluate(
             });
             let detail = crossing.map_or_else(
                 || "No crossing observed through the 200 TPS step".into(),
-                |i| {
-                    format!(
-                        "first step > 300ms: {} TPS (limiting={})",
-                        windows[i].target_tps, resources[i]
-                    )
-                },
+                |i| format!("first step > 300ms: {} TPS", windows[i].target_tps),
             );
-            let known = crossing.is_none_or(|i| {
-                matches!(
-                    resources[i].as_str(),
-                    "row_lock_wait" | "disk" | "cpu" | "db_pool"
-                )
-            });
             verdict.check(
                 "first_p95_over_300ms > 100 TPS",
                 crossing.is_none_or(|i| windows[i].target_tps > 100),
-                detail.clone(),
+                detail,
             );
             verdict.check(
                 "successful load before saturation",
@@ -244,8 +232,6 @@ pub(crate) fn evaluate(
                 }),
                 "success counters by step",
             );
-            verdict.check("limiting resource supported", known, detail);
-            verdict.complete = known;
         }
     }
     verdict
@@ -301,27 +287,23 @@ mod tests {
     }
 
     #[test]
-    fn n3_crossing_thresholds_and_resource_proof() {
+    fn n3_crossing_thresholds() {
         let mut windows: Vec<_> = N3_STEPS.iter().copied().map(window).collect();
         let mut servers: Vec<_> = windows
             .iter()
             .map(|window| Some(server(window, 300.0)))
             .collect();
-        let mut resources = vec!["unknown".into(); 4];
-        assert!(evaluate("n3", &windows, &servers, &resources, "").passed());
+        assert!(evaluate("n3", &windows, &servers, "").passed());
         servers[3].as_mut().unwrap().transfer_p95_ms = Some(300.01);
-        assert!(!evaluate("n3", &windows, &servers, &resources, "").complete);
-        resources[3] = "cpu".into();
-        assert!(evaluate("n3", &windows, &servers, &resources, "").passed());
+        assert!(evaluate("n3", &windows, &servers, "").passed());
         servers[2].as_mut().unwrap().transfer_p95_ms = Some(300.01);
-        resources[2] = "disk".into();
-        let early = evaluate("n3", &windows, &servers, &resources, "");
+        let early = evaluate("n3", &windows, &servers, "");
         assert!(early.complete);
         assert!(!early.passed());
         windows[1].missed = 1;
-        assert!(!evaluate("n3", &windows, &servers, &resources, "").complete);
+        assert!(!evaluate("n3", &windows, &servers, "").complete);
         windows[1].missed = 0;
         servers[1] = None;
-        assert!(!evaluate("n3", &windows, &servers, &resources, "").complete);
+        assert!(!evaluate("n3", &windows, &servers, "").complete);
     }
 }

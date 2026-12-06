@@ -19,7 +19,7 @@ use super::timing::{
     LiveAdmission, checked_live_time, checkpoint_date, checkpoint_time, conflict, enabled,
     is_normal, iso, live_admission, live_end, midnight, partition_waves, validate_run,
 };
-use super::workload::{DayWaves, Workload};
+use super::workload::{Workload, day_waves};
 use super::{Phase, RunConfig};
 
 #[expect(
@@ -35,20 +35,10 @@ pub async fn run(
     run: &RunConfig,
     phase: Phase,
     stop: watch::Receiver<bool>,
-    resume: bool,
-    exited_owner: Option<&str>,
 ) -> Result<Value> {
     ensure!(
         phase == Phase::Backfill || run.live_at.is_some(),
         "live cutover requires --live-at"
-    );
-    ensure!(
-        phase != Phase::Live || resume,
-        "run-live requires --resume with its matching backfill checkpoint"
-    );
-    ensure!(
-        exited_owner.is_none() || resume,
-        "exited owner recovery requires --resume"
     );
     validate_run(run)?;
     let run = RunConfig {
@@ -70,41 +60,34 @@ pub async fn run(
     {
         return Err(conflict("invalid SALTATION_CODE_REVISION format").into());
     }
-    let provenance = (!revision.is_empty()).then(|| doc! {"code_revision": revision});
-    let journal = Stage6Journal::new(truth, run_id, new_ulid())?;
-    let claimed = journal
-        .claim(to_document(&workload.inputs)?, exited_owner, provenance)
-        .await?;
+    let provenance = if revision.is_empty() {
+        doc! {}
+    } else {
+        doc! {"code_revision": revision}
+    };
+    let (journal, progress) = Stage6Journal::start(
+        truth,
+        run_id,
+        new_ulid(),
+        to_document(&workload.inputs)?,
+        provenance,
+        phase == Phase::Live,
+    )
+    .await?;
+    let progress = from_document(progress)?;
+    let mut clock = BackfillClock::new(bank, &journal, progress);
+    let mut people = People::new();
     let result: Result<Value> = async {
-        if claimed.get_bool("completed").unwrap_or(false) {
-            return Ok(from_document(claimed.get_document("summary")?.clone())?);
-        }
-        let progress = match claimed.get("progress") {
-            None => json!({}),
-            Some(value) => from_document(value.as_document().ok_or_else(|| conflict("recorded progress is malformed"))?.clone())?,
-        };
-        let mut clock = BackfillClock::new(bank, &journal, progress);
-        let mut people = People::new();
-        let result: Result<Value> = async {
-            if clock.progress != json!({}) && !resume {
-                return Err(conflict("run already exists, use --resume").into());
+        let fresh = clock.progress["seed_state"].is_null();
+        if fresh {
+            if bank.clock().await?["mode"] != "BACKFILL" {
+                return Err(conflict("new workload requires a dedicated BACKFILL bank").into());
             }
-            if journal.unresolved().await? {
-                return Err(conflict("run has unconfirmed operations and needs reconciliation").into());
-            }
-            if clock.progress["seed_state"] == "unconfirmed" {
-                return Err(conflict("world seeding was interrupted and requires inspection").into());
-            }
-            if phase == Phase::Live && !enabled(&clock.progress, "backfill_finished") {
-                return Err(conflict("live requires completed preparation from its matching backfill").into());
-            }
-            let fresh = clock.progress["seed_state"].is_null();
-            if fresh {
-                if bank.clock().await?["mode"] != "BACKFILL" {
-                    return Err(conflict("new workload requires a dedicated BACKFILL bank").into());
-                }
-                clock.save(json!({"seed_state": "unconfirmed"})).await?;
-                seed_world(bank, truth, &WorldSeedOptions {
+            clock.save(json!({"seed_state": "unconfirmed"})).await?;
+            seed_world(
+                bank,
+                truth,
+                &WorldSeedOptions {
                     seed,
                     population: config.population,
                     start,
@@ -113,49 +96,87 @@ pub async fn run(
                     first_at: workload.first,
                     analysts: &[],
                     run_id: Some(run_id),
-                }).await?;
-                if clock.backfill_time().await? != workload.first {
-                    return Err(conflict("seeded bank clock does not match the first workload date").into());
-                }
+                },
+            )
+            .await?;
+            if clock.backfill_time().await? != workload.first {
+                return Err(
+                    conflict("seeded bank clock does not match the first workload date").into(),
+                );
             }
-            let (roster, digest) = protected_people(truth, &workload.numbers).await?;
-            people = roster;
-            if fresh {
-                clock.save(json!({
+        }
+        let (roster, digest) = protected_people(truth, &workload.numbers).await?;
+        people = roster;
+        if fresh {
+            clock
+                .save(json!({
                     "seed_state": "seeded", "roster_digest": digest,
-                    "current": iso(workload.first), "intended": null, "paused": false, "backfill_day": run.first,
-                })).await?;
-            } else if clock.progress["roster_digest"] != digest {
-                return Err(conflict("protected roster identities changed since provisioning").into());
-            }
-            clock.save(json!({"status": "running"})).await?;
-            let executor = Stage6Executor::new(bank, truth, &journal, people.clone(), workload.schedule.profiles.iter().cloned().collect());
-            let status = drive(&workload, phase, &mut clock, &executor, &journal, &people, &mut Stop(stop)).await?;
-            let totals: Value = from_document(journal.totals().await?)?;
-            if status == "completed" && totals["credit"] != json!(planned_counts(&workload.schedule, run.live_at.is_some())) {
-                return Err(conflict("credited scenario counts differ from the scheduled quotas").into());
-            }
-            clock.save(json!({"status": status})).await?;
-            let summary = summary(&workload, &journal, &people, status, &clock.progress, totals).await?;
-            if status == "completed" {
-                journal.finish(to_document(&summary)?).await?;
-            }
-            Ok(summary)
-        }.await;
-        if let Err(error) = &result {
-            let status = if matches!(error.downcast_ref::<RecoveryError>(), Some(RecoveryError::Conflict(_))) { "blocked" } else { "failed" };
-            let _ = async {
+                    "current": iso(workload.first), "paused": false, "backfill_day": run.first,
+                }))
+                .await?;
+        } else if clock.progress["roster_digest"] != digest {
+            return Err(conflict("protected roster identities changed since provisioning").into());
+        }
+        clock.save(json!({"status": "running"})).await?;
+        let executor = Stage6Executor::new(
+            bank,
+            truth,
+            &journal,
+            people.clone(),
+            workload.schedule.profiles.iter().cloned().collect(),
+        );
+        let status = drive(
+            &workload,
+            phase,
+            &mut clock,
+            &executor,
+            &journal,
+            &people,
+            &mut Stop(stop),
+        )
+        .await?;
+        let totals: Value = from_document(journal.totals().await?)?;
+        if status == "completed"
+            && totals["credit"] != json!(planned_counts(&workload.schedule, run.live_at.is_some()))
+        {
+            return Err(
+                conflict("credited scenario counts differ from the scheduled quotas").into(),
+            );
+        }
+        clock.progress["status"] = json!(status);
+        let summary = summary(
+            &workload,
+            &journal,
+            &people,
+            status,
+            &clock.progress,
+            totals,
+        )
+        .await?;
+        if status == "completed" {
+            journal.finish(to_document(&summary)?).await?;
+        } else {
+            clock.save(json!({"status":status})).await?;
+        }
+        Ok(summary)
+    }
+    .await;
+    if let Err(error) = &result {
+        let status = if matches!(
+            error.downcast_ref::<RecoveryError>(),
+            Some(RecoveryError::Conflict(_))
+        ) {
+            "blocked"
+        } else {
+            "failed"
+        };
+        let _ = async {
                 let totals: Value = from_document(journal.totals().await?)?;
                 let scenarios = scenario_outcomes(&workload.schedule, &journal, &people).await?;
                 clock.save(json!({"status": status, "operation_counts": totals, "scenario_counts": scenarios})).await
             }.await;
-        }
-        result
-    }.await;
-    let released = journal.release().await;
-    let result = result?;
-    released?;
-    Ok(result)
+    }
+    result
 }
 
 async fn protected_people(truth: &TruthStore, numbers: &[String]) -> Result<(People, String)> {
@@ -196,7 +217,7 @@ async fn drive(
     if !enabled(&clock.progress, "backfill_finished") {
         let mut day = checkpoint_date(&clock.progress, "backfill_day")?;
         while midnight(day) < workload.backfill_end {
-            let waves = DayWaves::new(workload, &clock.progress, day, None)?;
+            let waves = day_waves(workload, day, None);
             if !driver.run_day(waves, clock, stop, None).await? {
                 return Ok("stopped");
             }
@@ -208,7 +229,7 @@ async fn drive(
                 return Ok("stopped");
             }
             clock.move_clock(boundary).await?;
-            clock.save(json!({"backfill_day": next, "wave_date": null, "wave_offset": 0, "wave_day_digest": null})).await?;
+            clock.save(json!({"backfill_day": next})).await?;
             if let Some(prune) = day
                 .checked_sub_days(chrono::Days::new(7))
                 .filter(|day| *day >= workload.run.first)
@@ -235,31 +256,16 @@ async fn drive(
         .run
         .live_at
         .expect("a live phase has a planned start");
-    let resuming = clock.progress.get("live_started").is_some();
-    if !resuming && !clock.begin_live(planned, stop).await? {
+    if !clock.begin_live(planned, stop).await? {
         return Ok("stopped");
     }
     let started = checkpoint_time(&clock.progress, "live_started")?;
     let end = live_end(started, workload.run.live_seconds)?;
     let planned_end = live_end(planned, workload.run.live_seconds)?;
-    let mut day = if clock.progress.get("live_day").is_some() {
-        checkpoint_date(&clock.progress, "live_day")?
-    } else {
-        planned.date_naive()
-    };
-    let mut resumed_waves = None;
-    if resuming {
-        if clock.progress["wave_date"] == format!("live:{day}") {
-            resumed_waves = Some(DayWaves::new(workload, &clock.progress, day, Some(end))?);
-        }
-        clock.begin_live(planned, stop).await?;
-    }
+    let mut day = planned.date_naive();
     clock.save(json!({"live_end": iso(end)})).await?;
     while midnight(day) < planned_end.max(end) {
-        let waves = match resumed_waves.take() {
-            Some(waves) => waves,
-            None => DayWaves::new(workload, &clock.progress, day, Some(end))?,
-        };
+        let waves = day_waves(workload, day, Some(end));
         if !driver
             .run_day(waves, clock, stop, Some((started, end)))
             .await?
@@ -269,7 +275,7 @@ async fn drive(
         day = day
             .succ_opt()
             .ok_or_else(|| conflict("live day is out of range"))?;
-        clock.save(json!({"live_day": day, "wave_date": null, "wave_offset": 0, "wave_day_digest": null})).await?;
+        clock.save(json!({"live_day": day})).await?;
     }
     loop {
         let now = checked_live_time(&clock.bank.clock().await?, started)?;
@@ -290,19 +296,16 @@ async fn drive(
 impl Driver<'_, '_> {
     async fn run_day(
         &self,
-        day: DayWaves,
+        buckets: Vec<Vec<Wave>>,
         clock: &mut BackfillClock<'_>,
         stop: &mut Stop,
         live: Option<(Instant, Instant)>,
     ) -> Result<bool> {
-        if day.buckets.is_empty() {
+        if buckets.is_empty() {
             return Ok(!stop.requested());
         }
-        for bucket in day.buckets {
-            for segment in partition_waves(
-                bucket.into_iter().filter(|wave| wave.index > day.offset),
-                live.is_none(),
-            ) {
+        for bucket in buckets {
+            for segment in partition_waves(bucket, live.is_none()) {
                 if segment.batch {
                     let items = segment
                         .waves
@@ -310,30 +313,17 @@ impl Driver<'_, '_> {
                         .flat_map(wave_items)
                         .collect::<Vec<_>>();
                     let prepared = self.executor.prepare_chunk(&items).await?;
-                    let mut last_done = None;
                     for wave in &segment.waves {
                         if stop.requested() {
                             break;
                         }
-                        let terminal = wave.items.iter().all(|item| {
-                            prepared
-                                .get(&(item.episode.id.clone(), item.step.name.clone()))
-                                .and_then(|row| row.get_str("state").ok())
-                                .is_some_and(|state| matches!(state, "succeeded" | "declined"))
-                        });
-                        if !terminal {
-                            if !clock.gate(stop).await? {
-                                break;
-                            }
-                            clock.advance_backfill(wave.at).await?;
-                            self.executor
-                                .execute_wave(&wave_items(wave).collect::<Vec<_>>(), &prepared)
-                                .await?;
+                        if !clock.gate(stop).await? {
+                            break;
                         }
-                        last_done = Some(wave.index);
-                    }
-                    if let Some(index) = last_done {
-                        save_wave(clock, &day.key, &day.digest, index).await?;
+                        clock.advance_backfill(wave.at).await?;
+                        self.executor
+                            .execute_wave(&wave_items(wave).collect::<Vec<_>>(), &prepared)
+                            .await?;
                     }
                     if stop.requested() {
                         return Ok(false);
@@ -384,7 +374,6 @@ impl Driver<'_, '_> {
                     {
                         result?;
                     }
-                    save_wave(clock, &day.key, &day.digest, wave.index).await?;
                 }
             }
         }
@@ -443,15 +432,4 @@ fn wave_items(wave: &Wave) -> impl Iterator<Item = (Episode, Step, Instant)> + '
     wave.items
         .iter()
         .map(|item| (item.episode.clone(), item.step.clone(), wave.at))
-}
-
-async fn save_wave(
-    clock: &mut BackfillClock<'_>,
-    key: &str,
-    digest: &str,
-    offset: usize,
-) -> Result<()> {
-    clock
-        .save(json!({"wave_date": key, "wave_offset": offset, "wave_day_digest": digest}))
-        .await
 }

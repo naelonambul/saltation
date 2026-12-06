@@ -12,15 +12,12 @@ impl Stage6Journal {
             "episode_id": { "$regex": normal_day_regex([day_iso]) },
             "state": { "$in": TERMINAL.as_slice() },
         };
-        let claim = self.claim_id.lock().await;
-        let claim_id = self.require_owner(&claim).await?;
-        let archived = self.archived_normal(self.owned_run_key(claim_id)).await?;
+        let archived = self.archived_normal(self.run_key()).await?;
         if !archived.contains_key(day_iso) {
             let rollup = self.operation_rollup(filter.clone()).await?;
             if !rollup.is_empty() {
                 let path = format!("archived_normal.{day_iso}");
-                self.update_run(claim_id, doc! { "$set": { path: rollup } })
-                    .await?;
+                self.update_run(doc! { "$set": { path: rollup } }).await?;
             }
         }
         Ok(self.operations.delete_many(filter).await?.deleted_count)

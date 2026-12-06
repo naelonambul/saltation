@@ -59,8 +59,6 @@ pub enum Command {
         normal_count: u32,
         #[arg(long, default_value_t = 1)]
         fraud_cycles: u32,
-        #[arg(long, value_name = "OWNER")]
-        recover_exited_owner: Option<String>,
     },
     GeneratorBc {
         #[arg(long)]
@@ -73,8 +71,6 @@ pub enum Command {
         transfer_amount: i64,
         #[arg(long, allow_negative_numbers = true)]
         withdraw_amount: i64,
-        #[arg(long, value_name = "OWNER")]
-        recover_exited_owner: Option<String>,
     },
     GeneratorCards(Fixture),
     GeneratorBehavior(Fixture),
@@ -103,8 +99,6 @@ pub struct Fixture {
     pub run_id: String,
     #[arg(long, value_parser = parse_date)]
     pub date: NaiveDate,
-    #[arg(long, value_name = "OWNER")]
-    pub recover_exited_owner: Option<String>,
 }
 
 #[derive(Debug, Args, Serialize)]
@@ -138,10 +132,6 @@ pub struct Stage6 {
     pub workers: i64,
     #[arg(long, default_value_t = 60, allow_negative_numbers = true)]
     pub bucket_seconds: i64,
-    #[arg(long)]
-    pub resume: bool,
-    #[arg(long, value_name = "OWNER")]
-    pub recover_exited_owner: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

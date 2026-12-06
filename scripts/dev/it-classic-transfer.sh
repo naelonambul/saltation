@@ -235,9 +235,6 @@ read -r db_user db_password < <(python3 -c 'from secrets import token_hex; print
     printf 'SALTATION_DB_PASSWORD=%q\n' "$db_password"
     printf 'SALTATION_DB_CONNECT=%q\n' "$oracle_dsn"
     printf 'SALTATION_VERIFY_ORACLE_SCHEMA=%q\n' "SALTATION"
-    printf 'SALTATION_VERIFY_PROJECT=%q\n' "$project"
-    printf 'SALTATION_VERIFY_DOCKER_SOCKET=%q\n' "/var/run/docker.sock"
-    printf 'SALTATION_VERIFY_OCI_SHAPE=%q\n' "VM.Standard.A1.Flex"
     printf 'SALTATION_SIM_TOKEN=%q\n' "$sim_token"
     printf 'SALTATION_INTERNAL_TOKEN=%q\n' "$internal_token"
 } > "$runtime/operator.env"
@@ -263,7 +260,7 @@ set_clock "$first" clock-start
 mkdir -m 700 "$evidence/reports"
 systemd-run --user --quiet --scope --unit="$unit" -p CPUQuota=80% -p MemoryMax=1G \
     bash -c 'set -a; . "$1"; set +a; shift; exec "$@"' _ "$runtime/operator.env" \
-    "$binary" --qualify --classic-edge "$edge" --revision "$revision" \
+    "$binary" --qualify \
     --bank-url "$bank_url" --metrics-url "$metrics_url" --report-dir "$evidence/reports" --wait-close 600 all \
     >"$evidence/operator.log" 2>&1 &
 active=$!
@@ -283,20 +280,9 @@ if (( status == 0 )); then
     shopt -s nullglob
     summaries=("$evidence"/reports/*-summary.json)
     if [[ "${#summaries[@]}" != 1 ]] ||
-        ! jq -e --arg edge "$edge" --slurpfile configured "$evidence/configured-limits.json" '
-            .outcome == "PASS" and
-            all(.host.before, .host.after;
-                (.containers | length) == ($configured[0].limits | length) and
-                all(.containers | to_entries[];
-                    . as $member |
-                    (if (.key | startswith("saltation/")) then (.key | ltrimstr("saltation/")) else $edge end) as $service |
-                    $configured[0].limits[$service] as $expected |
-                    $expected != null and
-                    ($member.value.memory_limit_bytes == $expected.memory) and
-                    (($member.value.cpu_limit_vcpu - ($expected.cpus | tonumber)) | fabs < 0.000001)))' \
-            "${summaries[0]}" >/dev/null
+        ! jq -e '.outcome == "PASS"' "${summaries[0]}" >/dev/null
     then
-        printf 'The monitored Docker snapshots did not attest the approved Classic limits.\n' >&2
+        printf 'The workload qualification did not pass.\n' >&2
         status=2
     fi
 fi

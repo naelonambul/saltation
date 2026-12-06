@@ -2,11 +2,10 @@ use std::collections::BTreeMap;
 
 use futures_util::TryStreamExt;
 use mongodb::Collection;
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Document, doc};
 use mongodb::error::{Error as MongoError, ErrorKind, WriteFailure};
-use mongodb::options::ReturnDocument;
 
-use super::format::{provenance_filter, require_rust_format, rust_inputs, rust_provenance};
+use super::format::{rust_inputs, rust_provenance};
 use super::store::{TruthStore, durable_collection};
 
 #[derive(Debug, thiserror::Error)]
@@ -30,77 +29,35 @@ pub struct RecoveryJournal {
     runs: Collection<Document>,
     labels: Collection<Document>,
     pub run_id: String,
-    pub owner: String,
     pub kind: String,
 }
 
 impl RecoveryJournal {
-    pub fn new(truth: &TruthStore, run_id: impl Into<String>, owner: impl Into<String>) -> Self {
-        Self::with_kind(truth, run_id, owner, "generator-bc")
+    pub fn new(truth: &TruthStore, run_id: impl Into<String>) -> Self {
+        Self::with_kind(truth, run_id, "generator-bc")
     }
 
     pub fn with_kind(
         truth: &TruthStore,
         run_id: impl Into<String>,
-        owner: impl Into<String>,
         kind: impl Into<String>,
     ) -> Self {
         Self {
             runs: durable_collection(&truth.database, "runs"),
             labels: truth.labels.clone(),
             run_id: run_id.into(),
-            owner: owner.into(),
             kind: kind.into(),
         }
     }
 
-    pub async fn claim(
-        &self,
-        inputs: Document,
-        exited_owner: Option<&str>,
-    ) -> Result<Document, RecoveryError> {
-        let inputs = rust_inputs(inputs);
-        let id = doc! { "_id": &self.run_id };
-        let mut run = self.runs.find_one(id.clone()).await?;
-        if run.is_none() && exited_owner.is_none() {
-            let new = doc! {
-                "_id": &self.run_id,
-                "kind": &self.kind,
-                "inputs": &inputs,
-                "operations": {},
-                "provenance": rust_provenance(doc! {}),
-            };
-            insert_if_absent(&self.runs, new).await?;
-            run = self.runs.find_one(id.clone()).await?;
-        }
-        let mismatch = || {
-            RecoveryError::conflict(
-                "run inputs differ, the run already has an owner, or the claim is stale",
-            )
-        };
-        let run = run.ok_or_else(mismatch)?;
-        require_rust_format(&run)?;
-        let stored_inputs = run.get_document("inputs")?;
-        if *stored_inputs != inputs {
-            return Err(mismatch());
-        }
-        let mut filter = doc! {
-            "_id": &self.run_id,
-            "kind": &self.kind,
-            "inputs": { "$eq": stored_inputs },
-            "owner": exited_owner.map_or(Bson::Null, Bson::from),
-        };
-        filter.extend(provenance_filter());
+    pub async fn start(&self, inputs: Document) -> Result<(), RecoveryError> {
         self.runs
-            .find_one_and_update(filter, doc! { "$set": { "owner": &self.owner } })
-            .return_document(ReturnDocument::After)
-            .await?
-            .ok_or_else(mismatch)
-    }
-
-    pub async fn release(&self) -> Result<(), RecoveryError> {
-        self.update(doc! { "$unset": { "owner": "" } }, doc! {})
-            .await
+            .insert_one(doc! {
+                "_id": &self.run_id, "kind": &self.kind, "inputs": rust_inputs(inputs),
+                "operations": {}, "completed": false, "provenance": rust_provenance(doc! {}),
+            })
+            .await?;
+        Ok(())
     }
 
     pub async fn prepare(&self, name: &str, operation: Document) -> Result<(), RecoveryError> {
@@ -132,13 +89,12 @@ impl RecoveryJournal {
     }
 
     async fn update(&self, update: Document, conditions: Document) -> Result<(), RecoveryError> {
-        let mut filter = doc! { "_id": &self.run_id, "owner": &self.owner, "kind": &self.kind };
-        filter.extend(provenance_filter());
+        let mut filter = doc! { "_id": &self.run_id, "completed": false, "kind": &self.kind };
         filter.extend(conditions);
         matched(
             self.runs.update_one(filter, update).await?.matched_count,
             1,
-            "the run owner or operation state changed",
+            "the run or operation state changed",
         )
     }
 
@@ -258,17 +214,6 @@ pub(super) fn only_duplicate_inserts(error: &MongoError) -> bool {
         && error.write_errors.as_ref().is_some_and(|errors| {
             !errors.is_empty() && errors.iter().all(|error| error.code == 11000)
         }))
-}
-
-pub(super) async fn insert_if_absent(
-    collection: &Collection<Document>,
-    document: Document,
-) -> Result<bool, RecoveryError> {
-    match collection.insert_one(document).await {
-        Ok(_) => Ok(true),
-        Err(error) if is_duplicate(&error) => Ok(false),
-        Err(error) => Err(error.into()),
-    }
 }
 
 pub(super) fn matched(actual: u64, expected: usize, message: &str) -> Result<(), RecoveryError> {

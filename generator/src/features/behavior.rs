@@ -77,7 +77,6 @@ pub async fn run(
     run_id: &str,
     seed: i64,
     day: NaiveDate,
-    exited_owner: Option<&str>,
 ) -> Result<Document> {
     ensure!(
         (1..10_000).contains(&day.year())
@@ -86,42 +85,57 @@ pub async fn run(
     );
     let (actions, reservations) = fixture_plan(day)?;
     let first = iso(instant(day, 9, 58, 0));
-    let journal = RecoveryJournal::with_kind(truth, run_id, new_ulid(), "generator-behavior");
-    let manifest = journal.claim(doc! {
+    let journal = RecoveryJournal::with_kind(truth, run_id, "generator-behavior");
+    journal.start(doc! {
         "version": VERSION, "seed": seed, "date": day.to_string(), "f_active_hours_kst": F_ACTIVE_HOURS.to_vec(),
         "plan": actions.iter().map(Action::document).collect::<Vec<_>>(),
         "reservations": reservations.iter().map(Reservation::document).collect::<Vec<_>>(),
-    }, exited_owner).await?;
-    let result = async {
-        if manifest.get_bool("completed").unwrap_or(false) {
-            return Ok(manifest.get_document("summary")?.clone());
-        }
-        let people = fixture_roster(truth, &SUBJECTS, FIXTURE_START, "behavior fixture roster is incomplete").await?;
-        let binding = roster_binding(&people, &["customer_no", "account_no", "phone", "fintech_use_num", "name"])?;
-        let progress = manifest.get_document("progress").cloned().unwrap_or_default();
-        ensure!(progress.is_empty() || progress.get_str("roster_binding")? == binding, "behavior fixture roster changed");
-        let mut proof = BehaviorRun {
-            clock: FixtureClock { bank, journal: &journal, progress },
-            ops: Operations { journal: &journal, records: manifest.get_document("operations")?.clone() },
-            people, tokens: BTreeMap::new(),
-        };
-        if proof.clock.progress.is_empty() {
-            proof.clock.save(doc! {
-                "current": &first, "intended": Bson::Null, "paused": false, "business_start": &first,
-                "roster_binding": binding, "started_at": iso(Utc::now()),
-            }).await?;
-        }
-        if let Err(error) = proof.execute(&actions).await {
-            let summary = proof.summary(&actions, seed, false)?;
-            proof.clock.save(doc! { "last_summary": summary }).await?;
-            return Err(error);
-        }
-        let summary = proof.summary(&actions, seed, true)?;
-        journal.finish(Some(summary.clone())).await?;
-        Ok(summary)
-    }.await;
-    journal.release().await?;
-    result
+    }).await?;
+    let people = fixture_roster(
+        truth,
+        &SUBJECTS,
+        FIXTURE_START,
+        "behavior fixture roster is incomplete",
+    )
+    .await?;
+    let binding = roster_binding(
+        &people,
+        &[
+            "customer_no",
+            "account_no",
+            "phone",
+            "fintech_use_num",
+            "name",
+        ],
+    )?;
+    let mut proof = BehaviorRun {
+        clock: FixtureClock {
+            bank,
+            journal: &journal,
+            progress: doc! {},
+        },
+        ops: Operations {
+            journal: &journal,
+            records: doc! {},
+        },
+        people,
+        tokens: BTreeMap::new(),
+    };
+    proof
+        .clock
+        .save(doc! {
+            "current": &first, "intended": Bson::Null, "paused": false, "business_start": &first,
+            "roster_binding": binding, "started_at": iso(Utc::now()),
+        })
+        .await?;
+    if let Err(error) = proof.execute(&actions).await {
+        let summary = proof.summary(&actions, seed, false)?;
+        proof.clock.save(doc! { "last_summary": summary }).await?;
+        return Err(error);
+    }
+    let summary = proof.summary(&actions, seed, true)?;
+    journal.finish(Some(summary.clone())).await?;
+    Ok(summary)
 }
 
 struct BehaviorRun<'a> {

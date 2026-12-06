@@ -13,11 +13,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Deserialize)]
-struct Reference {
-    schedule: Vec<Vector>,
-}
-
-#[derive(Deserialize)]
 struct Vector {
     config: ScheduleConfig,
     seed: i64,
@@ -30,9 +25,7 @@ struct Vector {
 }
 
 fn vectors() -> Vec<Vector> {
-    serde_json::from_str::<Reference>(include_str!("fixtures/python_reference.json"))
-        .expect("Python reference fixture")
-        .schedule
+    serde_json::from_str(include_str!("fixtures/schedules.json")).expect("schedule vectors")
 }
 
 impl Vector {

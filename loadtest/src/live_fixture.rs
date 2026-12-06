@@ -54,15 +54,8 @@ async fn live_oracle_parity() -> Result<()> {
         "180",
         "n3",
     ])?;
-    let (scenario, attempts, failed) = run_scenario(
-        &args,
-        &client,
-        &actors,
-        "n3",
-        args.duration(180.0),
-        &args.steps()?,
-    )
-    .await?;
+    let (scenario, attempts, failed) =
+        run_scenario(&client, &actors, "n3", args.duration(180.0), &args.steps()?).await?;
     ensure!(!failed, "the N-3 window did not finish");
     let window = &scenario.data["windows"][0];
     let server = &window["server"];

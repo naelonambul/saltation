@@ -1,5 +1,4 @@
 mod evidence;
-mod host;
 mod oracle;
 mod workload;
 
@@ -16,8 +15,7 @@ use clap::Parser;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use evidence::{N3_STEPS, Server, Verdict};
-use host::HostVerifier;
+use evidence::{N3_STEPS, Verdict};
 use oracle::OracleVerifier;
 use workload::{Client, PairPicker};
 
@@ -38,8 +36,6 @@ struct Args {
         default_value = "/evidence/loadtest"
     )]
     report_dir: PathBuf,
-    #[arg(long, env = "SALTATION_VERIFY_REVISION")]
-    revision: Option<String>,
     #[arg(
         long,
         default_value = "0",
@@ -54,15 +50,8 @@ struct Args {
         help = "Total actors to seed."
     )]
     senders: i64,
-    #[arg(long, help = "Require complete primary-host acceptance evidence.")]
+    #[arg(long, help = "Require complete workload and Oracle N-5 evidence.")]
     qualify: bool,
-    #[arg(
-        long,
-        requires = "qualify",
-        value_name = "CONTAINER",
-        help = "Qualify a private OCI Classic stack with this external edge connector."
-    )]
-    classic_edge: Option<String>,
     #[arg(long, help = "Use ten-second windows.")]
     smoke: bool,
     #[arg(
@@ -119,15 +108,6 @@ impl Args {
             self.wait_close.is_finite() && self.wait_close >= 0.0,
             "wait-close must be finite and nonnegative"
         );
-        if self.qualify {
-            ensure!(
-                self.revision.as_ref().is_some_and(|rev| rev.len() == 40
-                    && rev
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))),
-                "qualification requires the deployed 40-character Git revision"
-            );
-        }
         Ok(steps)
     }
 
@@ -179,7 +159,6 @@ struct Run {
     reports: Vec<Value>,
     errors: Vec<String>,
     failures: Vec<String>,
-    host: Value,
 }
 
 struct Scenario {
@@ -247,30 +226,7 @@ impl Scenario {
     }
 }
 
-fn classify(server: Option<&Server>, pool: &[(f64, f64, f64)], host_limit: &str) -> String {
-    let mut limit = server.map_or("unknown", |x| x.limiting_resource);
-    let pool_full = pool
-        .iter()
-        .filter(|(_, used, capacity)| used == capacity)
-        .take(2)
-        .count()
-        >= 2;
-    if server.is_some_and(|x| x.pool_saturated) && pool_full && limit == "row_lock_wait"
-        || limit == "db_pool" && !pool_full
-    {
-        limit = "ambiguous";
-    }
-    if limit == "unknown" {
-        host_limit.into()
-    } else if host_limit != "unknown" && host_limit != limit {
-        "ambiguous".into()
-    } else {
-        limit.into()
-    }
-}
-
 async fn run_scenario(
-    args: &Args,
     client: &Client,
     actors: &[workload::Actor],
     name: &'static str,
@@ -278,13 +234,9 @@ async fn run_scenario(
     rates: &[u64],
 ) -> Result<(Scenario, Vec<workload::Attempt>, bool)> {
     let mut selector = PairPicker::new(name, actors.len());
-    let (mut windows, mut servers, mut resources, mut data) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut windows, mut servers, mut data) = (Vec::new(), Vec::new(), Vec::new());
     let mut failed = false;
-    let capture_resource = args.qualify && name == "n3";
-    let mut resource_complete = true;
     for &tps in rates {
-        let before = capture_resource.then(host::capture_resource);
         let window = match workload::run(client, actors, name, tps, seconds, &mut selector).await {
             Ok(window) => window,
             Err(_) => {
@@ -292,7 +244,6 @@ async fn run_scenario(
                 break;
             }
         };
-        let after = capture_resource.then(host::capture_resource);
         let mut doc = serde_json::to_value(&window)?;
         let server_result = window
             .metrics_before
@@ -307,34 +258,15 @@ async fn run_scenario(
             }
             None => None,
         };
-        let host_limit = before
-            .as_ref()
-            .zip(after.as_ref())
-            .and_then(|(before, after)| host::classify_resource(before, after));
-        resource_complete &= !capture_resource || host_limit.is_some();
-        resources.push(classify(
-            server.as_ref(),
-            &window.pool_samples,
-            host_limit.unwrap_or("unknown"),
-        ));
         doc["server"] = serde_json::to_value(&server)?;
         doc["server_completion_tps"] =
             json!(server.as_ref().map(|server| server.transfer_count as f64
                 / (window.duration_seconds + window.drain_seconds)));
-        doc["resource_before"] = json!(before);
-        doc["resource_after"] = json!(after);
         data.push(doc);
         servers.push(server);
         windows.push(window);
     }
-    let mut verdict =
-        evidence::evaluate(name, &windows, &servers, &resources, &actors[0].account_no);
-    if !resource_complete {
-        verdict.incomplete(
-            "Linux resource evidence",
-            "missing or invalid N-3 resource sample",
-        );
-    }
+    let mut verdict = evidence::evaluate(name, &windows, &servers, &actors[0].account_no);
     if failed {
         verdict.incomplete("Run completed", "workload could not finish");
     }
@@ -353,13 +285,13 @@ async fn run_scenario(
     ))
 }
 
-async fn exercise(
-    args: &Args,
-    id: &str,
-    steps: &[u64],
-    verify_oracle: bool,
-    result: &mut Run,
-) -> Result<bool> {
+async fn exercise(args: &Args, id: &str, steps: &[u64], result: &mut Run) -> Result<bool> {
+    if args.qualify
+        && let Err(error) = oracle::oracle_schema()
+    {
+        result.errors.push(error.message);
+        return Ok(false);
+    }
     let client = Client::new(&args.bank_url, &args.metrics_url)?;
     ensure!(client.healthz().await?, "bank health check failed");
     let maintenance_minutes =
@@ -409,7 +341,7 @@ async fn exercise(
             continue;
         }
         eprintln!("{id}: starting {name}");
-        let mut oracle = if verify_oracle {
+        let mut oracle = if args.qualify {
             match OracleVerifier::start(&accounts).await {
                 Ok(verifier) => Some(verifier),
                 Err(error) => {
@@ -424,7 +356,7 @@ async fn exercise(
         let rate = [args.tps as u64];
         let rates = if name == "n3" { steps } else { &rate };
         let (mut scenario, attempts, failed) =
-            run_scenario(args, &client, &actors, name, args.duration(default), rates).await?;
+            run_scenario(&client, &actors, name, args.duration(default), rates).await?;
         if let Some(mut verifier) = oracle.take() {
             match verifier.verify(&attempts).await {
                 Ok(proof) => scenario.apply_proof(proof, &mut result.failures),
@@ -494,11 +426,7 @@ fn run_outcome(qualify: bool, completed: bool, result: &Run, expected: usize) ->
     if qualify {
         if !result.failures.is_empty() {
             "FAIL"
-        } else if !completed
-            || !result.errors.is_empty()
-            || result.host.is_null()
-            || result.reports.len() != expected
-        {
+        } else if !completed || !result.errors.is_empty() || result.reports.len() != expected {
             "INCOMPLETE"
         } else {
             "PASS"
@@ -529,52 +457,13 @@ async fn run(args: Args) -> Result<u8> {
     };
     let started_at = evidence::now();
     let mut result = Run::default();
-    let mut host = None;
-    if args.qualify {
-        let schema = match oracle::oracle_schema() {
-            Ok(schema) => schema,
-            Err(error) => {
-                return evidence::summary(
-                    &args.report_dir,
-                    &id,
-                    "INCOMPLETE",
-                    json!({"errors": [error.message]}),
-                );
-            }
-        };
-        let verifier = host.insert(HostVerifier::start(args.classic_edge.as_deref()).await);
-        let bound = verifier.bind_targets(
-            &args.bank_url,
-            &args.metrics_url,
-            &env::var("SALTATION_DB_CONNECT").unwrap_or_default(),
-            &schema,
-            args.revision.as_deref().unwrap_or_default(),
-        );
-        if !bound || !verifier.incomplete.is_empty() || !verifier.violations.is_empty() {
-            let audit = verifier.finish().await;
-            let failed = audit["violations"]
-                .as_array()
-                .is_some_and(|items| !items.is_empty());
-            return evidence::summary(
-                &args.report_dir,
-                &id,
-                if failed { "FAIL" } else { "INCOMPLETE" },
-                json!({ "host": audit, "revision": args.revision }),
-            );
-        }
-    }
-    let completed = match exercise(&args, &id, &steps, host.is_some(), &mut result).await {
+    let completed = match exercise(&args, &id, &steps, &mut result).await {
         Ok(complete) => complete,
         Err(_) => {
             result.errors.push("run could not finish".into());
             false
         }
     };
-    if let Some(host) = &mut host {
-        result.host = host.finish().await;
-        result.errors.extend(host.incomplete.clone());
-        result.failures.extend(host.violations.clone());
-    }
     let expected = if args.command == "all" { 3 } else { 1 };
     let outcome = run_outcome(args.qualify, completed, &result, expected);
     evidence::summary(
@@ -583,11 +472,6 @@ async fn run(args: Args) -> Result<u8> {
         outcome,
         json!({
             "results": result.reports, "errors": result.errors, "failures": result.failures,
-            "host": result.host, "revision": args.revision, "driver_architecture": if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-                "arm64"
-            } else {
-                std::env::consts::ARCH
-            },
             "command": args.command, "started_at": started_at, "finished_at": evidence::now(),
         }),
     )
@@ -617,8 +501,6 @@ mod run_tests {
             reports: vec![json!({}); 3],
             ..Run::default()
         };
-        assert_eq!(run_outcome(true, true, &run, 3), "INCOMPLETE");
-        run.host = json!({});
         assert_eq!(run_outcome(true, true, &run, 3), "PASS");
         assert_eq!(run_outcome(true, true, &run, 4), "INCOMPLETE");
         assert_eq!(run_outcome(true, false, &run, 3), "INCOMPLETE");

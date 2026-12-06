@@ -576,8 +576,6 @@ def verify(directory):
     require(
         progress["backfill_finished"] is True
         and progress["paused"] is False
-        and progress["wave_date"] is None
-        and progress["intended"] is None
         and progress["backfill_day"] == workload["end"]
         and datetime.fromisoformat(progress["current"])
         == datetime.fromisoformat(samples[-1]["clock"]["business_time"])

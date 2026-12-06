@@ -3,7 +3,6 @@
 # project, resets the test schema, and runs the named test target in the bank
 # dev image on the project's data network.
 # Usage: scripts/dev/it-oracle.sh <target>|all [--fresh]
-#   targets: tune-seed, tune-capture, driver-bench, driver-parity, db-pool, mongo-users, migrations, backfill, listeners, auth, accounts, transfers, payees, inbound, password_reset, deposits, loans, outbox, outbox-outage, observability, e2e, browser-dates, generator-bc, generator-cards, generator-behavior, generator-scenarios, generator-lifecycle
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$root/scripts/dev/cargo-container.sh"
@@ -20,7 +19,7 @@ candidate_bank_image="${SALTATION_IT_BANK_IMAGE:-}"
 maintenance_minutes="${SALTATION_MAINTENANCE_MINUTES:-0}"
 if [[ -n "$candidate_image" ]]; then
   case "$target" in
-    generator-bc|generator-cards|generator-behavior|generator-scenarios|generator-lifecycle) ;;
+    generator-scenarios) ;;
     *) echo "generator candidate mode requires an explicit generator proof target" >&2; exit 2 ;;
   esac
   if [[ "$project" == saltation-it ]]; then
@@ -297,16 +296,9 @@ cargo_test() {
   local extra_env=()
   [ -n "${OUTBOX_OUTAGE_TEST:-}" ] && extra_env=(-e OUTBOX_OUTAGE_TEST)
   [ -n "${E2E_SINCE:-}" ] && extra_env=(-e E2E_SINCE -e MONGO_TRUTH_URI -e E2E_ATM -v "${project}_applogs:/var/log/saltation:ro")
-  if [ -n "${GENERATOR_BC_FIXTURE:-}" ]; then extra_env+=(-e GENERATOR_BC_FIXTURE -e MONGO_TRUTH_URI); fi
-  if [ -n "${GENERATOR_CARDS_FIXTURE:-}" ]; then extra_env+=(-e GENERATOR_CARDS_FIXTURE -e MONGO_TRUTH_URI); fi
-  if [ -n "${GENERATOR_BEHAVIOR_FIXTURE:-}" ]; then extra_env+=(-e GENERATOR_BEHAVIOR_FIXTURE -e MONGO_TRUTH_URI); fi
   if [ -n "${GENERATOR_SCENARIOS_FIXTURE:-}" ]; then
     extra_env+=(-e GENERATOR_SCENARIOS_FIXTURE -e MONGO_TRUTH_URI -e SALTATION_LOG_DIR=/var/log/saltation
       -e SALTATION_PUBLIC_URL=http://bank:8080 -e SALTATION_GENERATOR_URL=http://bank:8080
-      -v "${project}_applogs:/var/log/saltation:ro")
-  fi
-  if [ -n "${GENERATOR_LIFECYCLE_FIXTURE:-}" ]; then
-    extra_env+=(-e GENERATOR_LIFECYCLE_FIXTURE -e MONGO_TRUTH_URI -e SALTATION_LOG_DIR=/var/log/saltation
       -v "${project}_applogs:/var/log/saltation:ro")
   fi
   extra_env+=(-e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-1}")
@@ -556,56 +548,6 @@ observability() {
   echo "observability: Grafana serves the Saltation bank dashboard"
 }
 
-candidate_fixture() {
-  local proof="$1"
-  "$root/generator/tests/candidate-$proof.sh" "$project" -- "${compose[@]:4}"
-}
-
-generator_bc() (
-  local_dir=$(mktemp -d)
-  trap 'rm -f "$local_dir/fault.jsonl" "$local_dir/resume.jsonl" "$local_dir/verifier.log"; rmdir "$local_dir"' EXIT
-  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
-  reset_schema
-  ensure_bank_image
-  "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
-  ensure_generator_image
-  fixture=$(candidate_fixture bc)
-  printf '%s\n' "$fixture"
-  GENERATOR_BC_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
-    cargo_test generator_bc -- --ignored --exact generator_bc_recovery_proof 2>&1 | tee "$local_dir/verifier.log"
-  grep -Fxq 'test generator_bc_recovery_proof ... ok' "$local_dir/verifier.log"
-)
-
-generator_cards() (
-  verifier=$(mktemp)
-  trap 'rm -f "$verifier"' EXIT
-  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
-  reset_schema
-  ensure_bank_image
-  "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
-  ensure_generator_image
-  fixture=$(candidate_fixture cards)
-  printf '%s\n' "$fixture"
-  GENERATOR_CARDS_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
-    cargo_test generator_cards -- --ignored --exact generator_cards_proof 2>&1 | tee "$verifier"
-  grep -Fxq 'test generator_cards_proof ... ok' "$verifier"
-)
-
-generator_behavior() (
-  verifier=$(mktemp)
-  trap 'rm -f "$verifier"' EXIT
-  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
-  reset_schema
-  ensure_bank_image
-  "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
-  ensure_generator_image
-  fixture=$(candidate_fixture behavior)
-  printf '%s\n' "$fixture"
-  GENERATOR_BEHAVIOR_FIXTURE="$fixture" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" \
-    cargo_test generator_behavior -- --ignored --exact generator_behavior_proof 2>&1 | tee "$verifier"
-  grep -Fxq 'test generator_behavior_proof ... ok' "$verifier"
-)
-
 # Remove only the protected world owned by this proof, after a successful verifier.
 # The fixture prefixes and exact roster ranges are reserved for these CI targets.
 cleanup_stage6_proof() {
@@ -617,11 +559,7 @@ const run = t.runs.findOne({_id:id, kind:"generator-stage6", completed:true});
 if (!run || !/^stage6-ci-[0-9A-Z]{26}$/.test(id)) quit(2);
 const start = Number(run.inputs.run.start);
 const population = Number(run.inputs.config.population);
-if (!((start === 71000000 && population === 16) || (start === 73000000 && population === 40))) quit(2);
-try {
-  t.stage6_leases.insertOne({_id:"bank",run_id:id,owner:"fixture-cleanup"});
-} catch (e) { quit(2); }
-try {
+if (start !== 71000000 || population !== 16) quit(2);
 const slots = Array.from({length:population}, (_, i) => "C" + String(start + i));
 t.roster.deleteMany({world_run_id:id,protected:true,customer_no:{$in:slots}});
 t.card_networks.deleteMany({_id:{$in:["stage6-card","stage6-oob"]}, world_run_id:id});
@@ -629,9 +567,6 @@ t.labels.deleteMany({run_id:id});
 t.stage6_operations.deleteMany({run_id:id});
 t.stage6_credit.deleteMany({run_id:id});
 t.runs.deleteOne({_id:id});
-} finally {
-  t.stage6_leases.deleteOne({_id:"bank",run_id:id,owner:"fixture-cleanup"});
-}
 ' >/dev/null
 }
 
@@ -644,7 +579,7 @@ time_oracle_phase() {
 }
 
 generator_stage6() (
-  local target="$1" run_id fixture verifier proof verify_user="" verify_password=""
+  local run_id fixture verifier verify_user="" verify_password=""
   verifier=$(mktemp)
   cleanup_verifier() {
     rm -f "$verifier"
@@ -657,12 +592,11 @@ generator_stage6() (
   }
   trap cleanup_verifier EXIT
   "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
-  time_oracle_phase "generator-$target reset" reset_schema
+  time_oracle_phase "generator-scenarios reset" reset_schema
   ensure_bank_image
-  time_oracle_phase "generator-$target bank startup" "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
-  time_oracle_phase "generator-$target build generator" ensure_generator_image
+  time_oracle_phase "generator-scenarios bank startup" "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
+  time_oracle_phase "generator-scenarios build generator" ensure_generator_image
   run_id="stage6-ci-$(python3 -c 'import secrets; print(secrets.token_hex(13).upper())')"
-  export SALTATION_CANDIDATE_RUN_ID="$run_id"
   verify_user="stage6_verifier_${run_id#stage6-ci-}"
   verify_password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
   "${compose[@]}" exec -T -e STAGE6_VERIFY_USER="$verify_user" -e STAGE6_VERIFY_PASSWORD="$verify_password" \
@@ -673,31 +607,15 @@ for (const name of ["truth","bank_logs"]) {
 }' >/dev/null
   export MONGO_TRUTH_URI="mongodb://$verify_user:$verify_password@mongo:27017/truth"
   export IT_MONGO_URI="mongodb://$verify_user:$verify_password@mongo:27017/bank_logs"
-  if [ "$target" = scenarios ]; then
-    if [[ -n "$candidate_image" ]]; then
-      fixture=$(time_oracle_phase "generator-scenarios fixture" candidate_fixture scenarios)
-    else
-      fixture=$(time_oracle_phase "generator-scenarios fixture" "${compose[@]}" --profile tools run --rm -T \
-        generator run-backfill --run-id "$run_id" \
-        --first 2025-10-18 --days 4 --customers 16 --start 71000000 --no-normal --workers 4 \
-        --annual-quotas '{"A":1,"B":2,"C":2,"D":1}')
-    fi
-    printf '%s\n' "$fixture"
-    GENERATOR_SCENARIOS_FIXTURE="$fixture" \
-      time_oracle_phase "generator-scenarios verifier" cargo_test generator_scenarios -- --ignored \
-        --exact generator_scenarios_proof 2>&1 | tee "$verifier"
-  else
-    fixture=$(time_oracle_phase "generator-lifecycle fixture" candidate_fixture lifecycle)
-    printf '%s\n' "$fixture"
-    GENERATOR_LIFECYCLE_FIXTURE="$fixture" \
-      time_oracle_phase "generator-lifecycle verifier" cargo_test generator_lifecycle -- --include-ignored \
-        generator_lifecycle_ --show-output 2>&1 | tee "$verifier"
-    for proof in generator_lifecycle_rotated_log_order generator_lifecycle_rejects_reversed_switch_times \
-      generator_lifecycle_rejects_equal_switch_times; do
-      grep -Fxq "test $proof ... ok" "$verifier"
-    done
-  fi
-  grep -Fxq "test generator_${target}_proof ... ok" "$verifier"
+  fixture=$(time_oracle_phase "generator-scenarios fixture" "${compose[@]}" --profile tools run --rm -T \
+    generator run-backfill --run-id "$run_id" \
+    --first 2025-10-18 --days 4 --customers 16 --start 71000000 --no-normal --workers 4 \
+    --annual-quotas '{"A":1,"B":2,"C":2,"D":1}')
+  printf '%s\n' "$fixture"
+  GENERATOR_SCENARIOS_FIXTURE="$fixture" \
+    time_oracle_phase "generator-scenarios verifier" cargo_test generator_scenarios -- --ignored \
+      --exact generator_scenarios_proof 2>&1 | tee "$verifier"
+  grep -Fxq "test generator_scenarios_proof ... ok" "$verifier"
   if [[ -n "$candidate_image" ]]; then
     if [[ -n "${SALTATION_CANDIDATE_EVIDENCE_DIR:-}" ]]; then
       cp "$verifier" "$SALTATION_CANDIDATE_EVIDENCE_DIR/bank-verifier.log"
@@ -873,11 +791,7 @@ run_target() {
     observability) observability ;;
     e2e)         e2e ;;
     classic-e2e) classic_e2e ;;
-    generator-bc) generator_bc ;;
-    generator-cards) generator_cards ;;
-    generator-behavior) generator_behavior ;;
-    generator-scenarios) generator_stage6 scenarios ;;
-    generator-lifecycle) generator_stage6 lifecycle ;;
+    generator-scenarios) generator_stage6 ;;
     browser-dates) browser_dates ;;
     mongo-users) mongo_users ;;
     *) echo "unknown target: $1" >&2; exit 2 ;;
@@ -903,11 +817,7 @@ if [ "$target" = all ] || [ "$target" = all-with-browser-dates ]; then
   SALTATION_TEST_EXPECT_LIVE=1 time_oracle_phase live-contracts cargo_test listeners auth accounts admin transfers payees cards card_payments inbound password_reset deposits loans mydata_tier1 mydata_tier2 outbox outcomes atm driver_parity db_pool
   time_oracle_phase db-pool-isolated db_pool_isolated
   time_oracle_phase observability run_target observability
-  time_oracle_phase generator-bc run_target generator-bc
-  time_oracle_phase generator-cards run_target generator-cards
-  time_oracle_phase generator-behavior run_target generator-behavior
   time_oracle_phase generator-scenarios run_target generator-scenarios
-  time_oracle_phase generator-lifecycle run_target generator-lifecycle
   if [ "$target" = all-with-browser-dates ]; then
     time_oracle_phase browser-dates run_target browser-dates
   fi

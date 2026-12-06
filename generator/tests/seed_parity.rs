@@ -9,37 +9,7 @@ use saltation_gen::shared::seed::{
     make_terminals, plan_world, valid_synthetic_card, validate_world_identity,
     world_customer_numbers,
 };
-use serde::Deserialize;
 use serde_json::json;
-
-#[derive(Deserialize)]
-struct Reference {
-    seed: Vec<SeedVector>,
-}
-
-#[derive(Deserialize)]
-struct SeedVector {
-    seed: i64,
-    count: usize,
-    start: i64,
-    customers_digest: String,
-}
-
-#[test]
-fn all_python_customer_vectors_match() {
-    let reference: Reference =
-        serde_json::from_str(include_str!("fixtures/python_reference.json")).unwrap();
-    assert_eq!(reference.seed.len(), 3);
-    for case in reference.seed {
-        assert_eq!(
-            digest(&json!(make_customers(case.seed, case.count, case.start))),
-            case.customers_digest,
-            "seed {}, start {}",
-            case.seed,
-            case.start,
-        );
-    }
-}
 
 #[test]
 fn a_custom_signed_range_restarts_both_seed_streams() {

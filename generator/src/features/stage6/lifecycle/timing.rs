@@ -82,32 +82,6 @@ pub(super) fn live_end(start: Instant, seconds: i64) -> Result<Instant> {
         .ok_or_else(|| anyhow::anyhow!("live end is out of range"))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CutoverAction {
-    VerifyCheckpoint,
-    AwaitOriginal,
-    SendSwitch,
-    AdoptCommitted,
-}
-
-pub fn cutover_action(observed: &Value, progress: &Value) -> Result<CutoverAction, RecoveryError> {
-    if progress.get("live_started").is_some() {
-        return Ok(CutoverAction::VerifyCheckpoint);
-    }
-    match (
-        observed["mode"].as_str(),
-        enabled(progress, "live_intended"),
-    ) {
-        (Some("BACKFILL"), false) => Ok(CutoverAction::SendSwitch),
-        (Some("BACKFILL"), true) => Ok(CutoverAction::AwaitOriginal),
-        (Some("LIVE"), true) => Ok(CutoverAction::AdoptCommitted),
-        (Some("LIVE"), false) => Err(conflict(
-            "bank entered LIVE without a matching durable intention",
-        )),
-        _ => Err(conflict("bank reported an unknown mode during cutover")),
-    }
-}
-
 pub fn live_anchor(observed: &Value, planned: Instant) -> Result<Instant, RecoveryError> {
     if observed["mode"] != "LIVE" {
         return Err(conflict("bank is no longer in the recorded LIVE mode"));
@@ -186,36 +160,6 @@ pub fn live_admission_with_maintenance(
     Ok(LiveAdmission::Execute(now))
 }
 
-pub fn validate_clock_target(
-    current: Instant,
-    intended: Option<Instant>,
-    target: Instant,
-) -> Result<(), RecoveryError> {
-    if target < current || intended.is_some_and(|at| at != target) {
-        return Err(conflict(
-            "clock checkpoint does not match the next planned action",
-        ));
-    }
-    Ok(())
-}
-
-pub fn validate_backfill_observation(
-    current: Instant,
-    intended: Option<Instant>,
-    target: Instant,
-    observed: Instant,
-) -> Result<(), RecoveryError> {
-    if intended.is_none() && observed != current {
-        return Err(conflict("bank clock changed outside the fixture"));
-    }
-    if observed != current && observed != target {
-        return Err(conflict(
-            "bank clock drifted or overshot the intended instant",
-        ));
-    }
-    Ok(())
-}
-
 pub fn partition_waves(waves: impl IntoIterator<Item = Wave>, allow_batch: bool) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::new();
     let mut chunk_ops = 0;
@@ -239,36 +183,4 @@ pub fn partition_waves(waves: impl IntoIterator<Item = Wave>, allow_batch: bool)
             .push(wave);
     }
     segments
-}
-
-pub fn checkpoint_offset(
-    progress: &Value,
-    date_key: &str,
-    wave_count: usize,
-    digest: &str,
-) -> Result<usize, RecoveryError> {
-    if progress["wave_date"] != date_key {
-        return Ok(0);
-    }
-    let invalid = || {
-        conflict(format!(
-            "invalid stage 6 wave checkpoint offset for {date_key}"
-        ))
-    };
-    let offset = match progress.get("wave_offset") {
-        None => 0,
-        Some(value) => value
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(invalid)?,
-    };
-    if offset > 0 && progress["wave_day_digest"] != digest {
-        return Err(conflict(format!(
-            "stage 6 wave checkpoint digest differs for {date_key}"
-        )));
-    }
-    if offset > wave_count {
-        return Err(invalid());
-    }
-    Ok(offset)
 }

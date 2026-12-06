@@ -106,7 +106,7 @@ impl TruthStore {
     pub fn from_database(database: Database) -> Self {
         Self {
             labels: durable_collection(&database, "labels"),
-            runs: database.collection("runs"),
+            runs: durable_collection(&database, "runs"),
             roster: database.collection("roster"),
             card_networks: database.collection("card_networks"),
             database,
@@ -142,19 +142,23 @@ impl TruthStore {
     }
 
     pub async fn start_run(&self, run_id: &str, manifest: Document) -> Result<(), RecoveryError> {
-        let mut run = doc! { "_id": run_id, "started_at": timestamp() };
+        let mut run = doc! { "_id": run_id, "started_at": timestamp(), "completed": false };
         run.extend(manifest);
         self.runs.insert_one(run).await?;
         Ok(())
     }
 
     pub async fn finish_run(&self, run_id: &str, summary: Document) -> Result<(), RecoveryError> {
-        let mut fields = doc! { "finished_at": timestamp() };
+        let mut fields = doc! { "finished_at": timestamp(), "completed": true };
         fields.extend(summary);
-        self.runs
-            .update_one(doc! { "_id": run_id }, doc! { "$set": fields })
+        let result = self
+            .runs
+            .update_one(
+                doc! { "_id": run_id, "completed": false },
+                doc! { "$set": fields },
+            )
             .await?;
-        Ok(())
+        super::recovery::matched(result.matched_count, 1, "missing incomplete run")
     }
 
     pub async fn add_roster(&self, entries: &[Document]) -> Result<(), RecoveryError> {

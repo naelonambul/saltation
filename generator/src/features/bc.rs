@@ -9,7 +9,6 @@ use crate::shared::{
     truth::{RecoveryJournal, TruthStore},
 };
 
-#[allow(clippy::too_many_arguments)]
 pub async fn run(
     bank: &BankClient,
     truth: &TruthStore,
@@ -18,63 +17,43 @@ pub async fn run(
     receiver_account: &str,
     transfer_amount: i64,
     withdraw_amount: i64,
-    owner: Option<&str>,
-    exited_owner: Option<&str>,
 ) -> Result<Document> {
     ensure!(
         sender_account != receiver_account && transfer_amount > 0 && withdraw_amount > 0,
         "the proof requires distinct accounts and positive amounts"
     );
-    let journal = RecoveryJournal::new(
-        truth,
-        run_id,
-        owner
-            .filter(|owner| !owner.is_empty())
-            .map_or_else(new_ulid, str::to_owned),
-    );
-    let manifest = journal
-        .claim(
-            doc! {
-                "sender_account": sender_account, "receiver_account": receiver_account,
-                "transfer_amount": transfer_amount, "withdraw_amount": withdraw_amount,
-            },
-            exited_owner,
-        )
+    let journal = RecoveryJournal::new(truth, run_id);
+    journal
+        .start(doc! {
+            "sender_account": sender_account, "receiver_account": receiver_account,
+            "transfer_amount": transfer_amount, "withdraw_amount": withdraw_amount,
+        })
         .await?;
-    let result = async {
-        let mut proof = Proof {
-            bank,
-            ops: Operations {
-                journal: &journal,
-                records: manifest.get_document("operations")?.clone(),
-            },
-        };
-        if !manifest.get_bool("completed").unwrap_or(false) {
-            if proof.ops.state("withdraw") != Some("succeeded") {
-                let roster = truth.load_roster().await?;
-                let account = |number| {
-                    roster
-                        .iter()
-                        .rev()
-                        .find(|row| row.get_str("account_no").ok() == Some(number))
-                        .context("both accounts must be present in the synthetic roster")
-                };
-                let (sender, receiver) = (account(sender_account)?, account(receiver_account)?);
-                ensure!(
-                    sender.get_str("customer_no")? != receiver.get_str("customer_no")?,
-                    "the proof requires distinct customers"
-                );
-                proof
-                    .execute(sender, receiver, transfer_amount, withdraw_amount)
-                    .await?;
-            }
-            journal.finish(None).await?;
-        }
-        Ok(doc! { "run_id": run_id, "requests": proof.ops.requests()? })
-    }
-    .await;
-    journal.release().await?;
-    result
+    let mut proof = Proof {
+        bank,
+        ops: Operations {
+            journal: &journal,
+            records: doc! {},
+        },
+    };
+    let roster = truth.load_roster().await?;
+    let account = |number| {
+        roster
+            .iter()
+            .rev()
+            .find(|row| row.get_str("account_no").ok() == Some(number))
+            .context("both accounts must be present in the synthetic roster")
+    };
+    let (sender, receiver) = (account(sender_account)?, account(receiver_account)?);
+    ensure!(
+        sender.get_str("customer_no")? != receiver.get_str("customer_no")?,
+        "the proof requires distinct customers"
+    );
+    proof
+        .execute(sender, receiver, transfer_amount, withdraw_amount)
+        .await?;
+    journal.finish(None).await?;
+    Ok(doc! { "run_id": run_id, "requests": proof.ops.requests()? })
 }
 
 struct Proof<'a> {
@@ -117,17 +96,7 @@ impl Proof<'_> {
         transfer: i64,
         withdraw: i64,
     ) -> Result<()> {
-        ensure!(
-            !matches!(
-                self.ops.state("atm_start"),
-                Some("unconfirmed" | "succeeded")
-            ) && self.ops.state("withdraw") != Some("unconfirmed"),
-            "ATM state requires diagnosis before this run can continue"
-        );
-        if self.ops.state("transfer") != Some("succeeded") {
-            self.transfer(sender, receiver, transfer).await?;
-        }
-
+        self.transfer(sender, receiver, transfer).await?;
         self.require_transfer_time("bank business time changed before ATM dispatch")
             .await?;
         let terminal = make_terminals().remove(0);
@@ -228,11 +197,7 @@ impl Proof<'_> {
         let token = self.login(sender).await?;
         self.require_transfer_time("bank business time changed before transfer dispatch")
             .await?;
-        let state = match self.ops.state("transfer") {
-            Some("unconfirmed") => "unconfirmed",
-            _ => "prepared",
-        };
-        let op = self.ops.dispatch("transfer", state).await?;
+        let op = self.ops.dispatch("transfer", "prepared").await?;
         ensure!(
             op.transfer(self.bank, &token).await.unwrap_or(false),
             "transfer outcome is unresolved"

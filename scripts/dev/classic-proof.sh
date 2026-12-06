@@ -5,7 +5,7 @@ classic_e2e() {
   "${compose[@]}" up -d --wait --wait-timeout 300 kafka
   "${compose[@]}" exec -T kafka bash /opt/saltation/ensure-bank-topic.sh kafka:9092
   ensure_web_image
-  generator_cards
+  generator_stage6
   "${compose[@]}" up -d --no-build --wait --wait-timeout 300 web alloy loki prometheus grafana
   classic_await_empty
   "${compose[@]}" build namenode

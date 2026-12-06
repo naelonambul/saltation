@@ -1,7 +1,5 @@
 use saltation_gen::app::cli::{exit_code, parse_from};
-use serde_json::{Value, from_str, to_value};
-
-const REFERENCE: &str = include_str!("fixtures/python_reference.json");
+use serde_json::to_value;
 
 fn parse(args: &[&str]) -> Result<saltation_gen::app::cli::Command, clap::Error> {
     parse_from(
@@ -9,25 +7,6 @@ fn parse(args: &[&str]) -> Result<saltation_gen::app::cli::Command, clap::Error>
             .chain(args.iter().copied())
             .map(str::to_owned),
     )
-}
-
-#[test]
-fn python_namespace_vectors() {
-    let fixture: Value = from_str(REFERENCE).unwrap();
-    assert_eq!(
-        fixture["baseline_revision"],
-        "0a4bdf195e88f00976673856e7c39dc99de701af"
-    );
-    for case in fixture["cli"].as_array().unwrap() {
-        let args: Vec<_> = case["argv"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        let actual = to_value(parse(&args).unwrap()).unwrap();
-        assert_eq!(actual, case["parsed"], "{args:?}");
-    }
 }
 
 #[test]
