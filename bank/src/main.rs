@@ -71,20 +71,6 @@ fn mongo_uri() -> Result<String, std::env::VarError> {
     ))
 }
 
-enum Role {
-    All,
-    Core(String),
-    Service(bank_service::core_rpc::CoreClient),
-}
-
-fn required(name: &str) -> anyhow::Result<String> {
-    let value = std::env::var(name).with_context(|| format!("{name} is required"))?;
-    if value.trim().is_empty() {
-        anyhow::bail!("{name} must be non-empty");
-    }
-    Ok(value)
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut ingress = app::IngressAuth::new(
@@ -97,31 +83,11 @@ async fn main() -> anyhow::Result<()> {
         .map(|v| v.parse())
         .transpose()
         .context("invalid trusted proxy IP")?;
-    let role = match std::env::var("SALTATION_ROLE").as_deref() {
-        Err(std::env::VarError::NotPresent) | Ok("all") => Role::All,
-        Ok("core") => Role::Core(required("SALTATION_CORE_RPC_TOKEN")?),
-        Ok("service") => Role::Service(
-            bank_service::core_rpc::CoreClient::new(
-                required("SALTATION_CORE_RPC_URL")?,
-                required("SALTATION_CORE_RPC_TOKEN")?,
-            )
-            .context("configure Core RPC client")?,
-        ),
-        Ok(other) => anyhow::bail!("SALTATION_ROLE must be one of all, core, service; got {other}"),
-        Err(e) => anyhow::bail!("invalid SALTATION_ROLE: {e}"),
-    };
-    let remote = matches!(role, Role::Service(_));
-    let relay_config = if !remote {
-        let kafka_config = kafka::KafkaConfig::from_env();
-        let mongo = mongo_uri();
-        if kafka_config.is_some() && mongo.is_err() {
-            anyhow::bail!("KAFKA_BOOTSTRAP_SERVERS requires a MongoDB connection configuration");
-        }
-
-        Some((mongo, kafka_config))
-    } else {
-        None
-    };
+    let kafka_config = kafka::KafkaConfig::from_env();
+    let mongo = mongo_uri();
+    if kafka_config.is_some() && mongo.is_err() {
+        anyhow::bail!("KAFKA_BOOTSTRAP_SERVERS requires a MongoDB connection configuration");
+    }
     let limits = bank::shared::limits::Limits::from_env()?;
     let argon2 = bank::shared::auth::init_argon2_from_env().context("argon2 configuration")?;
     let log_dir =
@@ -158,58 +124,29 @@ async fn main() -> anyhow::Result<()> {
         addr("SALTATION_METRICS_ADDR", "0.0.0.0:9100")?,
         app::metrics_router(metrics),
     );
-    let (clock, core): (_, std::sync::Arc<dyn bank_common::core_rpc::CoreOps>) = match role {
-        Role::Service(client) => (
-            bank_common::shared::clock::ReadClock::init_readonly(db.clone()).await?,
-            std::sync::Arc::new(client),
-        ),
-        role => {
-            let applied = db.migrate().await.context("apply migrations")?;
-            tracing::info!(applied, "migrations up to date");
-            let mut registry = Registry::default();
-            bank_core::features::register_jobs(&mut registry);
-            let clock = Clock::init(db.clone(), registry).await?;
-            clock.catch_up().await?;
-            clock.spawn_live_scheduler();
-            if let Some((mongo, kafka_config)) = relay_config {
-                match (mongo, kafka_config) {
-                    (Ok(uri), Some(cfg)) => {
-                        tracing::info!(topic = %cfg.topic, "outbox relay dual-sink enabled for Apache Kafka");
-                        let sink =
-                            kafka::KafkaSink::new(cfg).context("initialize Kafka producer")?;
-                        tokio::spawn(outbox_relay::run_with_kafka(db.clone(), uri, sink));
-                    }
-                    (Ok(uri), None) => {
-                        tokio::spawn(outbox_relay::run(db.clone(), uri));
-                    }
-                    (Err(_), _) => {
-                        tracing::warn!("MONGO_URI is not set; the outbox relay is not running")
-                    }
-                }
-            }
-            if let Role::Core(token) = role {
-                let core = serve(
-                    "core",
-                    addr("SALTATION_CORE_RPC_ADDR", "0.0.0.0:8082")?,
-                    bank_core::core_rpc::router().with_state(bank_core::core_rpc::CoreState {
-                        db,
-                        clock,
-                        core_rpc_token: Some(token),
-                    }),
-                );
-                tokio::try_join!(core, metrics)?;
-                return Ok(());
-            }
-            (
-                clock.read_clock(),
-                std::sync::Arc::new(bank_core::LocalCoreOps::new(db.clone(), clock)),
-            )
+    let applied = db.migrate().await.context("apply migrations")?;
+    tracing::info!(applied, "migrations up to date");
+    let mut registry = Registry::default();
+    bank_core::features::register_jobs(&mut registry);
+    let clock = Clock::init(db.clone(), registry).await?;
+    clock.catch_up().await?;
+    clock.spawn_live_scheduler();
+    match (mongo, kafka_config) {
+        (Ok(uri), Some(cfg)) => {
+            tracing::info!(topic = %cfg.topic, "outbox relay dual-sink enabled for Apache Kafka");
+            let sink = kafka::KafkaSink::new(cfg).context("initialize Kafka producer")?;
+            tokio::spawn(outbox_relay::run_with_kafka(db.clone(), uri, sink));
         }
-    };
-    let state = bank_service::app::ServiceState {
-        db: db.into(),
+        (Ok(uri), None) => {
+            tokio::spawn(outbox_relay::run(db.clone(), uri));
+        }
+        (Err(_), _) => {
+            tracing::warn!("MONGO_URI is not set; the outbox relay is not running")
+        }
+    }
+    let state = app::AppState {
+        db,
         clock,
-        core,
         ingress,
         limits,
         maintenance_minutes,
@@ -217,7 +154,7 @@ async fn main() -> anyhow::Result<()> {
     let public = serve(
         "public",
         addr("SALTATION_PUBLIC_ADDR", "0.0.0.0:8080")?,
-        bank_service::app::service_router(state),
+        app::service_router(state),
     );
     tokio::try_join!(public, metrics)?;
     Ok(())

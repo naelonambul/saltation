@@ -117,7 +117,6 @@ pub struct ReadClock {
 }
 struct ClockInner {
     db: Db,
-    cached: bool,
     barrier: Arc<RwLock<()>>,
     cache: std::sync::RwLock<ClockCache>,
 }
@@ -126,7 +125,6 @@ impl ReadClock {
         Self {
             inner: Arc::new(ClockInner {
                 db,
-                cached: true,
                 barrier,
                 cache: Default::default(),
             }),
@@ -136,19 +134,6 @@ impl ReadClock {
     pub fn with_catch_up(mut self, hook: Arc<dyn LiveCatchUp>) -> Self {
         self.catch_up = Some(hook);
         self
-    }
-    pub async fn init_readonly(db: impl Into<Db>) -> Result<Self, ClockError> {
-        let clock = Self {
-            inner: Arc::new(ClockInner {
-                db: db.into(),
-                cached: false,
-                barrier: Default::default(),
-                cache: Default::default(),
-            }),
-            catch_up: None,
-        };
-        clock.state().await?;
-        Ok(clock)
     }
     /// Clears the in-memory `sim_clock` cache and advances its generation so
     /// in-flight reads cannot write stale rows back.
@@ -242,9 +227,6 @@ impl ReadClock {
     }
 
     pub async fn state(&self) -> Result<ClockState, DbError> {
-        if !self.inner.cached {
-            return Ok(self.fetch_row().await?.to_state());
-        }
         if let Some(cached) = self
             .inner
             .cache

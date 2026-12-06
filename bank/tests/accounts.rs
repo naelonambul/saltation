@@ -10,17 +10,13 @@ mod tuning;
 
 use axum::http::StatusCode;
 use bank::app;
-use bank::core_rpc::{self, CoreClient};
 use bank::shared::db::SqlStmt;
 use bank::sql_stmt;
 use chrono::{DateTime, Duration, FixedOffset};
 use common::{api, assert_contract, bank_tran_id, call, contract_errors, new_id, unique_digits};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration as StdDuration;
 use tokio::net::TcpListener;
-use tower::ServiceExt;
 
 const INSERT_REQUEST: SqlStmt =
     sql_stmt!("test.insert_test_request", "sql/insert_test_request.sql");
@@ -147,81 +143,17 @@ fn history_path(
 }
 
 #[tokio::test]
-async fn accounts_work_over_core_rpc() {
+async fn account_inquiries_enforce_ownership() {
     let api = api().await;
     let a = common::customer(&api, 0).await;
     let b = common::customer(&api, 0).await;
     let now = api.state.clock.state().await.unwrap().business_time;
     let expected_balance = insert_rows(&api, &a.account, 2, now).await.to_string();
-    let mut core_state = api.state.clone();
-    core_state.core_rpc_token = Some(String::new());
-    let response = core_rpc::router()
-        .with_state(core_state.clone())
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/core/v1/healthz")
-                .header("x-core-token", "")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(matches!(
-        CoreClient::new("http://127.0.0.1", ""),
-        Err(bank::shared::db::DbError::Config(message)) if message == "core rpc token must not be empty"
-    ));
-    core_state.core_rpc_token = Some("test-core-secret".into());
-
-    let rpc_requests = Arc::new(AtomicUsize::new(0));
-    let requests = Arc::clone(&rpc_requests);
-    let core = core_rpc::router()
-        .layer(axum::middleware::from_fn(
-            move |req: axum::extract::Request, next: axum::middleware::Next| {
-                let requests = Arc::clone(&requests);
-                async move {
-                    if req.method() == axum::http::Method::POST
-                        && req.headers().contains_key("x-request-id")
-                    {
-                        requests.fetch_add(1, Ordering::Relaxed);
-                    }
-                    next.run(req).await
-                }
-            },
-        ))
-        .with_state(core_state);
-    let core_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let core_addr = core_listener.local_addr().unwrap();
-    let core_server = tokio::spawn(async move { axum::serve(core_listener, core).await.unwrap() });
-
     let http = reqwest::Client::builder()
         .timeout(StdDuration::from_secs(20))
         .build()
         .unwrap();
-    for (token, status) in [
-        (None, StatusCode::UNAUTHORIZED),
-        (Some("wrong-token"), StatusCode::UNAUTHORIZED),
-        (Some("test-core-secret"), StatusCode::OK),
-    ] {
-        let mut request = http.get(format!("http://{core_addr}/core/v1/healthz"));
-        if let Some(token) = token {
-            request = request.header("x-core-token", token);
-        }
-        let response = request.send().await.unwrap();
-        assert_eq!(response.status(), status);
-        if status == StatusCode::OK {
-            assert_eq!(
-                response.json::<Value>().await.unwrap(),
-                json!({ "ok": true })
-            );
-        }
-    }
-
-    let mut service_state = api.state;
-    service_state.core_target = bank::app::CoreTarget::Remote(
-        CoreClient::new(format!("http://{core_addr}"), "test-core-secret").unwrap(),
-    );
-    let service = app::service_router(service_state);
+    let service = app::service_router(api.state);
     let service_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let service_addr = service_listener.local_addr().unwrap();
     let service_server =
@@ -272,12 +204,9 @@ async fn accounts_work_over_core_rpc() {
     assert_eq!(history["page_record_cnt"], "2");
     assert_eq!(history["res_list"][0]["print_content"], "테스트2");
     get(&history_path, &b.token, StatusCode::NOT_FOUND, "Error").await;
-    assert_eq!(rpc_requests.load(Ordering::Relaxed), 6);
 
     service_server.abort();
-    core_server.abort();
     assert!(service_server.await.unwrap_err().is_cancelled());
-    assert!(core_server.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

@@ -34,7 +34,10 @@ impl CoreOps for LocalCoreOps {
         command: &'a movements::MovementCommand,
     ) -> CoreFuture<
         'a,
-        Result<Result<movements::MovementResponse, CoreMovementRpcError>, movements::MovementError>,
+        Result<
+            Result<movements::MovementResponse, MovementDispatchError>,
+            movements::MovementError,
+        >,
     > {
         Box::pin(async move {
             if business_date(command.now)
@@ -45,12 +48,12 @@ impl CoreOps for LocalCoreOps {
                     .map_err(movements::MovementError::Db)?
                     .rolled_through
             {
-                return Ok(Err(CoreMovementRpcError::ClosedBusinessDay));
+                return Ok(Err(MovementDispatchError::ClosedBusinessDay));
             }
             match crate::core_rpc::movements::execute(&self.db, stats, command.clone()).await {
                 Ok(r) => Ok(Ok(r)),
                 Err(movements::MovementError::Db(DbError::Busy)) => {
-                    Ok(Err(CoreMovementRpcError::Busy))
+                    Ok(Err(MovementDispatchError::Busy))
                 }
                 Err(e) => Err(e),
             }
@@ -106,9 +109,6 @@ impl CoreOps for LocalCoreOps {
                 Err(error) => internal::clock_error(ctx, error).into_response(),
             })
         })
-    }
-    fn healthz<'a>(&'a self) -> CoreFuture<'a, Result<CoreHealth, DbError>> {
-        Box::pin(async move { Ok(CoreHealth::Local) })
     }
     fn read_customer_accounts<'a>(
         &'a self,

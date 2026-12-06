@@ -19,8 +19,6 @@ async fn state() -> AppState {
         db,
         clock,
         limits: Default::default(),
-        core_target: bank::app::CoreTarget::Local,
-        core_rpc_token: None,
         ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
     }
@@ -237,18 +235,8 @@ async fn control_credentials() {
             assert_eq!(status, StatusCode::FORBIDDEN);
         }
     }
-    let core = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = core.local_addr().unwrap();
-    let clock_rpc = Router::new().route(
-        "/core/v1/clock/live",
-        axum::routing::post(|| async { axum::Json(json!({"rsp_code":"A0000"})) }),
-    );
-    let server = tokio::spawn(async move { axum::serve(core, clock_rpc).await.unwrap() });
     let router = app::service_router(state.clone());
-    state.core_target = bank::app::CoreTarget::Remote(
-        bank::core_rpc::CoreClient::new(format!("http://{address}"), "test-core").unwrap(),
-    );
-    let clock_router = app::service_router(state);
+    let clock_router = common::core_ops::interrupted_service(state);
     for path in [
         "clock",
         "clock/set",
@@ -331,7 +319,6 @@ async fn control_credentials() {
             }
         }
     }
-    server.abort();
 }
 
 mod common;
@@ -365,15 +352,9 @@ impl Drop for ChildGuard {
     }
 }
 
-const SIGNING_KEY: &str = "core-only-process-signing-secret";
-const RPC_TOKEN: &str = "process-split-secret";
-
-fn bank_command(role: &str, logs: &LogDir) -> Command {
+fn bank_command(logs: &LogDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bank"));
-    cmd.env_remove("SALTATION_CORE_PRODUCT_SIGNING_KEY")
-        .env("SALTATION_ROLE", role)
-        .env("SALTATION_LOG_DIR", &logs.0)
-        .env("SALTATION_CORE_RPC_TOKEN", RPC_TOKEN)
+    cmd.env("SALTATION_LOG_DIR", &logs.0)
         .env("SALTATION_MAINTENANCE_MINUTES", "0");
     for key in ["MONGO_URI", "MONGO_HOST", "KAFKA_BOOTSTRAP_SERVERS"] {
         cmd.env_remove(key);
@@ -474,15 +455,16 @@ async fn movement_balance(
 
 async fn product_movements(
     client: &reqwest::Client,
-    rpc: &str,
     public: &str,
     generator: &str,
     now: chrono::DateTime<chrono::FixedOffset>,
 ) {
-    use bank::core_rpc::CoreClient;
-    use bank::core_rpc::movements::{CallerKind, MovementCommand, MovementKind, MovementReason};
+    use bank_common::core_rpc::movements::MovementError;
+    use bank_common::core_rpc::movements::{
+        CallerKind, MovementCommand, MovementKind, MovementReason,
+    };
 
-    let core = CoreClient::new(format!("http://{rpc}"), RPC_TOKEN).unwrap();
+    let core = state().await.service_state().core;
     let first = movement_fixture(client, generator, public).await;
     let second = movement_fixture(client, generator, public).await;
     let dt = now.format("%Y%m%d%H%M%S").to_string();
@@ -490,7 +472,6 @@ async fn product_movements(
     let domain = "insurance";
     let caller_id = common::new_id();
     let caller = caller_id.as_str();
-    let provisioned = bank::core_rpc::product_token(SIGNING_KEY, domain, caller);
     let command =
         |kind, reason, amount, source: Option<&String>, target: Option<&String>| MovementCommand {
             ctx: serde_json::from_value(
@@ -519,8 +500,9 @@ async fn product_movements(
     );
     credit.idempotency_key = ".".into();
     let posted = core
-        .post_movement(&credit.ctx.request_id, &stats, &credit, &provisioned)
+        .post_movement_typed(&credit.ctx.request_id, &stats, &credit)
         .await
+        .unwrap()
         .unwrap();
     assert!(!posted.replayed);
     let snapshot = serde_json::to_value(&posted.record).unwrap();
@@ -534,57 +516,19 @@ async fn product_movements(
     );
     credit.ctx.request_id = common::new_id();
     let replay = core
-        .post_movement(&credit.ctx.request_id, &stats, &credit, &provisioned)
+        .post_movement_typed(&credit.ctx.request_id, &stats, &credit)
         .await
+        .unwrap()
         .unwrap();
     assert!(replay.replayed);
     assert_eq!(serde_json::to_value(replay.record).unwrap(), snapshot);
     credit.ctx.request_id = common::new_id();
     credit.amount += 1;
-    assert!(
-        core.post_movement(&credit.ctx.request_id, &stats, &credit, &provisioned)
-            .await
-            .is_err()
-    );
-    let endpoint = format!("http://{rpc}/core/v1/movements");
-    let foreign = bank::core_rpc::product_token(SIGNING_KEY, "extended_loan", "loan-svc");
-    for token in [
-        None,
-        Some(foreign.clone()),
-        Some(RPC_TOKEN.to_owned()),
-        Some(bank::core_rpc::product_token(RPC_TOKEN, domain, caller)),
-    ] {
-        let mut post = client.post(&endpoint).json(&json!({"command": &credit}));
-        let mut get = client.get(format!("{endpoint}/_")).query(&[
-            ("dot_key", "."),
-            ("product_domain", domain),
-            ("caller_id", caller),
-        ]);
-        if let Some(token) = token {
-            post = post.header("x-core-product-token", &token);
-            get = get.header("x-core-product-token", &token);
-        }
-        for request in [post, get] {
-            assert_eq!(
-                request
-                    .header("x-core-token", RPC_TOKEN)
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                StatusCode::FORBIDDEN
-            );
-        }
-    }
-    let conflict = client
-        .post(&endpoint)
-        .header("x-core-product-token", &provisioned)
-        .header("x-core-token", RPC_TOKEN)
-        .json(&json!({"command": &credit}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert!(matches!(
+        core.post_movement_typed(&credit.ctx.request_id, &stats, &credit)
+            .await,
+        Err(MovementError::Conflict)
+    ));
     assert_eq!(
         movement_balance(client, public, &first, &dt).await,
         2_000_500
@@ -596,8 +540,9 @@ async fn product_movements(
         Some(&first.0),
         None,
     );
-    core.post_movement(&debit.ctx.request_id, &stats, &debit, &provisioned)
+    core.post_movement_typed(&debit.ctx.request_id, &stats, &debit)
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(
         movement_balance(client, public, &first, &dt).await,
@@ -610,8 +555,9 @@ async fn product_movements(
         Some(&first.0),
         Some(&second.0),
     );
-    core.post_movement(&transfer.ctx.request_id, &stats, &transfer, &provisioned)
+    core.post_movement_typed(&transfer.ctx.request_id, &stats, &transfer)
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(
         movement_balance(client, public, &second, &dt).await,
@@ -629,15 +575,11 @@ async fn product_movements(
         None,
     );
     let rejected = serde_json::to_value(
-        core.post_movement(
-            &insufficient.ctx.request_id,
-            &stats,
-            &insufficient,
-            &provisioned,
-        )
-        .await
-        .unwrap()
-        .record,
+        core.post_movement_typed(&insufficient.ctx.request_id, &stats, &insufficient)
+            .await
+            .unwrap()
+            .unwrap()
+            .record,
     )
     .unwrap();
     assert_eq!(rejected["status"], "REJECTED");
@@ -652,7 +594,7 @@ async fn product_movements(
         (&insufficient.idempotency_key, rejected),
     ] {
         let stored = core
-            .get_movement(&common::new_id(), &stats, domain, caller, key, &provisioned)
+            .get_movement(&common::new_id(), &stats, domain, caller, key)
             .await
             .unwrap()
             .unwrap();
@@ -723,8 +665,9 @@ async fn product_movements(
             let before = balances(numbers.clone()).await;
             let mut request = command(kind, reason, 10, source, target);
             let response = core
-                .post_movement(&request.ctx.request_id, &stats, &request, &provisioned)
+                .post_movement_typed(&request.ctx.request_id, &stats, &request)
                 .await
+                .unwrap()
                 .unwrap();
             let record = response.record;
             let payload = serde_json::to_value(&record).unwrap();
@@ -734,8 +677,9 @@ async fn product_movements(
             assert!(!response.replayed);
             request.ctx.request_id = common::new_id();
             let replay = core
-                .post_movement(&request.ctx.request_id, &stats, &request, &provisioned)
+                .post_movement_typed(&request.ctx.request_id, &stats, &request)
                 .await
+                .unwrap()
                 .unwrap();
             assert!(replay.replayed);
             assert_eq!(replay.record, record);
@@ -746,7 +690,6 @@ async fn product_movements(
                     domain,
                     caller,
                     &request.idempotency_key,
-                    &provisioned
                 )
                 .await
                 .unwrap(),
@@ -760,14 +703,10 @@ async fn product_movements(
     foreign_command.idempotency_key = common::new_id();
     foreign_command.product_domain = "extended_loan".into();
     foreign_command.caller_id = "loan-svc".into();
-    core.post_movement(
-        &foreign_command.ctx.request_id,
-        &stats,
-        &foreign_command,
-        &foreign,
-    )
-    .await
-    .unwrap();
+    core.post_movement_typed(&foreign_command.ctx.request_id, &stats, &foreign_command)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
         core.get_movement(
             &common::new_id(),
@@ -775,39 +714,16 @@ async fn product_movements(
             domain,
             caller,
             &foreign_command.idempotency_key,
-            &provisioned
         )
         .await
         .unwrap()
         .is_none()
     );
-    let foreign_lookup = |key: &str| {
-        client
-            .get(format!("{endpoint}/{key}"))
-            .query(&[
-                ("product_domain", "extended_loan"),
-                ("caller_id", "loan-svc"),
-            ])
-            .header("x-core-token", RPC_TOKEN)
-    };
-    assert_eq!(
-        foreign_lookup(&foreign_command.idempotency_key)
-            .header("x-core-product-token", &provisioned)
-            .send()
+    assert!(
+        core.get_movement(&common::new_id(), &stats, "extended_loan", "loan-svc", ".")
             .await
             .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        foreign_lookup("_")
-            .query(&[("dot_key", ".")])
-            .header("x-core-product-token", &foreign)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
+            .is_none()
     );
     for (domain, caller) in [("other", caller), (domain, "other")] {
         assert!(
@@ -817,7 +733,6 @@ async fn product_movements(
                 domain,
                 caller,
                 &credit.idempotency_key,
-                &bank::core_rpc::product_token(SIGNING_KEY, domain, caller)
             )
             .await
             .unwrap()
@@ -854,87 +769,25 @@ async fn channel_token(client: &reqwest::Client, generator: &str, scope: &str) -
     response["access_token"].as_str().unwrap().to_owned()
 }
 
-async fn recording_proxy(
-    client: reqwest::Client,
-    upstream: String,
-) -> (
-    std::net::SocketAddr,
-    tokio::sync::mpsc::UnboundedReceiver<String>,
-    tokio::task::JoinHandle<()>,
-) {
-    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_addr = proxy.local_addr().unwrap();
-    let (record, recorded) = tokio::sync::mpsc::unbounded_channel();
-    let proxy_app = Router::new().fallback(move |request: Request<Body>| {
-        let client = client.clone();
-        let url = format!("{upstream}{}", request.uri());
-        let record = record.clone();
-        async move {
-            let (parts, body) = request.into_parts();
-            assert!(!parts.headers.contains_key("x-sim-token"));
-            assert!(!parts.headers.contains_key("x-internal-token"));
-            let body = body.collect().await.unwrap().to_bytes();
-            let response = client
-                .request(parts.method, url)
-                .headers(parts.headers)
-                .body(body)
-                .send()
-                .await
-                .map_err(|_| StatusCode::BAD_GATEWAY)?;
-            if response.status().is_success() {
-                record.send(parts.uri.path().to_owned()).unwrap();
-            }
-            Ok::<_, StatusCode>((
-                response.status(),
-                response
-                    .bytes()
-                    .await
-                    .map_err(|_| StatusCode::BAD_GATEWAY)?,
-            ))
-        }
-    });
-    let proxy_task = tokio::spawn(async move { axum::serve(proxy, proxy_app).await.unwrap() });
-    (proxy_addr, recorded, proxy_task)
-}
-
 #[tokio::test]
-async fn core_and_service_processes_run_end_to_end() {
+async fn bank_process_runs_end_to_end() {
     let listeners =
-        std::array::from_fn::<_, 4, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-    let [rpc, core_metrics, public, service_metrics] = listeners
+        std::array::from_fn::<_, 2, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [public, metrics] = listeners
         .each_ref()
         .map(|l| l.local_addr().unwrap().to_string());
     drop(listeners);
-    let core_logs = LogDir::new();
-    let service_logs = LogDir::new();
-    let core = ChildGuard(
-        bank_command("core", &core_logs)
-            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
-            .env("SALTATION_CORE_RPC_ADDR", &rpc)
-            .env("SALTATION_METRICS_ADDR", &core_metrics)
-            .spawn()
-            .unwrap(),
-    );
+    let logs = LogDir::new();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap();
-    let health = format!("http://{rpc}/core/v1/healthz");
-    wait_for_ok(client.get(&health).header("x-core-token", RPC_TOKEN)).await;
-    assert_eq!(
-        client.get(&health).send().await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
-    let (proxy_addr, mut recorded, proxy_task) =
-        recording_proxy(client.clone(), format!("http://{rpc}")).await;
-    let service = ChildGuard(
-        bank_command("service", &service_logs)
-            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
-            .env("SALTATION_CORE_RPC_URL", format!("http://{proxy_addr}"))
+    let _bank = ChildGuard(
+        bank_command(&logs)
             .env("SALTATION_PUBLIC_ADDR", &public)
             .env("SALTATION_SIM_TOKEN", "sim-test")
             .env("SALTATION_INTERNAL_TOKEN", "internal-test")
-            .env("SALTATION_METRICS_ADDR", service_metrics)
+            .env("SALTATION_METRICS_ADDR", &metrics)
             .spawn()
             .unwrap(),
     );
@@ -954,7 +807,6 @@ async fn core_and_service_processes_run_end_to_end() {
     assert_eq!(
         client
             .get(format!("{public}/core/v1/healthz"))
-            .header("x-core-token", RPC_TOKEN)
             .send()
             .await
             .unwrap()
@@ -1013,16 +865,6 @@ async fn core_and_service_processes_run_end_to_end() {
         .await["balance_amt"],
         "1900000"
     );
-    let mut saw_product_movement = false;
-    while let Ok(path) = recorded.try_recv() {
-        if path == "/core/v1/movements" {
-            saw_product_movement = true;
-        }
-    }
-    assert!(
-        saw_product_movement,
-        "signed product movement must traverse Core RPC"
-    );
     let (phone, account, fin) = seed(&client, &generator).await;
     let (_, recipient, _) = seed(&client, &generator).await;
     let login = success(
@@ -1049,7 +891,7 @@ async fn core_and_service_processes_run_end_to_end() {
     let now =
         chrono::DateTime::parse_from_rfc3339(clock["business_time"].as_str().unwrap()).unwrap();
     let dt = now.format("%Y%m%d%H%M%S").to_string();
-    product_movements(&client, &rpc, &public, &generator, now).await;
+    product_movements(&client, &public, &generator, now).await;
     let day = now.format("%Y%m%d");
     for path in ["/v2.0/user/me", "/v2.0/account/list"] {
         assert_eq!(
@@ -1109,19 +951,25 @@ async fn core_and_service_processes_run_end_to_end() {
         response.json::<Value>().await.unwrap()["balance"],
         "2000000"
     );
-    let completion = client
-        .post(format!("http://{rpc}/core/v1/requests/completed"))
-        .header("x-core-token", RPC_TOKEN)
-        .json(&json!({"request_id": request_id}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
+    let db = Db::connect(&DbConfig::from_env().unwrap()).unwrap();
+    let events = db
+        .run(move |s| {
+            s.query_all::<String>(
+                &bank::sql_stmt!("test.outcome_related", "sql/outcome_related.sql"),
+                &[&request_id],
+            )
+        })
         .await
         .unwrap();
-    assert_eq!(completion["committed"], true);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                serde_json::from_str::<Value>(event).unwrap()["event_type"] == "request.completed"
+            })
+            .count(),
+        1
+    );
     for (op, amount, expected) in [
         ("deposit", "500", "2000500"),
         ("withdraw", "200", "2000300"),
@@ -1187,25 +1035,6 @@ async fn core_and_service_processes_run_end_to_end() {
         success(get(&format!("/v2.0/account/balance/fin_num?{}", query()))).await["balance_amt"],
         "2000323"
     );
-    let mut channel_paths = Vec::new();
-    while let Ok(path) = recorded.try_recv() {
-        if path.starts_with("/core/v1/atm/")
-            || path.starts_with("/core/v1/cards/")
-            || path.starts_with("/core/v1/inbound/")
-        {
-            channel_paths.push(path);
-        }
-    }
-    assert_eq!(
-        channel_paths,
-        [
-            "/core/v1/atm/balance",
-            "/core/v1/atm/cash",
-            "/core/v1/atm/cash",
-            "/core/v1/cards/payments",
-            "/core/v1/inbound/deposits"
-        ]
-    );
     success(post(
         "/v2.0/ext/payees",
         json!({"bank_code_std":"998","account_num":recipient}),
@@ -1244,10 +1073,10 @@ async fn core_and_service_processes_run_end_to_end() {
     .await;
     assert_eq!(repaid["balance_amt"], "0");
     let metrics_client = &client;
-    let core_metrics = &core_metrics;
+    let metrics = &metrics;
     let metric = |prefix: &'static str| async move {
         let metrics = metrics_client
-            .get(format!("http://{core_metrics}/metrics"))
+            .get(format!("http://{metrics}/metrics"))
             .send()
             .await
             .unwrap()
@@ -1347,21 +1176,6 @@ async fn core_and_service_processes_run_end_to_end() {
             before_bal
         };
         assert_eq!(after_bal, expected_bal);
-        let stale = client
-            .post(format!("http://{rpc}/core/v1/transfers/execute"))
-            .header("x-core-token", RPC_TOKEN)
-            .json(&json!({"command": {
-                "now": updated - chrono::Duration::days(1), "bank_tran_id": common::bank_tran_id(),
-                "fintech_use_num": fin, "tran_amt_width": 4, "wd_print_content": "",
-                "dps_print_content": "", "recv_client_bank_code": "998",
-                "recv_client_account_num": recipient, "amount": 1000, "daily_limit": 1000000,
-                "hash": "stale", "customer_id": 1, "customer_no": "1", "session_id": "stale",
-                "ctx": {"request_id": common::new_id(), "listener": "PUBLIC", "human": true}
-            }}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(stale.status(), StatusCode::SERVICE_UNAVAILABLE);
     } else {
         let response = client
             .post(format!("{generator}/internal/v1/clock/advance"))
@@ -1376,217 +1190,4 @@ async fn core_and_service_processes_run_end_to_end() {
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["rsp_code"], "A0002", "{body}");
     }
-    drop(core);
-    let response = client.get(ready).send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        response.json::<Value>().await.unwrap(),
-        json!({"status":"not_ready","oracle":"ok","core":"unavailable"})
-    );
-    drop(service);
-    proxy_task.abort();
-}
-
-async fn wait_for_response(request: reqwest::RequestBuilder) -> reqwest::Response {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            if let Ok(response) = request.try_clone().unwrap().send().await {
-                return response;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("listener response")
-}
-
-#[tokio::test]
-async fn split_role_readiness_requires_product_signing_key() {
-    let listeners =
-        std::array::from_fn::<_, 6, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-    let [
-        bad_rpc,
-        bad_core_metrics,
-        good_rpc,
-        good_core_metrics,
-        bad_public,
-        bad_service_metrics,
-    ] = listeners
-        .each_ref()
-        .map(|l| l.local_addr().unwrap().to_string());
-    drop(listeners);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .unwrap();
-
-    let bad_core_logs = LogDir::new();
-    let bad_core = ChildGuard(
-        bank_command("core", &bad_core_logs)
-            .env("SALTATION_CORE_RPC_ADDR", &bad_rpc)
-            .env("SALTATION_METRICS_ADDR", &bad_core_metrics)
-            .spawn()
-            .unwrap(),
-    );
-    let core_resp = wait_for_response(
-        client
-            .get(format!("http://{bad_rpc}/core/v1/healthz"))
-            .header("x-core-token", RPC_TOKEN),
-    )
-    .await;
-    assert_eq!(core_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        core_resp.json::<Value>().await.unwrap(),
-        json!({"ok": false, "product_signing_key": "missing"})
-    );
-    drop(bad_core);
-
-    let good_core_logs = LogDir::new();
-    let good_core = ChildGuard(
-        bank_command("core", &good_core_logs)
-            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
-            .env("SALTATION_CORE_RPC_ADDR", &good_rpc)
-            .env("SALTATION_METRICS_ADDR", &good_core_metrics)
-            .spawn()
-            .unwrap(),
-    );
-    wait_for_ok(
-        client
-            .get(format!("http://{good_rpc}/core/v1/healthz"))
-            .header("x-core-token", RPC_TOKEN),
-    )
-    .await;
-
-    let bad_service_logs = LogDir::new();
-    let bad_service = ChildGuard(
-        bank_command("service", &bad_service_logs)
-            .env("SALTATION_CORE_RPC_URL", format!("http://{good_rpc}"))
-            .env("SALTATION_PUBLIC_ADDR", &bad_public)
-            .env("SALTATION_METRICS_ADDR", &bad_service_metrics)
-            .spawn()
-            .unwrap(),
-    );
-    let service_resp = wait_for_response(client.get(format!("http://{bad_public}/readyz"))).await;
-    assert_eq!(service_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        service_resp.json::<Value>().await.unwrap(),
-        json!({
-            "status": "not_ready",
-            "oracle": "ok",
-            "core": "unavailable"
-        })
-    );
-    drop(bad_service);
-    for (key, expected) in [
-        (" ", StatusCode::SERVICE_UNAVAILABLE),
-        ("wrong-key", StatusCode::SERVICE_UNAVAILABLE),
-        (SIGNING_KEY, StatusCode::OK),
-    ] {
-        let logs = LogDir::new();
-        let service = ChildGuard(
-            bank_command("service", &logs)
-                .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", key)
-                .env("SALTATION_CORE_RPC_URL", format!("http://{good_rpc}"))
-                .env("SALTATION_PUBLIC_ADDR", &bad_public)
-                .env("SALTATION_METRICS_ADDR", &bad_service_metrics)
-                .spawn()
-                .unwrap(),
-        );
-        let response = wait_for_response(client.get(format!("http://{bad_public}/readyz"))).await;
-        assert_eq!(response.status(), expected);
-        drop(service);
-    }
-    drop(good_core);
-}
-
-#[tokio::test]
-async fn core_readiness_probes_database_and_authenticates_challenge() {
-    let state = state().await;
-    let core_state = bank_core::core_rpc::CoreState {
-        db: state.db.clone(),
-        clock: state.clock.clone(),
-        core_rpc_token: Some(RPC_TOKEN.into()),
-    };
-    let nonce = "a".repeat(64);
-    for key in [
-        None,
-        Some(""),
-        Some(" "),
-        Some("wrong-key"),
-        Some(SIGNING_KEY),
-    ] {
-        let router = bank_core::core_rpc::router_with_signing_key(key.map(str::to_owned))
-            .with_state(core_state.clone());
-        let proof = bank_common::core_rpc::readiness_proof(SIGNING_KEY, &nonce, false);
-        let response = router
-            .oneshot(
-                Request::get(format!("/core/v1/healthz?nonce={nonce}&proof={proof}"))
-                    .header("x-core-token", RPC_TOKEN)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
-            if key == Some(SIGNING_KEY) {
-                StatusCode::OK
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
-        );
-    }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let core_url = format!("http://{}", listener.local_addr().unwrap());
-    let live_core = bank_core::core_rpc::router_with_signing_key(Some(SIGNING_KEY.into()))
-        .with_state(core_state.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, live_core).await.unwrap() });
-    let listeners =
-        std::array::from_fn::<_, 2, _>(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-    let [public, metrics] = listeners
-        .each_ref()
-        .map(|listener| listener.local_addr().unwrap().to_string());
-    drop(listeners);
-    let logs = LogDir::new();
-    let service = ChildGuard(
-        bank_command("service", &logs)
-            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", SIGNING_KEY)
-            .env("SALTATION_CORE_RPC_URL", &core_url)
-            .env("SALTATION_PUBLIC_ADDR", &public)
-            .env("SALTATION_METRICS_ADDR", &metrics)
-            .spawn()
-            .unwrap(),
-    );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .unwrap();
-    let ready_url = format!("http://{public}/readyz");
-    wait_for_ok(client.get(&ready_url)).await;
-    state.db.close().unwrap();
-    let response = client.get(&ready_url).send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        response.json::<Value>().await.unwrap(),
-        json!({"status": "not_ready", "oracle": "ok", "core": "unavailable"})
-    );
-    drop(service);
-    server.abort();
-    let router = bank_core::core_rpc::router_with_signing_key(Some(SIGNING_KEY.into()))
-        .with_state(core_state);
-    let response = router
-        .oneshot(
-            Request::get("/core/v1/healthz")
-                .header("x-core-token", RPC_TOKEN)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&body).unwrap()["oracle"],
-        "unavailable"
-    );
 }

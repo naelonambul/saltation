@@ -115,8 +115,6 @@ if [ ! -f "$env_file" ]; then
   recreate=yes
   umask 077
   cat >"$env_file" <<ENV
-SALTATION_CORE_RPC_TOKEN=$(gen)
-SALTATION_CORE_PRODUCT_SIGNING_KEY=$(gen)
 ORACLE_PWD=It$(gen)1
 SALTATION_DB_PASSWORD=It$(gen)1
 MONGO_ROOT_PASSWORD=$(gen)
@@ -133,13 +131,6 @@ WEB_PUBLISH=127.0.0.1:
 GRAFANA_PUBLISH=127.0.0.1:
 SETUP_KEY=
 ENV
-else
-  if ! grep -q '^SALTATION_CORE_RPC_TOKEN=' "$env_file"; then
-    printf '\nSALTATION_CORE_RPC_TOKEN=%s\n' "$(gen)" >>"$env_file"
-  fi
-  if ! grep -q '^SALTATION_CORE_PRODUCT_SIGNING_KEY=' "$env_file"; then
-    printf '\nSALTATION_CORE_PRODUCT_SIGNING_KEY=%s\n' "$(gen)" >>"$env_file"
-  fi
 fi
 # set_env NAME VALUE: replaces one line of the env file.
 set_env() {
@@ -216,7 +207,7 @@ cleanup_it() {
     docker rm -f "$cargo_name" >/dev/null 2>&1 || true
     docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.oneoff=True" \
       | xargs -r docker rm -f >/dev/null 2>&1 || true
-    "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null 2>&1 || true
+    "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null 2>&1 || true
     if [[ -z "$candidate_image" ]]; then
       "${compose[@]}" start oracle mongo >/dev/null 2>&1 || true
       reset_schema >/dev/null 2>&1 || true
@@ -253,9 +244,9 @@ if [[ "$restored_outbox_mode" == 0 ]]; then
     | xargs -r docker rm -f >/dev/null 2>&1 || true
   case "$target" in
     observability|e2e) ;;
-    *) "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null 2>&1 || true ;;
+    *) "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null 2>&1 || true ;;
   esac
-  "${compose[@]}" up -d --wait --wait-timeout 3600 oracle mongo
+  "${compose[@]}" up -d --remove-orphans --wait --wait-timeout 3600 oracle mongo
   [ "${VOLUMES_KEY:-}" = "$(volumes_key)" ] || set_env VOLUMES_KEY "$(volumes_key)"
 else
   restored_outbox_stack="$(tune_restored_outbox_stack)" || exit 1
@@ -328,7 +319,7 @@ cargo_test() {
   dev_image || return
   cargo_container --rm --name "$cargo_name" --network "${project}_data" \
     -e SALTATION_DB_USER="${IT_DB_USER:-saltation}" -e SALTATION_DB_PASSWORD -e SALTATION_DB_CONNECT=oracle:1521/ORCLPDB1 -e SALTATION_DB_ACQUIRE_MS=10000 -e SALTATION_CORS_ORIGINS=http://localhost:8088 \
-    -e SALTATION_SIM_TOKEN -e SALTATION_INTERNAL_TOKEN -e SALTATION_CORE_PRODUCT_SIGNING_KEY -e MONGO_URI="${IT_MONGO_URI:-mongodb://bank:${MONGO_BANK_PASSWORD}@mongo:27017/bank_logs}" ${extra_env[@]+"${extra_env[@]}"} \
+    -e SALTATION_SIM_TOKEN -e SALTATION_INTERNAL_TOKEN -e MONGO_URI="${IT_MONGO_URI:-mongodb://bank:${MONGO_BANK_PASSWORD}@mongo:27017/bank_logs}" ${extra_env[@]+"${extra_env[@]}"} \
     -v "$root/bank":/src -w /src -v "$root/contracts":/contracts:ro -e CONTRACTS_DIR=/contracts -v saltation-cargo-registry:/root/.cargo/registry -v saltation-cargo-target-guarded-v1:/target -v "$root/scripts/dev":/repo-scripts:ro \
     saltation/bank-dev:local python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked "${tests[@]}" -- --test-threads=1 ${args[@]+"${args[@]}"}
 }
@@ -513,7 +504,7 @@ observability() {
   ensure_web_image
   local start_ns
   start_ns=$(python3 -c 'import time; print(time.time_ns())')
-  "${compose[@]}" up -d --no-build --force-recreate --no-deps --wait --wait-timeout 900 bank-core bank web alloy loki prometheus grafana
+  "${compose[@]}" up -d --no-build --force-recreate --no-deps --wait --wait-timeout 900 bank web alloy loki prometheus grafana
   local net_edge="${project}_edge" net_obs="${project}_obs" rid
   local oneoff_labels=(--label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True")
   rid=$(python3 -c "import secrets; a='0123456789ABCDEFGHJKMNPQRSTVWXYZ'; print('0' + ''.join(secrets.choice(a) for _ in range(25)))")
@@ -527,7 +518,7 @@ observability() {
   core_probe=$(docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -sS -o /dev/null -w '%{http_code}' http://bank:8080/core/v1/healthz)
   [ "$core_probe" = "404" ] || { echo "observability: expected 404 for public /core/v1/healthz, got $core_probe" >&2; return 1; }
   echo "observability: sent request $rid"
-  local found="" core_found="" i
+  local found="" i
   for i in $(seq 1 30); do
     found=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://loki:3100/loki/api/v1/query_range \
       --data-urlencode "query={job=\"bank\"} |= \"$rid\"" --data-urlencode "start=$start_ns" --data-urlencode "limit=1" | grep -c "$rid" || true)
@@ -535,23 +526,16 @@ observability() {
     sleep 2
   done
   [ "$found" -gt 0 ] || { echo "observability: request $rid not found in Loki" >&2; return 1; }
-  for i in $(seq 1 30); do
-    core_found=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://loki:3100/loki/api/v1/query_range \
-      --data-urlencode 'query={job="bank-core"}' --data-urlencode "start=$start_ns" --data-urlencode "limit=1" | grep -c '"job":"bank-core"' || true)
-    [ "$core_found" -gt 0 ] && break
-    sleep 2
-  done
-  [ "$core_found" -gt 0 ] || { echo "observability: bank-core logs not found in Loki" >&2; return 1; }
-  echo "observability: Loki has separate bank ($rid) and bank-core streams"
+  echo "observability: Loki has bank request $rid"
   local up
   for i in $(seq 1 30); do
     up=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://prometheus:9090/api/v1/query \
-      --data-urlencode 'query=sum(bank_http_request_duration_seconds_count) > 0 and on() (up{job="bank",instance="bank:9100"} == 1) and on() (up{job="bank-core",instance="bank-core:9100"} == 1)' | grep -c '"value"' || true)
+      --data-urlencode 'query=sum(bank_http_request_duration_seconds_count) > 0 and on() (up{job="bank",instance="bank:9100"} == 1)' | grep -c '"value"' || true)
     [ "$up" -gt 0 ] && break
     sleep 2
   done
-  [ "$up" -gt 0 ] || { echo "observability: bank and bank-core metrics not in Prometheus" >&2; return 1; }
-  echo "observability: Prometheus scrapes bank and bank-core under separate jobs"
+  [ "$up" -gt 0 ] || { echo "observability: bank metrics not in Prometheus" >&2; return 1; }
+  echo "observability: Prometheus scrapes bank"
   local dash_ok=0 resp code
   for i in $(seq 1 30); do
     resp=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -sS -w $'\n%{http_code}' \
@@ -580,7 +564,7 @@ candidate_fixture() {
 generator_bc() (
   local_dir=$(mktemp -d)
   trap 'rm -f "$local_dir/fault.jsonl" "$local_dir/resume.jsonl" "$local_dir/verifier.log"; rmdir "$local_dir"' EXIT
-  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
@@ -595,7 +579,7 @@ generator_bc() (
 generator_cards() (
   verifier=$(mktemp)
   trap 'rm -f "$verifier"' EXIT
-  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
@@ -610,7 +594,7 @@ generator_cards() (
 generator_behavior() (
   verifier=$(mktemp)
   trap 'rm -f "$verifier"' EXIT
-  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
@@ -672,7 +656,7 @@ generator_stage6() (
     fi
   }
   trap cleanup_verifier EXIT
-  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
   time_oracle_phase "generator-$target reset" reset_schema
   ensure_bank_image
   time_oracle_phase "generator-$target bank startup" "${compose[@]}" up -d --no-build --wait --wait-timeout 1800 bank
@@ -787,7 +771,7 @@ browser_dates() {
   local start gen roster phone password to_account
   start=$(( ($(date +%s) % 90000) * 1000 ))
   gen=("${compose[@]}" --profile tools run --rm generator)
-  "${compose[@]}" stop bank bank-core web alloy loki prometheus grafana >/dev/null
+  "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null
   reset_schema
   ensure_bank_image
   ensure_web_image

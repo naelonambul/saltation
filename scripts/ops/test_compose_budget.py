@@ -29,8 +29,7 @@ class StaticMatrixTests(unittest.TestCase):
         self.services = {
             "oracle": rendered_service("local", "0.95", 6144 * MIB),
             "mongo": rendered_service("local", "0.40", 3072 * MIB),
-            "bank-core": rendered_service("local", "0.65", 512 * MIB),
-            "bank": rendered_service("local", "0.65", 512 * MIB),
+            "bank": rendered_service("local", "1.30", 1024 * MIB),
             "web": rendered_service("local", "0.10", 128 * MIB),
             "alloy": rendered_service("local", "0.10", 256 * MIB),
             "loki": rendered_service("local", "0.10", 768 * MIB),
@@ -187,7 +186,7 @@ class RuntimeCliTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 result = budget.main(["runtime", "--project", "oci", "--external-connector", "edge"])
         self.assertEqual(result, 0)
-        self.assertIn("server: 15/4 vCPU, 143654912 bytes", output.getvalue())
+        self.assertIn("server: 67/20 vCPU, 142606336 bytes", output.getvalue())
         self.assertIn('Label "com.docker.compose.project"', docker.call_args_list[0].args[-1])
         inspect_args = docker.call_args_list[2].args
         self.assertEqual(inspect_args[-(len(members) + 2):], ("--", *(m.id for m in members), "edge"))
@@ -314,7 +313,7 @@ class ClassicMatrixTests(unittest.TestCase):
                                   "--plan-driver", "generator"])
         self.assertEqual(result, 0)
         render.assert_called_once_with(classic=True, security=True)
-        self.assertIn("classic-security-generator: 17/10 vCPU", output.getvalue())
+        self.assertIn("classic-security-generator: 8/5 vCPU", output.getvalue())
 
     def test_static_classic_limits_include_connector_and_host_headroom(self):
         services = {
@@ -325,8 +324,7 @@ class ClassicMatrixTests(unittest.TestCase):
             for name in budget.CLASSIC_SERVICES
         }
         services["ml"] = rendered_service("ml", "0.40", 1024 * MIB)
-        for name in ("bank-core", "bank"):
-            services[name] = rendered_service("local", "0.55", 512 * MIB)
+        services["bank"] = rendered_service("local", "1.10", 1024 * MIB)
         phases = budget.static_classic_matrix({"services": services})
         self.assertEqual(phases["classic-bronze"].cpu, Decimal("3.85"))
         secure = {**services, "snort": rendered_service("local", "0.05", MIB)}

@@ -3,7 +3,6 @@
 //! integration tests build the same routers through [`app`].
 
 pub mod app;
-pub mod core_rpc;
 pub mod features;
 pub mod shared;
 

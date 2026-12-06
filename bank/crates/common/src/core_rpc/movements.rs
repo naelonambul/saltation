@@ -191,6 +191,7 @@ pub struct MovementResponse {
     pub replayed: bool,
 }
 
+#[derive(Debug)]
 pub enum MovementError {
     Invalid,
     Conflict,

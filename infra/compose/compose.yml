@@ -57,48 +57,6 @@ services:
         limits: { cpus: "0.45", memory: 3g }
     logging: *logging
 
-  bank-core:
-    image: saltation/bank:local
-    profiles: [local, ci]
-    environment:
-      SALTATION_ROLE: core
-      SALTATION_CORE_RPC_ADDR: 0.0.0.0:8082
-      SALTATION_CORE_RPC_TOKEN: ${SALTATION_CORE_RPC_TOKEN:?}
-      SALTATION_CORE_PRODUCT_SIGNING_KEY: ${SALTATION_CORE_PRODUCT_SIGNING_KEY:?}
-      SALTATION_DB_USER: saltation
-      SALTATION_DB_PASSWORD: ${SALTATION_DB_PASSWORD:?}
-      SALTATION_DB_CONNECT: oracle:1521/ORCLPDB1
-      MONGO_HOST: mongo:27017
-      MONGO_USER: bank
-      MONGO_PASSWORD: ${MONGO_BANK_PASSWORD:?}
-      MONGO_DB: bank_logs
-      SALTATION_TRANSFER_DAILY_LIMIT: ${SALTATION_TRANSFER_DAILY_LIMIT:-50000000}
-      SALTATION_ATM_WITHDRAW_LIMIT: ${SALTATION_ATM_WITHDRAW_LIMIT:-1000000}
-      SALTATION_ATM_WITHDRAW_DAILY_LIMIT: ${SALTATION_ATM_WITHDRAW_DAILY_LIMIT:-6000000}
-      SALTATION_LOG_DIR: /var/log/saltation/core
-      SALTATION_ARGON2_M_KIB: ${SALTATION_ARGON2_M_KIB:-19456}
-      SALTATION_ARGON2_T_COST: ${SALTATION_ARGON2_T_COST:-2}
-      SALTATION_ARGON2_P_COST: ${SALTATION_ARGON2_P_COST:-1}
-      SALTATION_ARGON2_CONCURRENCY: ${SALTATION_ARGON2_CONCURRENCY:-3}
-      SALTATION_MAINTENANCE_MINUTES: ${SALTATION_MAINTENANCE_MINUTES:-30}
-      RUST_LOG: info
-    volumes:
-      - applogs:/var/log/saltation
-    networks: [data, core_rpc, obs]
-    depends_on:
-      oracle: { condition: service_healthy }
-      mongo: { condition: service_healthy }
-    healthcheck:
-      test: ['CMD-SHELL', 'curl -fsS -H "X-Core-Token: $${SALTATION_CORE_RPC_TOKEN}" http://localhost:8082/core/v1/healthz']
-      interval: 10s
-      timeout: 3s
-      retries: 10
-      start_period: 30s
-    deploy:
-      resources:
-        limits: { cpus: "0.65", memory: 512m }
-    logging: *logging
-
   bank:
     build:
       context: ../../bank
@@ -108,13 +66,13 @@ services:
     environment:
       SALTATION_SIM_TOKEN: ${SALTATION_SIM_TOKEN:-}
       SALTATION_INTERNAL_TOKEN: ${SALTATION_INTERNAL_TOKEN:-}
-      SALTATION_ROLE: service
-      SALTATION_CORE_RPC_URL: http://bank-core:8082
-      SALTATION_CORE_RPC_TOKEN: ${SALTATION_CORE_RPC_TOKEN:?}
-      SALTATION_CORE_PRODUCT_SIGNING_KEY: ${SALTATION_CORE_PRODUCT_SIGNING_KEY:?}
       SALTATION_DB_USER: saltation
       SALTATION_DB_PASSWORD: ${SALTATION_DB_PASSWORD:?}
       SALTATION_DB_CONNECT: oracle:1521/ORCLPDB1
+      MONGO_HOST: mongo:27017
+      MONGO_USER: bank
+      MONGO_PASSWORD: ${MONGO_BANK_PASSWORD:?}
+      MONGO_DB: bank_logs
       SALTATION_TRANSFER_DAILY_LIMIT: ${SALTATION_TRANSFER_DAILY_LIMIT:-50000000}
       SALTATION_ATM_WITHDRAW_LIMIT: ${SALTATION_ATM_WITHDRAW_LIMIT:-1000000}
       SALTATION_ATM_WITHDRAW_DAILY_LIMIT: ${SALTATION_ATM_WITHDRAW_DAILY_LIMIT:-6000000}
@@ -128,13 +86,13 @@ services:
       RUST_LOG: info
     volumes:
       - applogs:/var/log/saltation
-    networks: [data, edge, internal, core_rpc, obs]
+    networks: [data, edge, internal, obs]
     ports:
       - "${BANK_PUBLISH:-127.0.0.1:8080}:8080"
       - "${BANK_METRICS_PUBLISH:-127.0.0.1:9100}:9100"
     depends_on:
       oracle: { condition: service_healthy }
-      bank-core: { condition: service_healthy }
+      mongo: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/readyz"]
       interval: 10s
@@ -143,7 +101,7 @@ services:
       start_period: 30s
     deploy:
       resources:
-        limits: { cpus: "0.65", memory: 512m }
+        limits: { cpus: "1.30", memory: 1024m }
     logging: *logging
 
   web:
@@ -297,7 +255,6 @@ services:
     logging: *logging
 
 networks:
-  core_rpc: {}
   data: {}
   edge: {}
   generator_data: {}
