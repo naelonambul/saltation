@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "collapse-bank-core-rpc",
+  "kind": "implementation",
+  "title": "Collapse bank-core HTTP RPC into single bank process (Option B)",
+  "base": {
+    "ref": "main",
+    "commit": "5cb8bf8f8e7759d5d459c89c1d327938d969670a"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:f0bedbda8633c485a4c488ec0e49d3fa04df6b071af5e9fcb97e1614a1488235"
+  },
+  "write_scope": [
+    "bank/**",
+    "generator/tests/oci-default-qualification.sh",
+    "infra/compose/**",
+    "infra/observability/**",
+    "scripts/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:b89dd6606fd91d772e823de9bf7008fded8c4d965f2fcb5f4cba8366bef43b86",
+      "by": "ckh",
+      "at": "2026-12-06T11:52:56Z",
+      "write_scope_sha256": "sha256:e390a7d69f602a5b6039a311344fcb395fe6b353da4e8fc447d70972458c86d5"
+    }
+  ]
+}
