@@ -112,9 +112,8 @@ def _decode(content_id, sensor, observed_us, raw_body, stream):
 
 def normalized_frames(bronze):
     """Return materialized (alerts, connections). Caller owns both caches."""
-    unknown = (
-        bronze.where("log_type IS NULL OR log_type NOT IN ('alert', 'conn')").select("content_id").take(1)
-    )
+    kind = F.col("log_type")
+    unknown = bronze.where(kind.isNull() | ~kind.isin("alert", "conn")).select("content_id").take(1)
     if unknown:
         raise ValueError(f"content_id={unknown[0][0]!r} invalid log_type")
 
@@ -131,13 +130,13 @@ def normalized_frames(bronze):
                     "content_id",
                     "sensor",
                     F.col("ingest_ts").alias("observed_time"),
-                    decode(
-                        "content_id", "sensor", F.expr("unix_micros(ingest_ts)"), "raw_body", "log_type"
-                    ).alias("data"),
+                    decode("content_id", "sensor", F.unix_micros("ingest_ts"), "raw_body", "log_type").alias(
+                        "data"
+                    ),
                 )
                 .select("*", "data.*")
                 .drop("data")
-                .withColumn("event_time", F.expr("timestamp_micros(event_us)"))
+                .withColumn("event_time", F.timestamp_micros("event_us"))
                 .drop("event_us")
             )
             frames.append(frame.cache())
@@ -149,49 +148,53 @@ def normalized_frames(bronze):
     return tuple(frames)
 
 
-def feature_sql(alerts, connections):
-    """Aggregate trusted input relations with observation times in Unix microseconds."""
-    return f"""
-        WITH events AS (
-            SELECT sensor, src_addr AS source_host, observed_time, sid,
-                   NULL AS resp_h, NULL AS resp_p, NULL AS orig_bytes, NULL AS resp_bytes,
-                   NULL AS duration, NULL AS conn_state, 1 AS alert, 0 AS flow
-            FROM {alerts}
-            UNION ALL
-            SELECT sensor, orig_h, observed_time, NULL, resp_h, resp_p,
-                   orig_bytes, resp_bytes, duration, conn_state, 0, 1
-            FROM {connections}
-        ), bucketed AS (
-            SELECT *, observed_time - ((observed_time % 60000000 + 60000000) % 60000000) AS window_start
-            FROM events
-        ), grouped AS (
-            SELECT sensor, source_host, window_start, window_start + 60000000 AS window_end,
-                   MAX(observed_time) AS max_observed_time,
-                   SUM(alert) AS alert_count_1m, SUM(flow) AS connection_count_1m,
-                   COUNT(DISTINCT sid) AS distinct_sid_count,
-                   COUNT(DISTINCT resp_h) AS distinct_dst_ips, COUNT(DISTINCT resp_p) AS distinct_dst_ports,
-                   COALESCE(SUM(orig_bytes), 0) AS total_orig_bytes,
-                   COALESCE(SUM(resp_bytes), 0) AS total_resp_bytes,
-                   AVG(duration) AS mean_duration, MAX(duration) AS max_duration,
-                   COALESCE(AVG(CASE WHEN conn_state IN ('S0', 'REJ', 'RSTO') THEN CAST(1 AS DOUBLE)
-                                     WHEN flow = 1 THEN 0.0 END), 0.0) AS failed_conn_ratio
-            FROM bucketed
-            GROUP BY sensor, source_host, window_start
-        )
-        SELECT *, CASE WHEN window_end >= max_observed_time THEN window_end
-                       ELSE max_observed_time END AS feature_ready_time
-        FROM grouped
-    """
-
-
 def features_1m(alerts, connections):
     """Aggregate completed flows and alerts by UTC observation minute."""
-    micros = F.expr("unix_micros(observed_time)")
-    grouped = alerts.sparkSession.sql(
-        feature_sql("{alerts}", "{connections}"),
-        alerts=alerts.withColumn("observed_time", micros),
-        connections=connections.withColumn("observed_time", micros),
+    alert_events = alerts.select(
+        "sensor", F.col("src_addr").alias("source_host"), "observed_time", "sid", F.lit(1).alias("alert")
     )
-    for name in ("window_start", "window_end", "max_observed_time", "feature_ready_time"):
-        grouped = grouped.withColumn(name, F.expr(f"timestamp_micros({name})"))
-    return grouped
+    flows = connections.select(
+        "sensor",
+        F.col("orig_h").alias("source_host"),
+        "observed_time",
+        "resp_h",
+        "resp_p",
+        "orig_bytes",
+        "resp_bytes",
+        "duration",
+        "conn_state",
+        F.lit(1).alias("flow"),
+    )
+    events = alert_events.unionByName(flows, allowMissingColumns=True)
+    failed = F.when(F.col("conn_state").isin("S0", "REJ", "RSTO"), 1.0).otherwise(0.0)
+    grouped = events.groupBy("sensor", "source_host", F.window("observed_time", "1 minute")).agg(
+        F.max("observed_time").alias("max_observed_time"),
+        F.count("alert").alias("alert_count_1m"),
+        F.count("flow").alias("connection_count_1m"),
+        F.countDistinct("sid").alias("distinct_sid_count"),
+        F.countDistinct("resp_h").alias("distinct_dst_ips"),
+        F.countDistinct("resp_p").alias("distinct_dst_ports"),
+        F.coalesce(F.sum("orig_bytes"), F.lit(0)).alias("total_orig_bytes"),
+        F.coalesce(F.sum("resp_bytes"), F.lit(0)).alias("total_resp_bytes"),
+        F.avg("duration").alias("mean_duration"),
+        F.max("duration").alias("max_duration"),
+        F.coalesce(F.avg(F.when(F.col("flow").isNotNull(), failed)), F.lit(0.0)).alias("failed_conn_ratio"),
+    )
+    return grouped.select(
+        "sensor",
+        "source_host",
+        F.col("window.start").alias("window_start"),
+        F.col("window.end").alias("window_end"),
+        "max_observed_time",
+        "alert_count_1m",
+        "connection_count_1m",
+        "distinct_sid_count",
+        "distinct_dst_ips",
+        "distinct_dst_ports",
+        "total_orig_bytes",
+        "total_resp_bytes",
+        "mean_duration",
+        "max_duration",
+        "failed_conn_ratio",
+        F.greatest("window.end", "max_observed_time").alias("feature_ready_time"),
+    )

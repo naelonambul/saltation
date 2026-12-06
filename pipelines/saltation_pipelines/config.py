@@ -1,40 +1,42 @@
 import argparse
-import os
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+
+from . import bronze_yarn
 
 
-@dataclass(frozen=True, kw_only=True)
-class PipelineConfig:
-    s3_access_key: str = field(repr=False)
-    s3_secret_key: str = field(repr=False)
-    lakekeeper_url: str = "http://lakekeeper:8181"
-    warehouse: str = "saltation"
-    s3_endpoint: str = "http://rustfs:9000"
-    s3_region: str = "us-east-1"
-    sail_url: str | None = None
+def snapshot_id(value: str) -> int:
+    number = int(value)
+    if not 0 < number < 2**63:
+        raise argparse.ArgumentTypeError("expected a positive signed 64-bit snapshot ID")
+    return number
 
-    def __post_init__(self) -> None:
-        if not self.s3_access_key.strip() or not self.s3_secret_key.strip():
-            raise ValueError("RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY must both be non-empty")
 
-    @classmethod
-    def from_args(
-        cls, argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None
-    ) -> PipelineConfig:
-        env = os.environ if environ is None else environ
-        parser = argparse.ArgumentParser(description="Run the Saltation Medallion smoke pipeline")
-        parser.add_argument("--lakekeeper-url", default=env.get("LAKEKEEPER_URL") or cls.lakekeeper_url)
-        parser.add_argument("--warehouse", default=env.get("LAKEKEEPER_WAREHOUSE") or cls.warehouse)
-        parser.add_argument("--s3-endpoint", default=env.get("RUSTFS_ENDPOINT") or cls.s3_endpoint)
-        parser.add_argument("--s3-region", default=env.get("RUSTFS_REGION") or cls.s3_region)
-        parser.add_argument(
-            "--sail-url",
-            default=env.get("SAIL_URL") or None,
-            help="Spark Connect URL of a Sail server configured with the saltation catalog and RustFS access",
-        )
-        return cls(
-            **vars(parser.parse_args(argv)),
-            s3_access_key=env.get("RUSTFS_ACCESS_KEY", ""),
-            s3_secret_key=env.get("RUSTFS_SECRET_KEY", ""),
-        )
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run Saltation Classic pipeline jobs")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for mode in ("bank", "security"):
+        job = commands.add_parser(f"{mode}-bronze")
+        job.set_defaults(mode=mode, snapshot_id=None, output=None, start_time=None, end_time=None)
+        job.add_argument("--bootstrap-servers", required=True)
+        job.add_argument("--topic", required=True)
+        job.add_argument("--checkpoint", required=True, type=bronze_yarn.hdfs_path)
+
+    silver = commands.add_parser("security-silver")
+    silver.set_defaults(
+        mode="silver-security", bootstrap_servers=None, topic=None, checkpoint=None, output=None
+    )
+    silver.add_argument("--snapshot-id", type=snapshot_id)
+    silver.add_argument("--start-time", type=bronze_yarn.utc_minute)
+    silver.add_argument("--end-time", type=bronze_yarn.utc_minute)
+
+    transform = commands.add_parser("bank-transform")
+    transform.add_argument("--snapshot-id", required=True, type=snapshot_id)
+    export = commands.add_parser("bank-snapshot-export")
+    export.add_argument("--snapshot-id", required=True, type=snapshot_id)
+    export.add_argument("--output", required=True, type=bronze_yarn.hdfs_path)
+    export.add_argument("--format", choices=("bronze-jsonl", "feature-parquet"), default="bronze-jsonl")
+
+    args = parser.parse_args(argv)
+    if hasattr(args, "mode"):
+        bronze_yarn.validate_args(parser, args)
+    return args

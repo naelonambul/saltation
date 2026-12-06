@@ -142,7 +142,13 @@ def test_rejects_missing_nullable_field_and_duplicate_keys(event):
 
 @pytest.fixture
 def projected_batch(monkeypatch):
-    monkeypatch.setattr("pyspark.sql.functions.udf", MagicMock())
+    for symbol in ("udf", "col", "count_distinct", "row_number"):
+        monkeypatch.setattr(f"pyspark.sql.functions.{symbol}", MagicMock())
+    from pyspark.sql import functions as F
+
+    F.col.return_value.__gt__.return_value = MagicMock()
+    F.col.return_value.__eq__.return_value = MagicMock()
+    monkeypatch.setattr("pyspark.sql.Window.partitionBy", MagicMock())
     batch = MagicMock()
     return batch, batch.select.return_value.select.return_value.persist.return_value
 
@@ -162,11 +168,21 @@ def test_invalid_record_aborts_batch_before_merge(projected_batch):
 def test_merge_uses_stable_kafka_position_and_leaves_existing_events_immutable(projected_batch):
     batch, events = projected_batch
     events.where.return_value.select.return_value.first.return_value = None
-    batch.sparkSession.sql.return_value.first.side_effect = [None, object()]
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+
+    grouped = events.groupBy.return_value.agg.return_value.where.return_value.select.return_value
+    grouped.union.return_value.first.return_value = None
     merge_batch(batch, 1)
     statement = " ".join(batch.sparkSession.sql.call_args.args[0].split())
-    assert "PARTITION BY event_id ORDER BY `partition`, `offset`" in statement
-    assert "WHERE event_rank = 1" in statement
+    Window.partitionBy.assert_called_once_with("event_id")
+    Window.partitionBy.return_value.orderBy.assert_called_once_with("partition", "offset")
+    ranked = events.withColumn.return_value
+    F.col.return_value.__eq__.assert_called_once_with(1)
+    ranked.where.assert_called_once_with(F.col.return_value.__eq__.return_value)
+    selected = ranked.where.return_value.drop.return_value.select
+    selected.assert_called_once_with(*bronze_yarn.COLUMNS)
+    selected.return_value.createOrReplaceTempView.assert_called_once_with("bronze_kafka_batch")
     assert statement.endswith("ON target.event_id = source.event_id WHEN NOT MATCHED THEN INSERT *")
     batch.sparkSession.sql.return_value.collect.assert_called_once()
     batch.sparkSession.catalog.dropTempView.assert_called_once_with("bronze_kafka_batch")
@@ -176,12 +192,13 @@ def test_merge_uses_stable_kafka_position_and_leaves_existing_events_immutable(p
 def test_replay_skips_iceberg_commit_when_every_event_is_present(projected_batch):
     batch, events = projected_batch
     events.where.return_value.select.return_value.first.return_value = None
-    batch.sparkSession.sql.return_value.first.return_value = None
+    grouped = events.groupBy.return_value.agg.return_value.where.return_value.select.return_value
+    grouped.union.return_value.first.return_value = None
+    events.join.return_value.first.return_value = None
     merge_batch(batch, 1)
-    assert batch.sparkSession.sql.call_count == 2
-    assert "LEFT ANTI JOIN" in batch.sparkSession.sql.call_args.args[0]
-    batch.sparkSession.sql.return_value.collect.assert_not_called()
-    batch.sparkSession.catalog.dropTempView.assert_called_once_with("bronze_kafka_batch")
+    target = batch.sparkSession.table.return_value.select.return_value
+    events.join.assert_called_with(target, "event_id", "left_anti")
+    batch.sparkSession.sql.assert_not_called()
     events.unpersist.assert_called_once()
 
 
@@ -379,20 +396,28 @@ def test_security_identity_uses_exact_body_and_resolved_labels_across_offsets():
 
 
 def test_security_merge_orders_duplicates_and_only_inserts_unseen(monkeypatch):
-    for symbol in ("udf", "explode"):
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+
+    monkeypatch.setattr("pyspark.sql.Window.partitionBy", MagicMock())
+    for symbol in ("udf", "explode", "row_number", "col", "current_timestamp"):
         monkeypatch.setattr(f"pyspark.sql.functions.{symbol}", MagicMock())
+    F.col.return_value.__eq__.return_value = MagicMock()
     monkeypatch.setattr("pyspark.sql.types.StructType.fromDDL", MagicMock())
     monkeypatch.setattr("pyspark.sql.types.ArrayType", MagicMock())
     batch = MagicMock()
     events = batch.select.return_value.select.return_value.persist.return_value
     bronze_yarn.merge_security_batch(batch, 1)
     sql = " ".join(batch.sparkSession.sql.call_args.args[0].split())
-    assert (
-        "PARTITION BY content_id ORDER BY topic, `partition`, `offset`, "
-        "resource_index, scope_index, record_index"
-        in sql
+    Window.partitionBy.assert_called_once_with("content_id")
+    Window.partitionBy.return_value.orderBy.assert_called_once_with(
+        "topic", "partition", "offset", "resource_index", "scope_index", "record_index"
     )
-    assert "WHERE event_rank = 1" in sql
+    ranked = events.withColumn.return_value
+    F.col.return_value.__eq__.assert_called_once_with(1)
+    ranked.where.assert_called_once_with(F.col.return_value.__eq__.return_value)
+    source = ranked.where.return_value.drop.return_value.select.return_value
+    source.createOrReplaceTempView.assert_called_once_with("bronze_security_batch")
     assert sql.endswith("ON target.content_id = source.content_id WHEN NOT MATCHED THEN INSERT *")
     events.count.assert_called_once()
     events.unpersist.assert_called_once()

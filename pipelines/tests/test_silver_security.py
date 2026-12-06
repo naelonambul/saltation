@@ -108,7 +108,38 @@ def check_features(db):
     minute = 60_000_000
     start = int(START.timestamp() * 1_000_000)
     end = start + minute
-    db.execute("CREATE TEMP VIEW features AS " + silver_security.feature_sql("alerts", "connections"))
+    db.execute("""
+        CREATE TEMP VIEW features AS
+        WITH events AS (
+            SELECT sensor, src_addr AS source_host, observed_time, sid,
+                   NULL AS resp_h, NULL AS resp_p, NULL AS orig_bytes, NULL AS resp_bytes,
+                   NULL AS duration, NULL AS conn_state, 1 AS alert, 0 AS flow
+            FROM alerts
+            UNION ALL
+            SELECT sensor, orig_h, observed_time, NULL, resp_h, resp_p,
+                   orig_bytes, resp_bytes, duration, conn_state, 0, 1
+            FROM connections
+        ), bucketed AS (
+            SELECT *, observed_time - ((observed_time % 60000000 + 60000000) % 60000000) AS window_start
+            FROM events
+        ), grouped AS (
+            SELECT sensor, source_host, window_start, window_start + 60000000 AS window_end,
+                   MAX(observed_time) AS max_observed_time,
+                   SUM(alert) AS alert_count_1m, SUM(flow) AS connection_count_1m,
+                   COUNT(DISTINCT sid) AS distinct_sid_count,
+                   COUNT(DISTINCT resp_h) AS distinct_dst_ips, COUNT(DISTINCT resp_p) AS distinct_dst_ports,
+                   COALESCE(SUM(orig_bytes), 0) AS total_orig_bytes,
+                   COALESCE(SUM(resp_bytes), 0) AS total_resp_bytes,
+                   AVG(duration) AS mean_duration, MAX(duration) AS max_duration,
+                   COALESCE(AVG(CASE WHEN conn_state IN ('S0', 'REJ', 'RSTO') THEN CAST(1 AS DOUBLE)
+                                     WHEN flow = 1 THEN 0.0 END), 0.0) AS failed_conn_ratio
+            FROM bucketed
+            GROUP BY sensor, source_host, window_start
+        )
+        SELECT *, CASE WHEN window_end >= max_observed_time THEN window_end
+                       ELSE max_observed_time END AS feature_ready_time
+        FROM grouped
+    """)
     rows = db.execute("""
         SELECT sensor, source_host, window_start, window_end, max_observed_time, feature_ready_time,
                alert_count_1m, connection_count_1m, distinct_sid_count, distinct_dst_ips,
@@ -143,6 +174,149 @@ def check_features(db):
     available = "SELECT sensor, window_start FROM features WHERE feature_ready_time <= ? ORDER BY sensor"
     assert db.execute(available, (end - 1,)).fetchall() == []
     assert db.execute(available, (end,)).fetchall() == [("east", start), ("west", start)]
+
+
+class PlanExpr(str):
+    """Readable expression tree for inspecting the transform without starting Spark."""
+
+    def alias(self, name):
+        return PlanExpr(f"{self} AS {name}")
+
+    def isin(self, *values):
+        return PlanExpr(f"{self} IN {values}")
+
+    def isNull(self):
+        return PlanExpr(f"{self} IS NULL")
+
+    def isNotNull(self):
+        return PlanExpr(f"{self} IS NOT NULL")
+
+    def otherwise(self, value):
+        return PlanExpr(f"{self} ELSE {value}")
+
+    def __invert__(self):
+        return PlanExpr(f"NOT {self}")
+
+    def __or__(self, other):
+        return PlanExpr(f"{self} OR {other}")
+
+    def __eq__(self, other):
+        return PlanExpr(f"{self} = {other}")
+
+
+class PlanFunctions:
+    def __getattr__(self, name):
+        def expression(*args):
+            return PlanExpr(f"{name}({', '.join(map(str, args))})")
+
+        return expression
+
+
+def test_normalized_dataframe_plan(monkeypatch):
+    functions = PlanFunctions()
+    decode = MagicMock(side_effect=functions.decode)
+    udf = MagicMock(return_value=decode)
+    monkeypatch.setattr(silver_security, "F", functions)
+    functions.udf = udf
+    bronze = MagicMock()
+    unknown, alert, conn = MagicMock(), MagicMock(), MagicMock()
+    bronze.where.side_effect = [unknown, alert, conn]
+    unknown.select.return_value.take.return_value = []
+    actual = silver_security.normalized_frames(bronze)
+    assert [str(call.args[0]) for call in bronze.where.call_args_list] == [
+        "col(log_type) IS NULL OR NOT col(log_type) IN ('alert', 'conn')",
+        "col(log_type) = alert",
+        "col(log_type) = conn",
+    ]
+    common = "raw_timestamp event_us proto service "
+    decoded_fields = (
+        common + "src_addr src_port dst_addr dst_port gid sid rev action msg",
+        common + "orig_h orig_p resp_h resp_p uid conn_state history duration orig_bytes resp_bytes",
+    )
+    for index, stream in enumerate((alert, conn)):
+        decoder, schema = udf.call_args_list[index].args
+        assert decoder is silver_security._decode
+        assert [field.split()[0] for field in schema.split(",")] == decoded_fields[index].split()
+        assert tuple(map(str, decode.call_args_list[index].args)) == (
+            "content_id",
+            "sensor",
+            "unix_micros(ingest_ts)",
+            "raw_body",
+            "log_type",
+        )
+        assert tuple(map(str, stream.select.call_args.args)) == (
+            "content_id",
+            "sensor",
+            "col(ingest_ts) AS observed_time",
+            "decode(content_id, sensor, unix_micros(ingest_ts), raw_body, log_type) AS data",
+        )
+        selected = stream.select.return_value
+        selected.select.assert_called_once_with("*", "data.*")
+        expanded = selected.select.return_value
+        expanded.drop.assert_called_once_with("data")
+        event = expanded.drop.return_value.withColumn
+        assert tuple(map(str, event.call_args.args)) == ("event_time", "timestamp_micros(event_us)")
+        event.return_value.drop.assert_called_once_with("event_us")
+        assert actual[index] is event.return_value.drop.return_value.cache.return_value
+
+
+def test_minute_feature_dataframe_plan(monkeypatch):
+    monkeypatch.setattr(silver_security, "F", PlanFunctions())
+    alerts, connections = MagicMock(), MagicMock()
+    result = silver_security.features_1m(alerts, connections)
+    assert tuple(map(str, alerts.select.call_args.args)) == (
+        "sensor",
+        "col(src_addr) AS source_host",
+        "observed_time",
+        "sid",
+        "lit(1) AS alert",
+    )
+    assert tuple(map(str, connections.select.call_args.args)) == (
+        "sensor",
+        "col(orig_h) AS source_host",
+        "observed_time",
+        "resp_h",
+        "resp_p",
+        "orig_bytes",
+        "resp_bytes",
+        "duration",
+        "conn_state",
+        "lit(1) AS flow",
+    )
+    union = alerts.select.return_value.unionByName
+    union.assert_called_once_with(connections.select.return_value, allowMissingColumns=True)
+    group = union.return_value.groupBy
+    assert tuple(map(str, group.call_args.args)) == (
+        "sensor",
+        "source_host",
+        "window(observed_time, 1 minute)",
+    )
+    agg = group.return_value.agg
+    metrics = [
+        "max(observed_time) AS max_observed_time",
+        "count(alert) AS alert_count_1m",
+        "count(flow) AS connection_count_1m",
+        "countDistinct(sid) AS distinct_sid_count",
+        "countDistinct(resp_h) AS distinct_dst_ips",
+        "countDistinct(resp_p) AS distinct_dst_ports",
+        "coalesce(sum(orig_bytes), lit(0)) AS total_orig_bytes",
+        "coalesce(sum(resp_bytes), lit(0)) AS total_resp_bytes",
+        "avg(duration) AS mean_duration",
+        "max(duration) AS max_duration",
+        "coalesce(avg(when(col(flow) IS NOT NULL, when(col(conn_state) IN ('S0', 'REJ', 'RSTO'), 1.0)"
+        " ELSE 0.0)), lit(0.0)) AS failed_conn_ratio",
+    ]
+    assert list(map(str, agg.call_args.args)) == metrics
+    projection = agg.return_value.select
+    assert list(map(str, projection.call_args.args)) == [
+        "sensor",
+        "source_host",
+        "col(window.start) AS window_start",
+        "col(window.end) AS window_end",
+        *(metric.rsplit(" AS ", 1)[1] for metric in metrics),
+        "greatest(window.end, max_observed_time) AS feature_ready_time",
+    ]
+    assert result is projection.return_value
 
 
 @pytest.mark.parametrize(

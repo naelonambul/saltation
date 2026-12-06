@@ -130,13 +130,34 @@ def project_envelope(value: bytes | None) -> dict[str, str | None]:
 
 
 SECURITY_FIELDS = {
-    "alert": set(
-        "timestamp proto src_addr src_port dst_addr dst_port gid sid rev msg action service".split()
-    ),
-    "conn": set(
-        "ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto service duration "
-        "orig_bytes resp_bytes conn_state".split()
-    ),
+    "alert": {
+        "timestamp",
+        "proto",
+        "src_addr",
+        "src_port",
+        "dst_addr",
+        "dst_port",
+        "gid",
+        "sid",
+        "rev",
+        "msg",
+        "action",
+        "service",
+    },
+    "conn": {
+        "ts",
+        "uid",
+        "id.orig_h",
+        "id.orig_p",
+        "id.resp_h",
+        "id.resp_p",
+        "proto",
+        "service",
+        "duration",
+        "orig_bytes",
+        "resp_bytes",
+        "conn_state",
+    },
 }
 
 
@@ -242,6 +263,15 @@ def unpack_security(value, topic, partition, offset):
     return rows
 
 
+def first_by_position(events: DataFrame, key: str, *position: str) -> DataFrame:
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+
+    order = Window.partitionBy(key).orderBy(*position)
+    ranked = events.withColumn("event_rank", F.row_number().over(order))
+    return ranked.where(F.col("event_rank") == 1).drop("event_rank")
+
+
 def merge_batch(batch: DataFrame, batch_id: int) -> None:
     from pyspark.sql import functions as F
 
@@ -250,7 +280,7 @@ def merge_batch(batch: DataFrame, batch_id: int) -> None:
     events = batch.select("partition", "offset", project("value").alias("event"))
     events = events.select("partition", "offset", "event.*").persist()
     try:
-        invalid = events.where("error IS NOT NULL").select("partition", "offset", "error").first()
+        invalid = events.where(F.col("error").isNotNull()).select("partition", "offset", "error").first()
         if invalid is not None:
             raise ValueError(
                 f"Invalid Bronze envelope in batch {batch_id}, Kafka partition {invalid.partition}, "
@@ -258,42 +288,29 @@ def merge_batch(batch: DataFrame, batch_id: int) -> None:
             )
 
         spark = batch.sparkSession
-        events.createOrReplaceTempView("bronze_kafka_batch")
+        target = spark.table(TABLE).select("event_id", F.col("raw_json").alias("stored_json"))
+        within_batch = (
+            events.groupBy("event_id")
+            .agg(F.count_distinct("raw_json").alias("versions"))
+            .where(F.col("versions") > 1)
+            .select("event_id")
+        )
+        stored = (
+            events.join(target, "event_id")
+            .where(~F.col("raw_json").eqNullSafe(F.col("stored_json")))
+            .select("event_id")
+        )
+        conflict = within_batch.union(stored).first()
+        if conflict is not None:
+            raise ValueError(f"conflicting raw JSON for Bronze event {conflict.event_id} in batch {batch_id}")
+        if events.join(target, "event_id", "left_anti").first() is None:
+            return
+
+        source = first_by_position(events, "event_id", "partition", "offset").select(*COLUMNS)
+        source.createOrReplaceTempView("bronze_kafka_batch")
         try:
-            conflict = spark.sql(f"""
-                SELECT event_id FROM (
-                    SELECT event_id FROM bronze_kafka_batch
-                    GROUP BY event_id HAVING COUNT(DISTINCT raw_json) > 1
-                    UNION ALL
-                    SELECT source.event_id FROM bronze_kafka_batch AS source
-                    JOIN {TABLE} AS target ON target.event_id = source.event_id
-                    WHERE NOT (target.raw_json <=> source.raw_json)
-                ) LIMIT 1
-            """).first()
-            if conflict is not None:
-                raise ValueError(
-                    f"conflicting raw JSON for Bronze event {conflict.event_id} in batch {batch_id}"
-                )
-            unseen = spark.sql(f"""
-                SELECT source.event_id FROM bronze_kafka_batch AS source
-                LEFT ANTI JOIN {TABLE} AS target ON source.event_id = target.event_id
-                LIMIT 1
-            """).first()
-            if unseen is None:
-                return
             spark.sql(f"""
-                MERGE INTO {TABLE} AS target
-                USING (
-                    SELECT {", ".join(COLUMNS)}
-                    FROM (
-                        SELECT *,
-                               ROW_NUMBER() OVER (
-                                   PARTITION BY event_id ORDER BY `partition`, `offset`
-                               ) AS event_rank
-                        FROM bronze_kafka_batch
-                    ) AS ranked
-                    WHERE event_rank = 1
-                ) AS source
+                MERGE INTO {TABLE} AS target USING bronze_kafka_batch AS source
                 ON target.event_id = source.event_id
                 WHEN NOT MATCHED THEN INSERT *
             """).collect()
@@ -332,22 +349,27 @@ def merge_security_batch(batch: DataFrame, batch_id: int) -> None:
     )
     try:
         events.count()
-        events.createOrReplaceTempView("bronze_security_batch")
+        source = first_by_position(
+            events,
+            "content_id",
+            "topic",
+            "partition",
+            "offset",
+            "resource_index",
+            "scope_index",
+            "record_index",
+        ).select(
+            *fields.fieldNames(),
+            "topic",
+            "partition",
+            "offset",
+            "timestamp",
+            F.current_timestamp().alias("ingest_ts"),
+        )
+        source.createOrReplaceTempView("bronze_security_batch")
         try:
             batch.sparkSession.sql(f"""
-                MERGE INTO {SECURITY_TABLE} AS target
-                USING (
-                    SELECT resource_attributes, record_attributes, job, log_type, sensor, raw_body,
-                           content_id, resource_index, scope_index, record_index, topic, `partition`,
-                           `offset`, timestamp, current_timestamp() AS ingest_ts
-                    FROM (
-                        SELECT *, ROW_NUMBER() OVER (
-                            PARTITION BY content_id ORDER BY topic, `partition`, `offset`,
-                                                             resource_index, scope_index, record_index
-                        ) AS event_rank
-                        FROM bronze_security_batch
-                    ) AS ranked WHERE event_rank = 1
-                ) AS source
+                MERGE INTO {SECURITY_TABLE} AS target USING bronze_security_batch AS source
                 ON target.content_id = source.content_id
                 WHEN NOT MATCHED THEN INSERT *
             """).collect()
@@ -450,7 +472,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output", type=hdfs_path, help="new HDFS directory for snapshot JSON Lines")
     parser.add_argument("--start-time", type=utc_minute)
     parser.add_argument("--end-time", type=utc_minute)
-    args = parser.parse_args(argv)
+    return validate_args(parser, parser.parse_args(argv))
+
+
+def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Namespace:
     ingest_args = (args.bootstrap_servers, args.topic, args.checkpoint)
     if args.snapshot_id is not None and not 0 < args.snapshot_id < 2**63:
         parser.error("--snapshot-id must be a positive signed 64-bit integer")
@@ -558,7 +583,7 @@ def publish_security(spark: SparkSession, args: argparse.Namespace) -> None:
         raise ValueError("Silver publication would regress the Bronze snapshot")
 
     bronze = spark.sql(f"SELECT * FROM {SECURITY_TABLE} VERSION AS OF {snapshot_id}")
-    invalid = bronze.where("ingest_ts IS NULL").select("content_id").first()
+    invalid = bronze.where(F.col("ingest_ts").isNull()).select("content_id").first()
     if invalid:
         raise ValueError(f"{invalid.content_id}: invalid ingest_ts")
     start_time, end_time = args.start_time, args.end_time
@@ -571,14 +596,16 @@ def publish_security(spark: SparkSession, args: argparse.Namespace) -> None:
     if end_time:
         selected = selected & (F.col("ingest_ts") < F.lit(end_time))
     if previous and sequence > previous["bronze_sequence"] and (start_time or end_time):
-        prior = spark.sql(f"SELECT * FROM {SECURITY_TABLE} VERSION AS OF {int(previous['bronze_snapshot_id'])}")
+        prior = spark.sql(
+            f"SELECT * FROM {SECURITY_TABLE} VERSION AS OF {int(previous['bronze_snapshot_id'])}"
+        )
         outside = bronze.where(~selected).select("content_id")
         if outside.join(prior.select("content_id"), "content_id", "left_anti").take(1):
             raise ValueError("bounds omit minutes touched since the last publication")
     bronze = bronze.where(selected)
-    bounds = bronze.selectExpr(
-        "unix_seconds(date_trunc('minute', min(ingest_ts))) AS start",
-        "unix_seconds(date_trunc('minute', max(ingest_ts))) + 60 AS end",
+    bounds = bronze.select(
+        F.unix_seconds(F.date_trunc("minute", F.min("ingest_ts"))).alias("start"),
+        (F.unix_seconds(F.date_trunc("minute", F.max("ingest_ts"))) + 60).alias("end"),
     ).first()
     if bounds.start is None and (start_time is None or end_time is None):
         if pending:
@@ -628,10 +655,12 @@ def publish_security(spark: SparkSession, args: argparse.Namespace) -> None:
                 target.newAppend().commit()
                 target.refresh()
             outputs[table] = target.currentSnapshot().snapshotId()
-            actual = spark.sql(f"""
-                SELECT * FROM {table} VERSION AS OF {outputs[table]}
-                WHERE {time_column} >= timestamp_seconds({start}) AND {time_column} < timestamp_seconds({end})
-            """).select(*frame.columns)
+            snapshot_rows = spark.sql(f"SELECT * FROM {table} VERSION AS OF {outputs[table]}")
+            timestamp = F.col(time_column)
+            actual = snapshot_rows.where(
+                (timestamp >= F.timestamp_seconds(F.lit(start)))
+                & (timestamp < F.timestamp_seconds(F.lit(end)))
+            ).select(*frame.columns)
             if frame.exceptAll(actual).take(1) or actual.exceptAll(frame).take(1):
                 raise RuntimeError(f"Silver reconciliation failed for {table}")
 
