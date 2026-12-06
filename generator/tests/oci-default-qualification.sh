@@ -109,7 +109,6 @@ PY
 while IFS='=' read -r key value; do export "$key=$value"; done < "$env_file"
 export SALTATION_ARGON2_M_KIB=19456 SALTATION_ARGON2_T_COST=2
 export SALTATION_ARGON2_P_COST=1 SALTATION_ARGON2_CONCURRENCY=3 SALTATION_MAINTENANCE_MINUTES=30
-export IGGY_HTTP_URL=
 
 preflight_candidate=("${base[@]}" -f "$root/infra/compose/oci-generator.yml")
 python3 -B "$helpers/evidence.py" preflight "$image" "$evidence" "$topology" "${base[@]}" -- "${preflight_candidate[@]}"

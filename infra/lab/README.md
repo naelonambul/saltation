@@ -86,129 +86,9 @@ HTTP 503 from Core health or Service readiness on a fresh install can mean `SALT
 
 To roll an upgraded `saltation-bank` VM back to single-service `SALTATION_ROLE=all`, stop and disable `saltation-bank-core.service`, remove `/etc/systemd/system/saltation-bank-core.service` and `/etc/saltation-bank-core.env`, and run `systemctl daemon-reload` before reapplying the previous playbook so two outbox relays cannot run together.
 
-## Optional Stage 9 Streaming and Stage 10 v2 Lakehouse Tiers
-
-`bank` publishes canonical `saltation.log/1` JSON to Iggy at `saltation/bank_events` and continues writing to MongoDB `bank_logs.events` in Phase 1 Dual-Sink mode. Native x86-64 VMs and OCI ARM64 containers use the same [Iceberg sink patch](../iggy-connect/patches/iceberg-sink-raw-bronze.patch), [connectors config](../iggy-connect/config.toml), and [sink config](../iggy-connect/sinks/iceberg.toml). The patched sink consumes raw messages, stringifies `payload`, and preserves the incoming UTF-8 JSON byte for byte in `raw_json`. It appends to `bronze.raw_bank_events` through the Lakekeeper Iceberg REST catalog, with Parquet data in the RustFS bucket `saltation-lake`.
-
-Add one or more Ubuntu 24.04 x86-64 VMs to the `iggy` inventory group in `vms.tfvars.json`. For Stage 10 v2, add one Ubuntu 24.04 x86-64 VM to the `lake` group. The Lakehouse playbook uses that guest's `ansible_host` for service traffic. If the guest has a separate service address, pass `-e "lake_lan_ip=<lake-lan-ip>"` when running `lakehouse.yml`.
-
-Set these keys as single-line YAML strings in the private `~/.config/saltation-lab/secrets.yml` on `lab-controller`.
-
-- `iggy_root_password` authenticates the bank and connector to Iggy. The default username is `iggy`. If you set `iggy_root_username` in the secrets file, set the bank's `IGGY_USERNAME` to match.
-- `rustfs_access_key` and `rustfs_secret_key` authenticate RustFS clients, including bootstrap and the sink. Update the Lakekeeper warehouse's stored S3 credential when rotating these keys.
-- `lakekeeper_pg_password` authenticates Lakekeeper to its PostgreSQL role. Keep `lakekeeper_pg_encryption_key` stable across redeployments that reuse the catalog database.
-
-PostgreSQL 16 binds to `127.0.0.1:5432`. Before starting RustFS and Lakekeeper, `lakehouse.yml` verifies a persistent nftables allowlist. SSH remains reachable from the LAN, including from controllers excluded from the service allowlist. TCP `9000`, `8181`, and `9102` accept loopback and Iggy inventory addresses. Override service addresses via `lakehouse_allowed_sources` and grant additional hosts via `lakehouse_allowed_cidrs`. After a DHCP lease change, refresh those values and `lake_lan_ip` from the live inventory before reapplying Lakehouse and Sail. RustFS console, catalog credential vending, scanner, and the connectors HTTP API are disabled. [RustFS 1.0.7](https://github.com/rustfs/rustfs/releases/tag/1.0.7) · [Lakekeeper v0.15.1](https://github.com/lakekeeper/lakekeeper/releases/tag/v0.15.1)
-
-If Ansible Core 2.16 rejects a mapping as command `stdin` at **Verify the live Lakehouse allowlist sources**, use `{{ lakehouse_firewall_sources.stdout | from_json | to_json }}` for that task's `stdin` in the staged playbook. Keep the live nftables check and rerun the probes below.
-
-### Deploy
-
-The Windows lab runner transfers the directory containing the playbook to `lab-controller`. From the `win-vmware-lab` checkout, stage the playbooks and their shared inputs together.
-
-```powershell
-$saltation = '<path-to-saltation>'
-$stage = Join-Path $env:TEMP ('saltation-stage10-' + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $stage | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stage 'iggy-connect\patches') -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stage 'iggy-connect\sinks') -Force | Out-Null
-foreach ($playbook in 'iggy.yml', 'lakehouse.yml') {
-    Copy-Item (Join-Path $saltation "infra\lab\ansible\$playbook") $stage
-}
-foreach ($asset in 'config.toml', 'sinks\iceberg.toml', 'patches\iceberg-sink-raw-bronze.patch') {
-    Copy-Item (Join-Path $saltation "infra\iggy-connect\$asset") (Join-Path $stage "iggy-connect\$asset")
-}
-Copy-Item (Join-Path $saltation 'scripts\ops\bootstrap_lakehouse.py') $stage
-.\lab.cmd configure (Join-Path $stage 'iggy.yml')
-```
-
-[`iggy.yml`](ansible/iggy.yml) builds the native Iggy server from `server-0.9.0` if needed, starts it, and checks its local HTTP ping. When the shared patch digest changes or a connector artifact is missing, the playbook restores the source tag, checks and applies the patch, runs the Iceberg sink unit tests, and rebuilds the connectors runtime and plugin.
-
-Enable Phase 1 Dual-Sink on the bank VM with `IGGY_HTTP_URL=http://<iggy-ip>:3000` and `IGGY_PASSWORD` set from the private Iggy password. Generate a bank event on a fresh broker so the bank creates `saltation/bank_events`. The Lakehouse playbook checks that topic before starting the sink. Preserve existing `saltation-bronze` consumer-group checkpoints on redeployment.
-
-For Stage 10 v2, run the Lakehouse playbook next.
-
-```powershell
-.\lab.cmd configure (Join-Path $stage 'lakehouse.yml')
-```
-
-[`lakehouse.yml`](ansible/lakehouse.yml) starts PostgreSQL and RustFS, migrates and starts Lakekeeper, then runs the shared bootstrap script to create or verify the bucket, warehouse, and Bronze table. On the Iggy VMs it copies the shared TOML files verbatim, sets VM endpoints and credentials through a protected systemd environment file, and starts `iggy-connectors.service` against the local broker at `127.0.0.1:8090`.
-
-### Verify
-
-On an Iggy VM, verify the services and inspect the sink log.
-
-```bash
-curl -fsS http://127.0.0.1:3000/ping
-systemctl is-active iggy-server.service iggy-connectors.service
-sudo journalctl -u iggy-connectors.service -n 50 --no-pager
-```
-
-On the Lakehouse VM, verify the PostgreSQL listener with `sudo ss -ltn 'sport = :5432'` and check `systemctl is-active saltation-lake-firewall.service postgresql@16-main.service rustfs.service lakekeeper.service`. Inspect the live allowlist with `sudo nft list table inet saltation_lake`. From an `iggy` VM, set `LAKE_LAN_IP` to the address used by the playbook and check all three ports and the catalog table.
-
-```bash
-set -euo pipefail
-lake="${LAKE_LAN_IP:?Set LAKE_LAN_IP}"
-curl -fsS "http://$lake:9000/health/ready"
-curl -fsS "http://$lake:8181/health"
-curl -fsS "http://$lake:9102/metrics" >/dev/null
-catalog="http://$lake:8181/catalog/v1"
-prefix=$(curl -fsS "$catalog/config?warehouse=saltation" | jq -er '(.overrides.prefix // .defaults.prefix // "saltation") | @uri')
-curl -fsS "$catalog/$prefix/namespaces/bronze/tables/raw_bank_events" \
-  | jq -e '.metadata as $m | $m.schemas[] | select(."schema-id" == $m."current-schema-id")'
-```
-
-From an excluded LAN host, set the same `LAKE_LAN_IP` and run the TCP probes below. Each probe should time out while the checks from `iggy` succeed.
-
-```bash
-for port in 9000 8181 9102; do
-  nc -vz -w 3 "$LAKE_LAN_IP" "$port"
-done
-```
-
-Generate a smoke event through the bank and query `bronze.raw_bank_events` by `event_id` with an Iceberg reader against the Lakekeeper `/catalog` endpoint and path-style S3 access to RustFS. Compare `raw_json` with the original Iggy message bytes and verify that `payload` contains the same JSON value as the original envelope, serialized as a string. Reconcile settled MongoDB and Bronze event IDs and replay missing events as needed. Use the Iggy VM's local broker HTTP endpoint at `http://127.0.0.1:3000` for the replay commands. [Bronze cutover and canonical replay](../../docs/dev-host.md#canonical-replay)
-
-## Optional Stage 11 Native Sail and ML
-
-Add at least one Ubuntu 24.04 x86-64 VM to the `sail` inventory group and keep one VM in `lake`. Before deploying the batch jobs, rerun the staged Stage 10 Lakehouse playbook with the Sail VM's service-traffic LAN IP as a `/32` in `lakehouse_allowed_cidrs`. Include one entry per Sail VM, retain any existing additional allowlist entries, and carry forward Stage 10 extra vars such as `lake_lan_ip` and `lakehouse_allowed_sources` in the staged JSON.
-
-```powershell
-'{"lakehouse_allowed_cidrs":["<sail-lan-ip>/32"]}' |
-    Set-Content -Encoding ascii (Join-Path $stage 'stage11-lakehouse-vars.json')
-.\lab.cmd configure (Join-Path $stage 'lakehouse.yml') -e '@stage11-lakehouse-vars.json'
-```
-
-Stage `sail.yml` alongside both projects in a fresh directory. The lab runner copies this directory to `lab-controller`.
-
-```powershell
-$sailStage = Join-Path $env:TEMP ('saltation-stage11-' + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $sailStage | Out-Null
-Copy-Item (Join-Path $saltation 'infra\lab\ansible\sail.yml') $sailStage
-foreach ($project in 'pipelines', 'ml') {
-    $destination = Join-Path $sailStage $project
-    New-Item -ItemType Directory -Path $destination | Out-Null
-    foreach ($asset in 'pyproject.toml', 'uv.lock', "saltation_$project") {
-        Copy-Item -Recurse -ErrorAction Stop (Join-Path $saltation "$project\$asset") $destination
-    }
-}
-.\lab.cmd configure (Join-Path $sailStage 'sail.yml')
-```
-
-Pass the same `lake_lan_ip` override to `sail.yml` if used for Lakehouse. Sail reads the private RustFS keys, writes root-only job environments, and runs each job in its own systemd scope. The default memory cap is `2G` and can be changed with `sail_memory_max`.
-
-After Bronze has data, run `sudo saltation-pipelines` as a single writer. Use its emitted `ai_ready_snapshot_id` for ML.
-
-```bash
-sudo saltation-ml --snapshot-id "${AI_READY_SNAPSHOT_ID:?}" --model-version "${MODEL_VERSION:?}"
-```
-
-For a downstream-only fixture, seed Bronze directly, check AI Ready rows, and read back the snapshot's ML artifact. If an Iggy alias stands in for the Sail address in the firewall source list, limit the fixture play to `localhost,lake,sail` to avoid running Iggy tasks on Sail. A direct Bronze fixture covers Sail and ML; test the Iggy connector separately.
-
 ## Step 5: Graceful Shutdown and Cleanup
 
 Stop application/driver VMs before stateful database VMs. Never use `--hard` on database nodes without explicit confirmation, and always preview `destroy` with `--dry-run`:
-
-With the optional tiers running, shut down the Iggy VMs after stopping the bank and then shut down the Lakehouse VM. For a Stage 10 v2 rollback with Phase 1 Dual-Sink still running, stop `iggy-connectors.service` on the Iggy VMs before stopping the Lakehouse services. Preserve the Iggy consumer-group state and Lakehouse data directories for the next deployment.
 
 ```powershell
 .\lab.cmd down saltation-gen saltation-web saltation-bank
@@ -231,4 +111,4 @@ From the Windows lab directory, check power, bridge, and `vmrest` as in Step 1. 
 
 Record guest vCPU and memory from `vms.tfvars.json`/`vmrest`, guest `cpu.max` and `cpu.stat` for workload cgroups, service health, and the Git revision or binary digest. Measure Windows available memory and paging before and during the run, accounting for each powered VMware guest and `lab-controller`.
 
-Use the transfer harness in [loadtest](../../loadtest) and matched synthetic workloads when calibrating x86 allocations or comparing downstream Rust-native (`Iggy`, `RustFS`, `Lakekeeper`, `Sail`) vs. classic (`Kafka`, `Hadoop/HDFS`, `Spark`) CPU and memory usage. Establish a baseline with secret-free environment metadata, then vary one CPU or memory allocation at a time. Keep VM and driver placement fixed, repeat each candidate under the same offered load, reject under-delivery, and compare application errors, N-5 ledger correctness evidence, and host/guest health. Keep raw captures in ignored `.evidence/`, exclude Oracle Database measured performance figures from tracked files and PRs per `REVIEW.md`, and record OCI acceptance separately.
+Use the transfer harness in [loadtest](../../loadtest) and matched synthetic workloads when calibrating x86 allocations on the classic (`Kafka`, `Hadoop/HDFS`, `Spark`) stack. Establish a baseline with secret-free environment metadata, then vary one CPU or memory allocation at a time. Keep VM and driver placement fixed, repeat each candidate under the same offered load, reject under-delivery, and compare application errors, N-5 ledger correctness evidence, and host/guest health. Keep raw captures in ignored `.evidence/`, exclude Oracle Database measured performance figures from tracked files and PRs per `REVIEW.md`, and record OCI acceptance separately.

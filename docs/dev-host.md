@@ -148,7 +148,7 @@ Replace `saltation-edge` with the actual container name or ID. Repeat the option
 
 ### Fresh synthetic generator runs on OCI ARM64
 
-For new run IDs, use a dedicated synthetic bank and its running project, environment file and overlays. Clear `SALTATION_OCI_GENERATOR_IMAGE` in the shell and env file to use the pinned digest. On Stage 10, add `-f infra/compose/rust-platform.yml --profile platform` to `stack_compose` and add `--platform` to both budget audits.
+For new run IDs, use a dedicated synthetic bank and its running project, environment file and overlays. Clear `SALTATION_OCI_GENERATOR_IMAGE` in the shell and env file to use the pinned digest.
 
 ```bash
 project=saltation

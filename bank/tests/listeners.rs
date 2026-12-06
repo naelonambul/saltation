@@ -379,7 +379,6 @@ fn bank_command(role: &str, logs: &LogDir) -> Command {
         "MONGO_URI",
         "MONGO_HOST",
         "KAFKA_BOOTSTRAP_SERVERS",
-        "IGGY_HTTP_URL",
     ] {
         cmd.env_remove(key);
     }

@@ -12,17 +12,11 @@ from typing import NamedTuple, Union
 
 CPU_CAP = 4
 MEMORY_CAP = 14_000_000_000
-PLATFORM_MEMORY_CAP = 16_500_000_000
 CLASSIC_MEMORY_CAP = 22_000_000_000
 CLASSIC_CPU_CAP = Decimal("3.90")
 SERVER = ("oracle", "mongo", "bank-core", "bank", "web", "alloy", "loki", "prometheus", "grafana")
-PLATFORM = ("iggy", "rustfs", "catalog-pg", "lakekeeper", "iggy-connect")
-PLATFORM_INIT = ("lakekeeper-migrate",)
 TOOLS = ("generator", "loadtest")
-BATCH_JOBS = ("pipelines", "ml")
-ON_DEMAND = TOOLS + BATCH_JOBS
 SERVICES = frozenset(SERVER + TOOLS)
-PLATFORM_SERVICES = frozenset(SERVER + PLATFORM + PLATFORM_INIT + ON_DEMAND)
 CLASSIC_STORAGE = ("namenode", "datanode", "resourcemanager", "nodemanager")
 CLASSIC_BASE = frozenset(SERVER + ("kafka",))
 CLASSIC_JOBS = (*TOOLS, "bronze", "ml")
@@ -112,52 +106,6 @@ def static_matrix(model):
     }
 
 
-def static_platform_matrix(model):
-    services = model["services"]
-    missing = PLATFORM_SERVICES - services.keys()
-    unknown = services.keys() - PLATFORM_SERVICES
-    if missing or unknown:
-        raise BudgetError(
-            f"rendered platform services differ from the phase matrix "
-            f"(missing: {sorted(missing)}, unknown: {sorted(unknown)})"
-        )
-
-    limits = {}
-    for name in sorted(PLATFORM_SERVICES):
-        service = services[name]
-        profiles = service.get("profiles", [])
-        if name in TOOLS:
-            if profiles != ["tools"]:
-                raise BudgetError(f"{name} must use the legacy tools profile exclusively")
-        elif name in BATCH_JOBS:
-            if profiles != [name]:
-                raise BudgetError(f"{name} must use the {name} profile exclusively")
-        elif name in PLATFORM + PLATFORM_INIT:
-            if profiles != ["platform"]:
-                raise BudgetError(f"{name} must use the platform profile exclusively")
-        elif profiles and "local" not in profiles:
-            raise BudgetError(f"{name} must be enabled in the local profile")
-        if set(service.get("depends_on", {})).intersection(ON_DEMAND):
-            raise BudgetError(f"{name} must not start an on-demand service as a dependency")
-        if name in PLATFORM_INIT and service.get("restart") != "no":
-            raise BudgetError(f"{name} must set restart to 'no'")
-        limits[name] = static_limits(name, service)
-
-    dependencies = services["lakekeeper"].get("depends_on", {})
-    migration = dependencies.get("lakekeeper-migrate") if isinstance(dependencies, dict) else None
-    if (not isinstance(migration, dict)
-            or migration.get("condition") != "service_completed_successfully"
-            or migration.get("required", True) is not True):
-        raise BudgetError("lakekeeper must depend on lakekeeper-migrate with service_completed_successfully")
-
-    base = [limits[name] for name in SERVER + PLATFORM] + [CONNECTOR_RESERVATION]
-    overlap = base + [limits[name] for name in PLATFORM_INIT]
-    phases = {"platform-server": base}
-    phases.update({f"platform-{tool}": base + [limits[tool]] for tool in ON_DEMAND})
-    phases.update({f"platform-migrate-{tool}": overlap + [limits[tool]] for tool in ON_DEMAND})
-    return {phase: total_limits(phase, members, PLATFORM_MEMORY_CAP) for phase, members in phases.items()}
-
-
 def classic_phases(security):
     if security:
         return {
@@ -209,12 +157,10 @@ def docker_output(operation, *args, env=None):
     return result.stdout
 
 
-def render_compose(include_platform=False, *, classic=False, security=False):
+def render_compose(*, classic=False, security=False):
     env = {key: os.environ[key] for key in ("HOME", "PATH", "DOCKER_CONFIG")
            if key in os.environ}
     files = ["-f", "infra/compose/compose.yml"]
-    if include_platform:
-        files.extend(["-f", "infra/compose/rust-platform.yml"])
     if classic:
         for filename in ("classic.yml", "classic-bank.yml", "classic-limits.yml"):
             files.extend(["-f", f"infra/compose/{filename}"])
@@ -307,7 +253,7 @@ def runtime_inventory(project, connectors):
     return project_containers, containers[len(project_ids):]
 
 
-def runtime_phase(project, containers, connectors, planned_tool=None, plan_platform=False):
+def runtime_phase(project, containers, connectors, planned_tool=None):
     seen_ids = set()
     project_limits = {}
     external_limits = []
@@ -320,20 +266,17 @@ def runtime_phase(project, containers, connectors, planned_tool=None, plan_platf
 
     for container in containers:
         name = container.service
-        if container.project != project or name not in PLATFORM_SERVICES:
+        if container.project != project or name not in SERVICES:
             raise BudgetError(f"unknown active project member {name!r}")
         if name in project_limits:
             raise BudgetError(f"duplicate active containers for {name}")
-        if name in SERVER + PLATFORM + PLATFORM_INIT and container.oneoff.lower() == "true":
+        if name in SERVER and container.oneoff.lower() == "true":
             raise BudgetError(f"{name} must be a regular Compose service")
-        if name in ON_DEMAND and container.oneoff.lower() != "true":
+        if name in TOOLS and container.oneoff.lower() != "true":
             raise BudgetError(f"{name} must be a Compose one-off")
         project_limits[name] = container.limits(name)
 
-    is_platform = planned_tool in BATCH_JOBS or bool(
-        project_limits.keys() & set(PLATFORM + PLATFORM_INIT + BATCH_JOBS)
-    )
-    active_tools = sorted(project_limits.keys() & set(ON_DEMAND))
+    active_tools = sorted(project_limits.keys() & set(TOOLS))
     if len(active_tools) > 1:
         raise BudgetError(f"on-demand services are active concurrently: {', '.join(active_tools)}")
     for connector in connectors:
@@ -344,23 +287,13 @@ def runtime_phase(project, containers, connectors, planned_tool=None, plan_platf
     if planned_tool:
         if active_tools:
             raise BudgetError("a tool is already active before the proposed launch")
-        if planned_tool in BATCH_JOBS:
-            if not plan_platform:
-                raise BudgetError(f"--plan-driver {planned_tool} requires --platform")
-            running = {container.service for container in containers if container.status == "running"}
-            missing = {"catalog-pg", "lakekeeper", "rustfs"} - running
-            if missing:
-                raise BudgetError(f"{planned_tool} needs running platform dependencies: {', '.join(sorted(missing))}")
-        driver = render_compose(include_platform=plan_platform)["services"][planned_tool]
+        driver = render_compose()["services"][planned_tool]
         proposed = static_limits(planned_tool, driver)
         project_limits[planned_tool] = Limits(Fraction(proposed.cpu), proposed.memory)
     phase = planned_tool or (active_tools[0] if active_tools else "server")
-    if is_platform:
-        phase = f"platform-{phase}"
     if project_limits.keys() & set(SERVER) != set(SERVER):
         phase = f"{phase} (partial inventory)"
-    memory_cap = PLATFORM_MEMORY_CAP if is_platform else MEMORY_CAP
-    return phase, total_limits(phase, [*project_limits.values(), *external_limits], memory_cap)
+    return phase, total_limits(phase, [*project_limits.values(), *external_limits])
 
 
 def runtime_classic_phase(project, containers, connectors, planned_tool=None, *, security=False):
@@ -435,14 +368,8 @@ def parse_args(argv):
         epilog="Run against the OCI Docker daemon. This is a read-only snapshot. "
                "Supply the full external connector inventory for a host-wide Saltation check.",
     )
-    runtime.add_argument("--plan-driver", choices=(*ON_DEMAND, "bronze"), help="include one proposed on-demand job in the preflight")
-    topology = runtime.add_mutually_exclusive_group()
-    topology.add_argument("--classic", action="store_true", help="audit a classic rollout phase")
-    topology.add_argument(
-        "--platform",
-        action="store_true",
-        help="use merged compose.yml + rust-platform.yml limits when evaluating --plan-driver",
-    )
+    runtime.add_argument("--plan-driver", choices=CLASSIC_JOBS, help="include one proposed on-demand job in the preflight")
+    runtime.add_argument("--classic", action="store_true", help="audit a classic rollout phase")
     runtime.add_argument("--security", action="store_true", help="require Snort in the classic phase")
     runtime.add_argument("--effective", action="store_true", help="read cgroup v2 on the local Linux Docker host")
     runtime.add_argument("--project", default="saltation", help="Compose project (default: saltation)")
@@ -459,10 +386,8 @@ def parse_args(argv):
     if args.mode == "runtime":
         if args.security and not args.classic:
             runtime.error("--security requires --classic")
-        if args.classic and args.plan_driver == "pipelines":
-            runtime.error("--classic supports bronze, ml, generator and loadtest")
-        if not args.classic and args.plan_driver == "bronze":
-            runtime.error("bronze requires --classic")
+        if not args.classic and args.plan_driver in ("bronze", "ml"):
+            runtime.error(f"{args.plan_driver} requires --classic")
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project):
             runtime.error("invalid Compose project name")
         if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", reference)
@@ -478,7 +403,6 @@ def main(argv=None):
     try:
         if args.mode == "static":
             results = static_matrix(render_compose())
-            results.update(static_platform_matrix(render_compose(include_platform=True)))
             if args.classic:
                 results.update(static_classic_matrix(render_compose(classic=True)))
                 results.update(static_classic_matrix(render_compose(classic=True, security=True), security=True))
@@ -489,7 +413,7 @@ def main(argv=None):
                     args.project, containers, connectors, args.plan_driver, security=args.security,
                 )
             else:
-                phase, total = runtime_phase(args.project, containers, connectors, args.plan_driver, args.platform)
+                phase, total = runtime_phase(args.project, containers, connectors, args.plan_driver)
             if "partial inventory" in phase:
                 raise BudgetError("partial inventory cannot establish a phase budget")
             if args.effective:

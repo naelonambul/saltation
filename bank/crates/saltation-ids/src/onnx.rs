@@ -108,9 +108,6 @@ impl Bundle {
         if !(0.0..=1.0).contains(&attack_probability) {
             return Err("classifier returned invalid attack probability".into());
         }
-        if !(0.0..=1.0).contains(&attack_probability) {
-            return Err("classifier probability outside [0, 1]".into());
-        }
         Ok(Score {
             label: i64::from(attack_probability > 0.5),
             probabilities: [1.0 - attack_probability, attack_probability],

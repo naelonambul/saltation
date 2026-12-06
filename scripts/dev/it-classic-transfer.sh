@@ -137,8 +137,7 @@ fixture_binding() {
     done
     [[ "$(setting "$bank" MONGO_HOST)" == mongo:27017 && "$(setting "$bank" MONGO_DB)" == bank_logs ]]
     "${docker[@]}" inspect -f '{{json .Config.Env}}' "$bank" |
-        jq -e 'all(.[]; (startswith("MONGO_URI=") | not) and
-            ((startswith("IGGY_HTTP_URL=") | not) or . == "IGGY_HTTP_URL="))' >/dev/null
+        jq -e 'all(.[]; startswith("MONGO_URI=") | not)' >/dev/null
     "${docker[@]}" inspect -f '{{json .Mounts}}' "$oracle" |
         jq -e '[.[] | select(.RW) | .Destination] == ["/opt/oracle/oradata"]' >/dev/null
     owned_volume "$oracle" oradata /opt/oracle/oradata

@@ -256,9 +256,7 @@ def test_invalid_labels(tmp_path, table, problem):
 
 
 @pytest.fixture
-def cli_args(tmp_path, table, monkeypatch):
-    for name in ("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"):
-        monkeypatch.delenv(name, raising=False)
+def cli_args(tmp_path, table):
     write_parts(tmp_path / "export", table)
     train, held = features.split(table, CUTOFF)
     path = tmp_path / "labels.json"

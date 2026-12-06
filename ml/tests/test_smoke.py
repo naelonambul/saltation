@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -16,13 +15,6 @@ from onnxruntime import InferenceSession
 from saltation_ml import archive, smoke
 from saltation_ml.cli import main
 from saltation_ml.config import MlConfig
-
-
-@pytest.fixture(autouse=True)
-def classic_environment(monkeypatch):
-    for name in list(os.environ):
-        if name.startswith(("RUSTFS_", "LAKEKEEPER_", "SAIL_")):
-            monkeypatch.delenv(name)
 
 
 @pytest.mark.parametrize("module", [False, True])
