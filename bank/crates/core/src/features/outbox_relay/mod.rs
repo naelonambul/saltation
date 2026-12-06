@@ -3,7 +3,6 @@
 //! then deletes exactly those rows from `OUTBOX`. Delivery is at least once;
 //! `_id = event_id` makes a repeated insert a no-op (duplicate keys ignored).
 
-pub mod iggy;
 pub mod kafka;
 
 use std::time::Duration;
@@ -35,8 +34,6 @@ pub enum RelayError {
     Db(#[from] DbError),
     #[error("mongodb: {0}")]
     Mongo(#[from] mongodb::error::Error),
-    #[error("iggy: {0}")]
-    Iggy(#[from] iggy::IggyError),
     #[error("kafka: {0}")]
     Kafka(#[from] rdkafka::error::KafkaError),
     #[error("event JSON: {0}")]
@@ -94,16 +91,7 @@ pub async fn relay_once(
     events: &Collection<Document>,
     delete: bool,
 ) -> Result<usize, RelayError> {
-    relay_once_with_sink(db, events, None, delete).await
-}
-
-pub async fn relay_once_with_sink(
-    db: &Db,
-    events: &Collection<Document>,
-    iggy: Option<&iggy::IggySink>,
-    delete: bool,
-) -> Result<usize, RelayError> {
-    relay_batch(db, events, iggy.map(SecondarySink::Iggy), delete).await
+    relay_batch(db, events, None, delete).await
 }
 
 pub async fn relay_once_with_kafka(
@@ -112,19 +100,13 @@ pub async fn relay_once_with_kafka(
     kafka: &kafka::KafkaSink,
     delete: bool,
 ) -> Result<usize, RelayError> {
-    relay_batch(db, events, Some(SecondarySink::Kafka(kafka)), delete).await
-}
-
-#[derive(Clone, Copy)]
-enum SecondarySink<'a> {
-    Iggy(&'a iggy::IggySink),
-    Kafka(&'a kafka::KafkaSink),
+    relay_batch(db, events, Some(kafka), delete).await
 }
 
 async fn relay_batch(
     db: &Db,
     events: &Collection<Document>,
-    sink: Option<SecondarySink<'_>>,
+    sink: Option<&kafka::KafkaSink>,
     delete: bool,
 ) -> Result<usize, RelayError> {
     let rows: Vec<(String, String)> = db
@@ -146,22 +128,12 @@ async fn relay_batch(
         Err(e) if only_duplicates(&e) => {}
         Err(e) => return Err(e.into()),
     }
-    match sink {
-        Some(SecondarySink::Iggy(sink)) => {
-            if let Err(e) = sink.publish_batch(&rows).await {
-                metrics::counter!("bank_outbox_iggy_errors_total").increment(1);
-                return Err(e.into());
-            }
-            metrics::counter!("bank_outbox_iggy_delivered_total").increment(rows.len() as u64);
+    if let Some(sink) = sink {
+        if let Err(e) = sink.publish_batch(&rows).await {
+            metrics::counter!("bank_outbox_kafka_errors_total").increment(1);
+            return Err(e.into());
         }
-        Some(SecondarySink::Kafka(sink)) => {
-            if let Err(e) = sink.publish_batch(&rows).await {
-                metrics::counter!("bank_outbox_kafka_errors_total").increment(1);
-                return Err(e.into());
-            }
-            metrics::counter!("bank_outbox_kafka_delivered_total").increment(rows.len() as u64);
-        }
-        None => {}
+        metrics::counter!("bank_outbox_kafka_delivered_total").increment(rows.len() as u64);
     }
     if !delete {
         return Ok(0);
@@ -181,18 +153,14 @@ async fn relay_batch(
 /// Runs the relay until the process stops, backing off while MongoDB or
 /// Oracle is unavailable, and exporting the backlog gauges.
 pub async fn run(db: Db, mongo_uri: String) {
-    run_with_iggy(db, mongo_uri, None).await;
-}
-
-pub async fn run_with_iggy(db: Db, mongo_uri: String, iggy_sink: Option<iggy::IggySink>) {
-    run_with_secondary(&db, &mongo_uri, iggy_sink.as_ref().map(SecondarySink::Iggy)).await;
+    run_with_secondary(&db, &mongo_uri, None).await;
 }
 
 pub async fn run_with_kafka(db: Db, mongo_uri: String, kafka_sink: kafka::KafkaSink) {
-    run_with_secondary(&db, &mongo_uri, Some(SecondarySink::Kafka(&kafka_sink))).await;
+    run_with_secondary(&db, &mongo_uri, Some(&kafka_sink)).await;
 }
 
-async fn run_with_secondary(db: &Db, mongo_uri: &str, sink: Option<SecondarySink<'_>>) {
+async fn run_with_secondary(db: &Db, mongo_uri: &str, sink: Option<&kafka::KafkaSink>) {
     tokio::join!(sample_backlog(db), deliver(db, mongo_uri, sink));
 }
 
@@ -208,7 +176,7 @@ async fn sample_backlog(db: &Db) {
     }
 }
 
-async fn deliver(db: &Db, mongo_uri: &str, sink: Option<SecondarySink<'_>>) {
+async fn deliver(db: &Db, mongo_uri: &str, sink: Option<&kafka::KafkaSink>) {
     let mut backoff = Duration::from_millis(500);
     let mut events: Option<Collection<Document>> = None;
     loop {

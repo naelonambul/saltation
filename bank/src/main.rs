@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 
 use anyhow::Context;
 use bank::app;
-use bank::features::outbox_relay::{self, iggy, kafka};
+use bank::features::outbox_relay::{self, kafka};
 use bank::shared::clock::Clock;
 use bank::shared::db::{Db, DbConfig};
 use bank::shared::rollover::Registry;
@@ -112,20 +112,13 @@ async fn main() -> anyhow::Result<()> {
     };
     let remote = matches!(role, Role::Service(_));
     let relay_config = if !remote {
-        let iggy_config = iggy::IggyConfig::from_env()
-            .map_err(anyhow::Error::msg)
-            .context("iggy configuration")?;
         let kafka_config = kafka::KafkaConfig::from_env();
-        anyhow::ensure!(
-            iggy_config.is_none() || kafka_config.is_none(),
-            "IGGY_HTTP_URL and KAFKA_BOOTSTRAP_SERVERS cannot both be configured"
-        );
         let mongo = mongo_uri();
         if kafka_config.is_some() && mongo.is_err() {
             anyhow::bail!("KAFKA_BOOTSTRAP_SERVERS requires a MongoDB connection configuration");
         }
 
-        Some((mongo, kafka_config, iggy_config))
+        Some((mongo, kafka_config))
     } else {
         None
     };
@@ -178,22 +171,7 @@ async fn main() -> anyhow::Result<()> {
             let clock = Clock::init(db.clone(), registry).await?;
             clock.catch_up().await?;
             clock.spawn_live_scheduler();
-            if let Some((mongo, kafka_config, iggy_config)) = relay_config {
-                let iggy_sink = match iggy_config {
-                    Some(cfg) => {
-                        tracing::info!(
-                            http_url = %cfg.http_url,
-                            stream = %cfg.stream,
-                            topic = %cfg.topic,
-                            partitions = cfg.partitions_count,
-                            message_expiry_micros = cfg.message_expiry_micros,
-                            max_topic_size = cfg.max_topic_size,
-                            "outbox relay dual-sink enabled for Apache Iggy"
-                        );
-                        Some(iggy::IggySink::new(cfg).context("initialize Iggy HTTP client")?)
-                    }
-                    None => None,
-                };
+            if let Some((mongo, kafka_config)) = relay_config {
                 match (mongo, kafka_config) {
                     (Ok(uri), Some(cfg)) => {
                         tracing::info!(topic = %cfg.topic, "outbox relay dual-sink enabled for Apache Kafka");
@@ -202,7 +180,7 @@ async fn main() -> anyhow::Result<()> {
                         tokio::spawn(outbox_relay::run_with_kafka(db.clone(), uri, sink));
                     }
                     (Ok(uri), None) => {
-                        tokio::spawn(outbox_relay::run_with_iggy(db.clone(), uri, iggy_sink));
+                        tokio::spawn(outbox_relay::run(db.clone(), uri));
                     }
                     (Err(_), _) => {
                         tracing::warn!("MONGO_URI is not set; the outbox relay is not running")

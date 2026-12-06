@@ -1,4 +1,3 @@
-import os
 import subprocess
 import sys
 from contextlib import contextmanager, nullcontext
@@ -12,13 +11,6 @@ from saltation_pipelines.config import parse_args
 
 OUTPUT = "hdfs://namenode:8020/exports/pinned"
 CHECKPOINT = "hdfs://namenode:8020/checkpoints/test"
-
-
-@pytest.fixture(autouse=True)
-def classic_environment(monkeypatch):
-    for name in list(os.environ):
-        if name.startswith(("RUSTFS_", "LAKEKEEPER_", "SAIL_")):
-            monkeypatch.delenv(name)
 
 
 @pytest.mark.parametrize("module", [False, True])

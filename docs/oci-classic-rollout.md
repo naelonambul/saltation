@@ -1,10 +1,10 @@
 # OCI ARM64 classic downstream rollout
 
-The rollout uses the OCI Compose core with the Classic downstream overlay. The Rust relay writes to MongoDB `bank_logs` and Kafka `bank_events` before deleting Oracle outbox rows; legacy Iggy data stays preserved during transition.
+The rollout uses the OCI Compose core with the Classic downstream overlay. The Rust relay writes to MongoDB `bank_logs` and Kafka `bank_events` before deleting Oracle outbox rows.
 
 ## OCI deployment files
 
-Use `infra/compose/compose.yml`, `classic.yml`, `classic-bank.yml`, `classic-limits.yml`, and optional `security.yml` in that order (`rust-platform.yml` is the separate Rust stack). Start core services with `--profile local` and clear `IGGY_HTTP_URL` when Kafka is enabled. Provision `bank_events` (and `security_events` when `security.yml` is active) before enabling producers.
+Use `infra/compose/compose.yml`, `classic.yml`, `classic-bank.yml`, `classic-limits.yml`, and optional `security.yml` in that order. Start core services with `--profile local`. Provision `bank_events` (and `security_events` when `security.yml` is active) before enabling producers.
 
 ```bash
 dc=(docker compose --env-file infra/compose/.env -f infra/compose/compose.yml
