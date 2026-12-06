@@ -1,6 +1,6 @@
 # Test Saltation without the full UI
 
-Run from the root of your clone in Bash. This guide covers the bank API and synthetic generator. The initial mobile flow has a separate browser check. Full mobile and analyst UI acceptance is Stage 7. The 365-day backfill and 24-hour live run are Stage 8 acceptance. See the [API contracts](../contracts/openapi/) and [scenario matrix](../spec.md#scenario-matrix).
+Run from the root of your clone in Bash. This guide covers the bank API and synthetic generator. The mobile flow has a separate browser check (`scripts/dev/it-oracle.sh browser-dates`). See the [API contracts](../contracts/openapi/) and [scenario matrix](../spec.md#scenario-matrix).
 
 Use Git, Bash, Python 3.12 and Docker with Compose and Buildx. Oracle checks also need the local `saltation/oracle-ee:19.19` image. See [host setup](dev-host.md) and [Oracle image setup](../infra/oracle/README.md). If the licensed image is unavailable, report Oracle checks as blocked and run the Rust and Python checks if Docker is available.
 
@@ -37,7 +37,6 @@ unset SALTATION_IT_DIR
 | Rust bank or generator tests without Oracle | `scripts/dev/ci-rust.sh test` or `scripts/dev/ci-generator.sh test` | The selected test runner exits successfully. |
 | Transfer contracts or recorded outcomes | `scripts/dev/it-oracle.sh migrations`, then invoke the same script with `transfers` or `outcomes` | The migration and selected test assertions pass. Supply one target per invocation. |
 | Scenario records across Oracle, `bank_logs`, and `truth` | `scripts/dev/it-oracle.sh generator-scenarios` | A bounded A–D fixture drives the bank over HTTP and the verifier prints `test generator_scenarios_proof ... ok`. |
-| Switch to live mode and recover after an interrupted handoff | `scripts/dev/it-oracle.sh generator-lifecycle` | The bounded fixture and `test generator_lifecycle_proof ... ok` both succeed. |
 | Full verification | Run the native commands in the [repository workflow](../.github/workflows/repository.yml), or inspect its `summary` in CI. | The full Oracle job runs `all-with-browser-dates` in one Oracle/Mongo lifetime. |
 
 For a documentation-only PR, open the `oracle` job in GitHub Actions and look for `Oracle integration: not applicable (documentation-only)`. A passing `summary` confirms the required PR checks. To report an Oracle runtime result, cite a passing Oracle integration step or local verifier output. See [the CI policy](host-setup.md#protect-main-with-a-ruleset).
@@ -64,7 +63,7 @@ Report the commit, command, exit code and named assertion. Keep the relevant syn
 
 ## Inspect and clean up
 
-Use the same shell and environment file. Run the liveness (`/healthz`) and readiness (`/readyz`, which verifies Oracle, Core RPC, and `SALTATION_CORE_PRODUCT_SIGNING_KEY` in split-role mode) checks after the harness starts the bank. The verifier establishes behavior.
+Use the same shell and environment file. Run the liveness (`/healthz`) and readiness (`/readyz`, which verifies Oracle connectivity) checks after the harness starts the bank. The verifier establishes behavior.
 
 ```bash
 [[ $project == "${SALTATION_IT_PROJECT:-}" && $project == "$(cat "$evidence/project.txt")" ]] || exit 1
