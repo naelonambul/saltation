@@ -1,0 +1,146 @@
+{
+  "model_sha256": "37fa8c8d42bf7bd264e2f8ad13c05c032248a54504bd2ebfd0d56c097f61dfbb",
+  "rows": [
+    {
+      "feature_bits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1082130432,
+        1073741824,
+        1065353216,
+        1065353216
+      ],
+      "onnx_label": -1,
+      "onnx_score": -0.0973207950592041,
+      "raw": {
+        "alert_count_1m": 4,
+        "connection_count_1m": 0,
+        "distinct_dst_ips": 0,
+        "distinct_dst_ports": 0,
+        "distinct_sid_count": 2,
+        "failed_conn_ratio": 0.0,
+        "max_duration": null,
+        "mean_duration": null,
+        "total_orig_bytes": 0,
+        "total_resp_bytes": 0
+      },
+      "sensor": "s",
+      "sklearn_label": -1,
+      "sklearn_score": -0.09732081290773498,
+      "source_host": "alert-only",
+      "window_start": "2026-01-01T00:24:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1120403456,
+        1090519040,
+        1088421888,
+        1266679808,
+        1266679810,
+        2147483648,
+        0,
+        1065353216,
+        1073741824,
+        1065353216,
+        0,
+        1065353216
+      ],
+      "onnx_label": -1,
+      "onnx_score": -0.10178345441818237,
+      "raw": {
+        "alert_count_1m": 2,
+        "connection_count_1m": 100,
+        "distinct_dst_ips": 8,
+        "distinct_dst_ports": 7,
+        "distinct_sid_count": 1,
+        "failed_conn_ratio": 1.0,
+        "max_duration": null,
+        "mean_duration": -0.0,
+        "total_orig_bytes": 16777217,
+        "total_resp_bytes": 16777219
+      },
+      "sensor": "s",
+      "sklearn_label": -1,
+      "sklearn_score": -0.10178344663201311,
+      "source_host": "missing-max",
+      "window_start": "2026-01-01T00:24:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1065353216,
+        1065353216,
+        1065353216,
+        1509949440,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1065353216,
+        0
+      ],
+      "onnx_label": -1,
+      "onnx_score": -0.11286050081253052,
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 1,
+        "distinct_dst_ips": 1,
+        "distinct_dst_ports": 1,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.0,
+        "max_duration": 0.0,
+        "mean_duration": null,
+        "total_orig_bytes": 9007199254740993,
+        "total_resp_bytes": 0
+      },
+      "sensor": "s",
+      "sklearn_label": -1,
+      "sklearn_score": -0.11286051614116044,
+      "source_host": "missing-mean",
+      "window_start": "2026-01-01T00:24:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1091567616,
+        1073741824,
+        1077936128,
+        1114898432,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_score": 0.013837039470672607,
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 9,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 61,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_score": 0.013836948775921842,
+      "source_host": "ordinary",
+      "window_start": "2026-01-01T00:24:00+00:00"
+    }
+  ],
+  "schema_version": 1
+}

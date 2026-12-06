@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "security-ids-rust-onnx-scoring",
+  "kind": "architecture",
+  "title": "Add Rust ONNX IDS scoring parity and FDS-IDS correlation",
+  "base": {
+    "ref": "main",
+    "commit": "5e34782ab61503c23ec63dba73bacc52ad583f62"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "bank/**",
+    "ml/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:a3acb597825eeb86adc041e4023e68860accd3dc1de8a73cb2c46e7239c3c493",
+      "by": "ckh",
+      "at": "2026-12-06T03:20:57Z",
+      "write_scope_sha256": "sha256:f750336abcccb975dbd78508ba6a41cb52b2e996cb2d88903fef11788b36540a",
+      "note": "Owner approved in chat"
+    }
+  ]
+}
