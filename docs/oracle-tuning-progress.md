@@ -1,8 +1,6 @@
 # Oracle tuning implementation progress
 
-This records implementation and verification for the approved
-`changes/oracle-tuning/plan.md`. It does not replace the plan or its acceptance
-criteria. Performance results remain in ignored `.evidence/` directories.
+This records implementation and verification against the [historical Oracle tuning plan](https://github.com/naelonambul/saltation/blob/5cfb287/changes/oracle-tuning/plan.md) and its acceptance criteria. Performance results remain in ignored `.evidence/` directories.
 
 ## Session overhead
 

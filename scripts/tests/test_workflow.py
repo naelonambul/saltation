@@ -1,17 +1,14 @@
 import json
+import os
 import re
 import subprocess
-import sys
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
-from scripts.ops import test_check_new_comments
-
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/repository.yml"
-
-
-MUTERS = ("repo.py", "continue-on-error", "|| true", "shell:")
 
 
 def job_block(text: str, name: str) -> str | None:
@@ -19,40 +16,6 @@ def job_block(text: str, name: str) -> str | None:
     return match.group(1) if match else None
 
 
-def direct_run_findings(text: str, argv: list[str]) -> list[str]:
-    block = job_block(text, "control-plane-tests")
-    if block is None:
-        return ["no control-plane-tests job"]
-    block = re.sub(r"(?m)(^|\s)#.*$", "", block)
-    findings = []
-    runs = [r.strip() for r in re.findall(r"(?m)^\s*(?:-\s+)?run:[ \t]*(\S.*)$", block)]
-    if " ".join(argv) not in runs:
-        findings.append(f"no run step equals the control-plane check {' '.join(argv)!r}: {runs}")
-    findings += [f"the job contains {m!r}" for m in MUTERS if m in block]
-    if re.search(r"(?m)^\s+(?:-\s+)?if:", block):
-        findings.append("a step has an if: condition")
-    return findings
-
-
-def load_tests(loader, tests, _pattern):
-    tests.addTests(loader.loadTestsFromModule(test_check_new_comments))
-    return tests
-
-
-class CommentRatchetCheck(unittest.TestCase):
-    def test_control_plane_runs_the_registered_comment_ratchet(self):
-        config = json.loads((ROOT / "checks.json").read_text())
-        checks = {check["id"]: check for check in config["checks"]}
-        self.assertEqual(config["gates"]["comments"], "comment-ratchet")
-        self.assertEqual(checks["comment-ratchet"]["argv"], checks["control-plane"]["argv"])
-        result = subprocess.run(
-            [sys.executable, "scripts/ops/check_new_comments.py"],
-            cwd=ROOT, capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-
-@unittest.skipUnless(WORKFLOW.is_file(), "repository has no CI workflow")
 class WorkflowInvariants(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -62,21 +25,38 @@ class WorkflowInvariants(unittest.TestCase):
         jobs = cls.text.split("\njobs:\n", 1)[1]
         cls.jobs = re.findall(r"(?m)^  ([a-z0-9-]+):\n", jobs)
 
-    def test_oracle_disclosure_runs_unconditionally_and_scans_pr_body(self):
-        block = job_block(self.text, "oracle-disclosure")
-        self.assertIsNotNone(block)
+    def test_guardrails_run_directly_and_scan_pr_body(self):
+        block = job_block(self.text, "guardrails")
         self.assertNotRegex(block, r"(?m)^\s+(?:-\s+)?(?:if|needs|continue-on-error):")
-        self.assertNotIn("docs-only", block)
         self.assertNotIn("|| true", block)
-        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", block)
-        self.assertIn("""run: printf '%s\\n' "$PR_BODY" > /tmp/pr-body.md""", block)
-        self.assertIn(
-            "      - run: python3 scripts/ops/check_policy_rules.py "
-            "--oracle-disclosure-only --pr-body /tmp/pr-body.md\n",
-            block,
-        )
-        self.assertIn("uses: actions/checkout@", block)
         self.assertNotIn("--files-from", block)
+        self.assertIn("PR_BODY: $" + "{{ github.event.pull_request.body }}", block)
+        self.assertIn("""run: printf '%s\\n' "$PR_BODY" > /tmp/pr-body.md""", block)
+        for command in (
+            "python3 scripts/policy.py",
+            'python3 scripts/comment_ratchet.py --base "$BASE"',
+            "python3 scripts/ops/check_policy_rules.py --pr-body /tmp/pr-body.md",
+        ):
+            self.assertIn(f"      - run: {command}\n", block)
+
+    def test_discovery_requires_a_completed_nonempty_run(self):
+        block = job_block(self.text, "guardrails")
+        step = re.search(r"(?m)^      - name: Run repository tests\n        run: \|\n((?:          .+\n)+)", block)
+        script = textwrap.dedent(step.group(1))
+        self.assertIn("python3 -m unittest discover -s scripts/tests -p 'test_*.py'", script)
+        for body, passes in (("pass", True), ("self.fail()", False), ("os._exit(0)", False), (None, False)):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                tests = Path(tmp) / "scripts/tests"
+                tests.mkdir(parents=True)
+                if body is not None:
+                    (tests / "test_probe.py").write_text(
+                        "import os, unittest\nclass Probe(unittest.TestCase):\n"
+                        f"    def test_one(self):\n        {body}\n"
+                    )
+                result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                if body == "os._exit(0)":
+                    self.assertIn("unittest ended without a successful, nonempty summary", result.stderr)
 
     def test_rust_build_jobs_remain_serial(self):
         self.assertRegex(job_block(self.text, "rust"), r'(?m)^      CARGO_BUILD_JOBS: "1"$')
@@ -132,55 +112,88 @@ class WorkflowInvariants(unittest.TestCase):
     def test_summary_needs_every_job_and_requires_success(self):
         needs = re.search(r"(?m)^  summary:\n(?:    .*\n)*?    needs: \[([^\]]*)\]", self.text).group(1)
         self.assertEqual({n.strip() for n in needs.split(",")}, set(self.jobs) - {"summary"})
-        self.assertIn('v["result"] == "success"', self.text)
+        rules = json.loads((ROOT / ".github/main-protection.json").read_text())["rules"]
+        checks = next(rule for rule in rules if rule["type"] == "required_status_checks")
+        self.assertIn("summary", {check["context"] for check in checks["parameters"]["required_status_checks"]})
+        block = job_block(self.text, "summary")
+        script = textwrap.dedent(block.split("        run: |\n", 1)[1])
+        success = {job: {"result": "success"} for job in self.jobs if job != "summary"}
+        cases = [(0, success), (1, {})]
+        cases += [(1, {**success, "oracle": {"result": result}}) for result in ("skipped", "cancelled", "failure")]
+        for expected, results in cases:
+            with self.subTest(results=results):
+                result = subprocess.run(
+                    ["bash", "-e", "-c", script], env={**os.environ, "NEEDS": json.dumps(results)},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_trusted_documentation_dispatch_keeps_oracle_off_self_hosted_runner(self):
-        status = job_block(self.text, "status")
+        guardrails = job_block(self.text, "guardrails")
         oracle = job_block(self.text, "oracle")
-        self.assertIn("id: verification-route", status)
-        self.assertIn("steps.verification-route.outputs.mode", status)
-        self.assertIn("name: Verify status with base repo.py", status)
-        self.assertIn('python3 -Es "$base_dir/scripts/repo.py" status $REPO_ARGS', status)
-        self.assertIn("needs: [status, identity, control-plane-tests]", oracle)
-        docs_only = "needs.status.outputs.verification_mode == 'docs-only'"
+        self.assertIn("id: verification-route", guardrails)
+        self.assertIn("steps.verification-route.outputs.mode", guardrails)
+        selector = guardrails.index("id: verification-route")
+        for command in (
+            "python3 scripts/policy.py", "python3 scripts/comment_ratchet.py",
+            "python3 -m unittest discover", "python3 scripts/ops/check_policy_rules.py",
+        ):
+            self.assertLess(selector, guardrails.index(command), command)
+        self.assertIn("needs: [guardrails, identity]", oracle)
+        docs_only = "needs.guardrails.outputs.verification_mode == 'docs-only'"
         self.assertIn(docs_only + """ && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]'""", oracle)
         self.assertIn(docs_only + " && 'docs-only' || 'full'", oracle)
         self.assertIn("github.event.pull_request.base.sha || github.event.before", self.text)
         self.assertIn("github.event.pull_request.head.sha || github.sha", self.text)
-        self.assertIn("github.event_name == 'pull_request' && github.base_ref == 'main'", self.text)
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected", self.text)
-        archive = 'git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py scripts/repo.py'
-        for block in (status, oracle):
+        trust = next(line.strip() for line in self.text.splitlines() if line.startswith("  ROUTE_TRUSTED:"))
+        self.assertEqual(trust, "ROUTE_TRUSTED: $" + "{{ github.event_name == 'pull_request' && github.base_ref == 'main' }}")
+        self.assertIn('test "$ROUTE_TRUSTED" = true', oracle)
+        archive = 'git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py'
+        for block in (guardrails, oracle):
             self.assertIn(archive, block)
             self.assertIn('python3 -Es "$route_dir/scripts/oracle_pr_route.py"', block)
             self.assertIn('--head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA"', block)
-        self.assertLess(status.index(archive), status.index("python3 scripts/repo.py status"))
-        self.assertLess(status.index('[ "$ROUTE_TRUSTED" = true ]'), status.index(archive))
-        self.assertIn("mode=full", status)
-        self.assertIn('[ "$decision" = docs-only-v1 ]', status)
-        self.assertIn('test "$mode" = docs-only-v1', oracle)
+        self.assertLess(guardrails.index('[ "$ROUTE_TRUSTED" = true ]'), guardrails.index(archive))
+        self.assertIn("mode=full", guardrails)
+        self.assertIn('[ "$decision" = docs-only-v2 ]', guardrails)
+        self.assertIn('test "$mode" = docs-only-v2', oracle)
         self.assertIn("Oracle integration: not applicable (documentation-only)", oracle)
-        self.assertRegex(
-            oracle,
-            r"if: env\.ORACLE_MODE == 'full'\s+run: python3 scripts/repo\.py verify \$REPO_ARGS --full --group oracle",
+        self.assertEqual(
+            re.findall(r"(?m)^      - if: env\.ORACLE_MODE == 'full'\n(?:        timeout-minutes: \d+\n)?        run: (.+)$", oracle),
+            [
+                "docker compose -f infra/compose/compose.yml --env-file infra/compose/.env.example --profile local --profile tools config -q",
+                "scripts/dev/check-classic-compose.sh",
+                "python3 scripts/ops/check_compose_budget.py static --classic",
+                "scripts/dev/it-oracle.sh all-with-browser-dates",
+            ],
         )
 
-    def test_docs_only_product_jobs_record_result_without_running_product_commands(self):
+    def test_native_checks_run_only_for_full_verification(self):
+        expected = {
+            "rust": ["scripts/dev/ci-rust.sh " + mode for mode in ("fmt", "clippy", "test")] + [
+                f"scripts/dev/ci-{tool}.sh {mode}" for tool in ("generator", "loadtest") for mode in ("lint", "test")
+            ],
+            "web": ["scripts/dev/ci-web.sh " + mode for mode in ("lint", "typecheck", "test", "build")],
+            "python": ["python3 -m unittest -v " + " ".join(
+                f"scripts/ops/test_{name}.py"
+                for name in ("retention", "event_contracts", "security_negative", "compose_budget", "policy_rules")
+            )] + [f"scripts/dev/ci-{tool}.sh {mode}" for tool in ("pipelines", "ml") for mode in ("lint", "test")],
+        }
         for group, label in (("rust", "Rust"), ("web", "Web"), ("python", "Python")):
             with self.subTest(group=group):
                 block = job_block(self.text, group)
-                self.assertIn("needs: status", block)
+                self.assertIn("needs: guardrails", block)
+                self.assertNotIn("continue-on-error", block)
                 self.assertRegex(
                     block,
-                    rf"if: needs\.status\.outputs\.verification_mode == 'docs-only'\s+"
+                    rf"if: needs\.guardrails\.outputs\.verification_mode == 'docs-only'\s+"
                     rf"run: echo '{label} checks are not applicable \(documentation-only\)'",
                 )
-                self.assertRegex(
+                checks = re.findall(
+                    r"(?m)^      - if: needs\.guardrails\.outputs\.verification_mode != 'docs-only'\n        run: (.+)$",
                     block,
-                    rf"if: needs\.status\.outputs\.verification_mode != 'docs-only'\s+"
-                    rf"run: python3 scripts/repo\.py verify \$REPO_ARGS --full --group {group}\s*$",
                 )
-                self.assertEqual(block.count("repo.py verify"), 1)
+                self.assertEqual(checks, expected[group])
 
     def test_identity_job_compares_the_author_with_the_variable(self):
         self.assertIn("identity", self.jobs)
@@ -188,28 +201,6 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertIn("PR_AUTHOR: ${{ github.event.pull_request.user.login }}", self.text)
         self.assertIn('[ "$PR_AUTHOR" != "$AGENT_LOGIN" ]', self.text)
 
-    def test_control_plane_job_runs_the_registered_command_without_repo_py(self):
-        argv = next(c for c in json.loads((ROOT / "checks.json").read_text())["checks"] if c["id"] == "control-plane")["argv"]
-        self.assertEqual(direct_run_findings(self.text, argv), [])
-        runner = " ".join(argv)
-        for name, new in {
-            "muted with || true": f"run: {runner} || true",
-            "through repo.py": "run: python3 scripts/repo.py verify --group core",
-            "echoed": f"run: echo {runner}",
-            "step if": f"if: false\n        run: {runner}",
-            "continue-on-error": f"continue-on-error: true\n        run: {runner}",
-            "shell": f"shell: bash\n        run: {runner}",
-        }.items():
-            with self.subTest(name):
-                self.assertEqual(self.text.count(f"run: {runner}"), 1)
-                self.assertNotEqual(direct_run_findings(self.text.replace(f"run: {runner}", new), argv), [])
-
-    def test_every_check_group_is_run(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import repo
-
-        findings = repo.config_findings(repo.Context(root=ROOT))
-        self.assertEqual([f.message for f in findings if f.code == "checks-unwired"], [])
 
 if __name__ == "__main__":
     unittest.main()

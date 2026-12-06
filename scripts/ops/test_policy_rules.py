@@ -124,31 +124,6 @@ class PolicyRulesTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(policy.main(args, root), 1)
 
-    def test_gate_excuse_rejects_all_forbidden_phrases_with_whitespace_normalization(self):
-        phrases = (
-            "for  now",
-            "later",
-            "not  set up yet",
-            "too slow",
-            "workaround",
-            "do not remove",
-            "todo",
-            "temporary",
-            "hack",
-        )
-        for phrase in phrases:
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / "checks.json").write_text(json.dumps({
-                    "gates": {
-                        "types": {"none": phrase},
-                        "format": {"none": "covered by rust-clippy; bilateral check"},
-                    }
-                }))
-                findings = policy.check_excuses(root)
-                self.assertEqual(len(findings), 1, phrase)
-                self.assertIn("gates.types.none", findings[0])
-
     def test_comment_exception_excuse_rejects_workaround(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -102,7 +102,7 @@ junit.xml
 test-results/
 
 # -----------------------------------------------------------------------------
-# repo.py verify evidence (raw logs + evidence.json per run)
+# Local verification evidence
 # -----------------------------------------------------------------------------
 .evidence/
 

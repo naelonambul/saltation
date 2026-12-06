@@ -3,4 +3,4 @@ name: sdlc-artifacts
 description: Resolve product, architecture, incident and resource-ownership judgments.
 ---
 
-Keep intent about product outcomes rather than process. Carry unresolved requirements to the owner. Compare structurally distinct designs before choosing a module boundary. An incident needs a real reproduction; otherwise propose a differently scoped change rather than claiming a fix. Preserve uncertain, shared or in-use resources, and disclose cleanup risks before deletion.
+Edit intent.md directly for product outcomes and spec.md for observable requirements. Bring unresolved requirements to the owner. Record material product and architecture choices in DECISIONS.md with the date, decision, rationale and issue or PR link. Use the PR summary for routine changes, verification evidence and rollback. Reproduce reported incidents and confirm ownership before removing shared resources.
