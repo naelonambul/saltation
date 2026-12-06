@@ -251,30 +251,30 @@ saltation/
 │   ├── openapi/               # public.yaml, mydata.yaml, atm.yaml, card.yaml, admin.yaml, internal.yaml
 │   ├── schemas/               # saltation.log/1 이벤트 엔벨로프 스키마
 │   └── codes/                 # 응답 코드, 은행 코드, ISO 국가 및 통화 테이블
-├── bank/                      # Rust 4-크레이트 Cargo 워크스페이스 (axum, tokio, oracledb, mongodb)
-│   ├── migrations/            # 번호순 Plain SQL Oracle 스키마 마이그레이션 (0001..0031)
+├── bank/                      # Rust 5-크레이트 Cargo 워크스페이스 (axum, tokio, oracledb, mongodb)
+│   ├── migrations/            # 번호순 Plain SQL Oracle 마이그레이션 (0001..0031)
 │   ├── crates/
-│   │   ├── common/            # bank-common: 역할 중립 Oracle 풀, sql_stmt!, 인증, 컨텍스트, 텔레메트리, Core RPC DTO
-│   │   ├── core/              # bank-core: 사설 Core RPC, 원장, 쓰기 시계/롤오버, outbox_relay, daily_close
-│   │   └── service/           # bank-service: 공개 HTTP 라우터, MyData 읽기 모델, 상품 오케스트레이션(원장/Kafka/Mongo 무의존)
-│   ├── src/                   # Role::All / Role::Core / Role::Service를 조립하는 루트 `bank` 바이너리
-│   └── tests/                 # 계약, 세션 풀, SQL 실행 계획(Access Plan), Oracle 통합 테스트
-├── generator/                 # Rust 합성 트래픽, 사기 시나리오(A-G), 재개 가능한 MyData(M1-M4) 생성기
-│   ├── src/                   # app/, features/, shared/ (`saltation-gen`)
-│   └── tests/                 # 스케줄, 전문 형식, 백프레셔, MyData 드라이버, 저널 복구 테스트
-├── web/                       # TypeScript + React 워크스페이스 (pnpm)
-│   ├── apps/mobile/           # 고객용 모바일 웹 SPA (한국어 UI; Stage 7에서 화면 확장 예정)
-│   └── packages/api-client/   # contracts/ 기반 타입 클라이언트 (apps/admin은 Stage 7 추가 예정)
+│   │   ├── common/            # bank-common: Oracle 풀, sql_stmt!, 인증, 텔레메트리, Core RPC DTO
+│   │   ├── core/              # bank-core: 사설 Core RPC, 원장, 시계/롤오버, outbox_relay, daily_close
+│   │   ├── service/           # bank-service: 공개 HTTP 라우터, MyData 읽기 모델, 상품 오케스트레이션
+│   │   └── saltation-ids/     # 순수 Rust ONNX RandomForest 스코어러 & FDS-IDS 상관분석
+│   ├── src/                   # Role::All / Role::Core / Role::Service 조립 바이너리
+│   └── tests/                 # 계약, 세션 풀, SQL 실행 계획, Oracle 통합 테스트
+├── generator/                 # Rust 합성 트래픽, 사기(A-G), MyData(M1-M4) 생성기
+├── pipelines/                 # Classic Spark/YARN DataFrame Bronze·Silver 잡 (은행 + 보안)
+├── ml/                        # 오프라인 Parquet→ONNX RandomForest 베이스라인 (fds-baseline, ids-baseline)
+├── web/                       # TypeScript + React 워크스페이스 (pnpm: apps/mobile, packages/api-client)
 ├── infra/                     # 컨테이너 및 런타임 설정
-│   ├── compose/               # Docker Compose 스택 (local, ci, tools, platform 프로파일 + classic.yml 오버레이; N-7 제한)
-│   ├── oracle/                # Oracle Database 19c EE (19.19) 이미지 빌드, 초기화 SQL, 스모크 스크립트
-│   ├── mongo/                 # MongoDB 초기화 스크립트 (bank_logs 및 truth 계정 분리)
+│   ├── compose/               # Compose 스택 (classic.yml + security.yml 기본; rust-platform.yml 선택)
+│   ├── security/              # Snort 3 패시브 NIDS 설정 (`snort.lua`, `rules/local.rules`)
+│   ├── oracle/                # Oracle 19c EE (19.19) 이미지 빌드, 초기화 SQL, 스모크
+│   ├── mongo/                 # MongoDB 초기화 스크립트 (bank_logs, truth 분리)
 │   ├── nginx/                 # 정적 SPA 서버 설정
-│   ├── lab/                   # 네이티브 x86-64 5-VM VMware + Ansible 배포 플레이북
-│   └── observability/         # Grafana Alloy (bank / bank-core), Loki, Prometheus, Grafana 프로비저닝
-├── changes/                   # SDLC 변경 패킷 (change.json, intent.md, spec.md, plan.md, review.md)
-├── scripts/                   # 컨트롤 플레인 (repo.py, hooks/guard.py), 운영 검사, 컨테이너 러너 (scripts/dev/)
-├── docs/                      # 참고 문서 (dev-host.md, agent-testing.md, oracle-tuning-*, test-speed.md, host-setup.md)
+│   ├── lab/                   # 네이티브 x86-64 VMware + Ansible 플레이북
+│   └── observability/         # Alloy v1.10.1 (은행 + Snort 분기), Loki, Prometheus, Grafana 대시보드
+├── changes/                   # SDLC 변경 패킷 (change.json, intent.md, spec.md, plan.md)
+├── scripts/                   # 컨트롤 플레인 (repo.py, hooks/guard.py), 운영 검사, CI 러너
+├── docs/                      # 참고 문서 (dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # 제품 베이스라인: 문제 정의, 목표, 제약 조건, 성공 기준
 ├── spec.md                    # 제품 베이스라인: 기능 및 비기능 요구사항 명세
 └── checks.json                # 파일 경로 및 그룹별로 라우팅되는 검증 체크 레지스트리
@@ -311,7 +311,7 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 | **모바일 웹 앱** | `http://localhost:8088` | 고객용 모바일 웹 SPA |
 | **은행 서비스 리스너** | `http://127.0.0.1:8080/healthz` | 오픈뱅킹(`/v2.0/**`) 및 어드민(`/admin/v1/**`) API |
 | **은행 서비스 메트릭** | `http://127.0.0.1:9100/metrics` | `BANK_METRICS_PUBLISH`로 설정 (기본값 `127.0.0.1:9100`) |
-| **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` 대시보드, Loki 로그, Prometheus 메트릭 |
+| **Grafana** | `http://127.0.0.1:3000` | `Saltation bank`·`Saltation security` 대시보드, Loki, Prometheus |
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | `ORACLE_PUBLISH`로 설정 (기본값 `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | `MONGO_PUBLISH`로 설정 (기본값 `127.0.0.1:27017`) |
 

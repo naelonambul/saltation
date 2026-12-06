@@ -1,20 +1,21 @@
 # OCI ARM64 classic downstream rollout
 
-The rollout uses the existing OCI Docker Compose core and a separate downstream overlay. The Rust relay writes to MongoDB `bank_logs` and Kafka `bank_events` before deleting Oracle outbox rows. The legacy Iggy deployment provides the prior read path during transition. Preserve its data and historical Bronze snapshots until their retention or migration is decided.
+The rollout uses the OCI Compose core with the Classic downstream overlay. The Rust relay writes to MongoDB `bank_logs` and Kafka `bank_events` before deleting Oracle outbox rows; legacy Iggy data stays preserved during transition.
 
 ## OCI deployment files
 
-Use `infra/compose/compose.yml`, `classic.yml`, `classic-bank.yml`, and `classic-limits.yml` in that order. Start the core services with `--profile local`. Supply the existing secret environment file and clear `IGGY_HTTP_URL` when Kafka is enabled. Kafka stays on the private Compose network. Run the topic provisioner before enabling Kafka on Bank.
+Use `infra/compose/compose.yml`, `classic.yml`, `classic-bank.yml`, `classic-limits.yml`, and optional `security.yml` in that order (`rust-platform.yml` is the separate Rust stack). Start core services with `--profile local` and clear `IGGY_HTTP_URL` when Kafka is enabled. Provision `bank_events` (and `security_events` when `security.yml` is active) before enabling producers.
 
 ```bash
 dc=(docker compose --env-file infra/compose/.env -f infra/compose/compose.yml
     -f infra/compose/classic.yml -f infra/compose/classic-bank.yml
-    -f infra/compose/classic-limits.yml --profile local)
+    -f infra/compose/classic-limits.yml -f infra/compose/security.yml --profile local)
 "${dc[@]}" up -d --wait kafka
 "${dc[@]}" exec -T kafka bash /opt/saltation/ensure-bank-topic.sh kafka:9092 bank_events 1
+"${dc[@]}" exec -T kafka bash /opt/saltation/ensure-bank-topic.sh kafka:9092 security_events 1
 ```
 
-The single-broker topic candidate retains records for up to seven days or about 2 GiB on its single partition. Kafka deletes closed segments, so live storage can temporarily exceed the configured byte threshold. Verify retention against observed incoming event volume and the recovery objective before regular operation. A single broker and NameNode can recover from a container restart using their named volumes. Keep an independent backup for host or volume failure.
+With `security.yml`, passive Snort 3 (`0.20 vCPU / 256m`, `NET_RAW`) writes per-run spools; Alloy v1.10.1 sends alerts to Loki (without `filename`) + Kafka `security_events` and `conn` flows to Kafka only (`Saltation security` dashboard). `mongo` is capped at `0.20 vCPU / 3056m` so `classic-security-bronze` fits `3.90 vCPU / 21.99 GB`. Topics retain 7 days or ~2 GiB.
 
 ## Batch phase
 
@@ -25,9 +26,12 @@ Run batch jobs during the maintenance window or while the load driver is idle. B
 "${dc[@]}" exec -T namenode /opt/hadoop/bin/hdfs dfsadmin -report
 "${dc[@]}" exec -T resourcemanager /opt/hadoop/bin/yarn node -list
 "${dc[@]}" --profile bronze run --rm -T bronze
+"${dc[@]}" --profile bronze run --rm -T bronze --mode security --bootstrap-servers kafka:9092 \
+    --topic security_events --checkpoint hdfs://namenode:8020/saltation/checkpoints/bronze_security
+"${dc[@]}" --profile bronze run --rm -T bronze --mode silver-security
 ```
 
-Bronze writes through Iceberg's Hadoop catalog and reports `BRONZE_SNAPSHOT_ID` in the YARN driver log. Use the application ID printed by Spark to collect that log and confirm the final YARN state is `SUCCEEDED`. The default HDFS streaming checkpoint is `/saltation/checkpoints/bronze`. Reuse that checkpoint after restarting. Inspect the exact snapshot by substituting the reported numeric ID and a new export directory.
+Bronze writes to Iceberg's Hadoop catalog (`lake`) and reports `BRONZE_SNAPSHOT_ID` in the YARN driver log (`SUCCEEDED`). Default checkpoints are `/saltation/checkpoints/bronze` (bank) and `/saltation/checkpoints/bronze_security` (security). Stop Hadoop/YARN before running Classic one-off `ml` (`0.40 vCPU / 1g`, `fds-baseline` or `ids-baseline` on exported Parquet; see `docs/dev-host.md`). Inspect a bank snapshot by substituting its numeric ID:
 
 ```bash
 "${dc[@]}" --profile bronze run --rm -T bronze --snapshot-id "$snapshot" \
@@ -35,7 +39,7 @@ Bronze writes through Iceberg's Hadoop catalog and reports `BRONZE_SNAPSHOT_ID` 
 "${dc[@]}" stop nodemanager resourcemanager datanode namenode
 ```
 
-Iceberg handles byte-identical repeated events by ID. If conflicting or malformed bytes halt ingestion, record the YARN application ID, preserve the checkpoint and export the Kafka record at the reported partition and offset before deciding how to repair the source. Preserve the original bytes with its topic, partition and offset. For an approved recovery to a replacement topic, reconstruct the retained range including a validated replacement for the bad record, verify its event IDs and hashes against the authoritative source and resume under a fresh checkpoint with the same Iceberg table. For an already committed conflicting value, investigate the two versions before changing the table or resuming. An interrupted writer can leave `.bronze-writer.lock` in the warehouse. Confirm all recorded YARN writer applications have terminated and no submission is active before removing that exact lock.
+Iceberg handles byte-identical repeated events by ID. If malformed bytes halt ingestion, record the YARN application ID, preserve the checkpoint and export the Kafka record at that partition/offset before repairing the source. For recovery to a replacement topic, reconstruct the retained range with a validated replacement, verify IDs/hashes against the source and resume under a fresh checkpoint. For an already committed conflict, investigate both versions before resuming. An interrupted writer can leave `.bronze-writer.lock`; confirm all YARN writer apps have terminated before removing it.
 
 ## Verification commands
 

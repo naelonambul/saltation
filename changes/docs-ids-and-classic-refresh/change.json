@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "docs-ids-and-classic-refresh",
+  "kind": "architecture",
+  "title": "Update README, spec, and OCI rollout docs for IDS pipeline and Classic default",
+  "base": {
+    "ref": "main",
+    "commit": "64ebd3cf9f6a23a6307b1f8a23191f3f285c3a49"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "README.md",
+    "README.ko.md",
+    "spec.md",
+    "docs/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:f0bedbda8633c485a4c488ec0e49d3fa04df6b071af5e9fcb97e1614a1488235",
+      "by": "ckh",
+      "at": "2026-12-06T04:33:33Z",
+      "note": "Owner approved in chat"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:92fd3a0d369bd6eb4c5efc35fea3cd5bb702e7a2451a9875988c70f355ba6f88",
+      "by": "ckh",
+      "at": "2026-12-06T04:33:33Z",
+      "write_scope_sha256": "sha256:6e083487316ecc701f51ee10deaf8310aa65f6a9dc7976386d64ffc3877d0323",
+      "note": "Owner approved in chat"
+    }
+  ]
+}
