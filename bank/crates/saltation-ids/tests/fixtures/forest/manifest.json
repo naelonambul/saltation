@@ -1,0 +1,141 @@
+{
+  "classes": {
+    "0": "benign",
+    "1": "attack"
+  },
+  "feature_contract": {
+    "conversion": "Direct IEEE float32 cast without scaling",
+    "features": [
+      "connection_count_1m",
+      "distinct_dst_ips",
+      "distinct_dst_ports",
+      "total_orig_bytes",
+      "total_resp_bytes",
+      "mean_duration",
+      "max_duration",
+      "failed_conn_ratio",
+      "alert_count_1m",
+      "distinct_sid_count",
+      "mean_duration_missing",
+      "max_duration_missing"
+    ],
+    "null_policy": "Fill null durations with zero and append their pre-fill missing indicators",
+    "reject_nonfinite_or_float32_overflow": true,
+    "required_non_null": [
+      "connection_count_1m",
+      "distinct_dst_ips",
+      "distinct_dst_ports",
+      "total_orig_bytes",
+      "total_resp_bytes",
+      "failed_conn_ratio",
+      "alert_count_1m",
+      "distinct_sid_count"
+    ],
+    "source_types": [
+      "int64",
+      "int64",
+      "int64",
+      "int64",
+      "int64",
+      "float64",
+      "float64",
+      "float64",
+      "int64",
+      "int64"
+    ],
+    "version": 1
+  },
+  "fixture_id": "forest",
+  "input_files": [
+    {
+      "path": "rows.parquet",
+      "sha256": "60db5101c95eb4294b37b7652666abc4bfcabe1e0c890ab53500400dc14763d5"
+    }
+  ],
+  "inputs": [
+    {
+      "name": "features",
+      "shape": [
+        null,
+        12
+      ],
+      "type": "tensor(float)"
+    }
+  ],
+  "label_sha256": "7c3deadb8013fe50975eeef860c7df0abc02f94f6cd2df9677d7778fe827be6d",
+  "label_source": "labels.json",
+  "model_parameters": {
+    "bootstrap": true,
+    "ccp_alpha": 0.0,
+    "class_weight": null,
+    "criterion": "gini",
+    "max_depth": null,
+    "max_features": "sqrt",
+    "max_leaf_nodes": null,
+    "max_samples": null,
+    "min_impurity_decrease": 0.0,
+    "min_samples_leaf": 1,
+    "min_samples_split": 2,
+    "min_weight_fraction_leaf": 0.0,
+    "monotonic_cst": null,
+    "n_estimators": 100,
+    "n_jobs": 1,
+    "oob_score": false,
+    "random_state": 42,
+    "verbose": 0,
+    "warm_start": false
+  },
+  "model_type": "random_forest_classifier",
+  "model_version": "forest",
+  "opsets": {
+    "": 17,
+    "ai.onnx.ml": 1
+  },
+  "output_label": "label",
+  "output_probability": "probabilities",
+  "outputs": [
+    {
+      "name": "label",
+      "shape": [
+        null
+      ],
+      "type": "tensor(int64)"
+    },
+    {
+      "name": "probabilities",
+      "shape": [
+        null,
+        2
+      ],
+      "type": "tensor(float)"
+    }
+  ],
+  "parity": {
+    "absolute_tolerance": 1e-05,
+    "argmax_labels_match": true,
+    "held_max_absolute_error": 5.984306335471423e-07,
+    "labels_match": true,
+    "max_absolute_error": 6.461143493650262e-07,
+    "provider": "CPUExecutionProvider",
+    "relative_tolerance": 0.0,
+    "train_max_absolute_error": 6.461143493650262e-07
+  },
+  "partition_counts": {
+    "held_out": 4,
+    "train": 24
+  },
+  "sha256": {
+    "evaluation.json": "0ea6423df8a0ee77a6a534c27f77e44c54c9489bf53993435e52fbfd3931b8ef",
+    "model.onnx": "f999d0ebfcf630d42f9a085c8fba1152c566824b5c064441c001d567286b1b98"
+  },
+  "split_cutoff": "2026-01-01T00:24:00+00:00",
+  "table": "lake.silver.security_features_1m",
+  "versions": {
+    "numpy": "2.5.5",
+    "onnx": "1.23.2",
+    "onnxruntime": "1.32.0",
+    "pyarrow": "26.0.1",
+    "scikit-learn": "1.9.1",
+    "skl2onnx": "1.20.0"
+  }
+}

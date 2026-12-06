@@ -1,29 +1,32 @@
 import hashlib
 import json
+from pathlib import Path
 from typing import NamedTuple
-from urllib.error import HTTPError
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 from onnxruntime import InferenceSession, SessionOptions
-from pyiceberg.catalog import load_catalog
-from pyiceberg.io.pyarrow import PyArrowFileIO
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
 from sklearn.ensemble import RandomForestClassifier
 
-from saltation_ml.archive import S3Archive, get_object
+from saltation_ml.archive import publish
 from saltation_ml.config import MlConfig
 
 FEATURE_NAMES = ("channel_code", "event_type_code", "payload_len", "is_night_kst")
-TABLE_NAME = "ai_ready.smoke_features"
+TABLE_NAME = "lake.ai_ready.bank_features"
 LABEL_NAME = "label"
 PARITY_TOLERANCE = 1e-4
 
 
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"Invalid JSON constant: {value}")
+ARROW_SCHEMA = pa.schema(
+    [(name, pa.int64()) for name in FEATURE_NAMES[:2]]
+    + [(name, pa.int32()) for name in (*FEATURE_NAMES[2:], LABEL_NAME)]
+)
+SPARK_SCHEMA = [
+    {"name": field.name, "type": "bigint" if field.type == pa.int64() else "int"} for field in ARROW_SCHEMA
+]
 
 
 class VerifiedModel(NamedTuple):
@@ -32,32 +35,51 @@ class VerifiedModel(NamedTuple):
     accuracy: float
 
 
-def load_snapshot(config: MlConfig) -> tuple[int, pa.Table]:
-    s3_properties = {
-        "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
-        "s3.endpoint": config.s3_endpoint,
-        "s3.access-key-id": config.s3_access_key,
-        "s3.secret-access-key": config.s3_secret_key,
-        "s3.region": config.s3_region,
-        "s3.path-style-access": "true",
-    }
-    catalog = load_catalog(
-        "saltation",
-        type="rest",
-        uri=f"{config.lakekeeper_url.rstrip('/')}/catalog",
-        warehouse=config.warehouse,
-        **s3_properties,
-    )
-    table = catalog.load_table(TABLE_NAME)
-    table.io = PyArrowFileIO(s3_properties)
-    snapshot_id = config.snapshot_id
-    if snapshot_id is None:
-        snapshot = table.current_snapshot()
-        if snapshot is None:
-            raise ValueError(f"{TABLE_NAME} has no current snapshot")
-        snapshot_id = snapshot.snapshot_id
-    snapshot_id = int(snapshot_id)
-    return snapshot_id, table.scan(snapshot_id=snapshot_id).to_arrow()
+def load_snapshot(directory: Path) -> tuple[dict, pa.Table]:
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    if not isinstance(manifest, dict) or set(manifest) != {
+        "source_table",
+        "snapshot_id",
+        "row_count",
+        "parts",
+        "schema",
+    }:
+        raise ValueError("Invalid bank snapshot manifest")
+    if (
+        manifest["source_table"] != TABLE_NAME
+        or manifest["schema"] != SPARK_SCHEMA
+        or type(manifest["snapshot_id"]) is not int
+        or not 0 < manifest["snapshot_id"] < 2**63
+        or type(manifest["row_count"]) is not int
+        or manifest["row_count"] <= 0
+    ):
+        raise ValueError("Invalid bank snapshot identity, count or schema")
+    remaining = {path.name for path in directory.glob("*.parquet")}
+    parts = manifest["parts"]
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("Expected a nonempty list of Parquet parts")
+    tables = []
+    for part in parts:
+        if not isinstance(part, dict) or set(part) != {"name", "sha256"}:
+            raise ValueError("Invalid Parquet part record")
+        name = part["name"]
+        if not isinstance(name, str) or name not in remaining:
+            raise ValueError("Missing, duplicate or invalid Parquet part")
+        remaining.remove(name)
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Invalid Parquet file: {name}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != part["sha256"]:
+            raise ValueError(f"Parquet checksum mismatch: {name}")
+        table = pq.read_table(pa.BufferReader(data))
+        if table.schema.names != ARROW_SCHEMA.names or table.schema.types != ARROW_SCHEMA.types:
+            raise ValueError(f"Parquet schema mismatch: {name}")
+        tables.append(table)
+    rows = pa.concat_tables(tables)
+    if remaining or rows.num_rows != manifest["row_count"]:
+        raise ValueError("Parquet inventory or row count mismatch")
+    return manifest, rows
 
 
 def train_and_verify(rows: pa.Table, seed: int) -> VerifiedModel:
@@ -91,85 +113,33 @@ def train_and_verify(rows: pa.Table, seed: int) -> VerifiedModel:
 
 
 def run_smoke(config: MlConfig) -> dict:
-    snapshot_id, rows = load_snapshot(config)
+    manifest, rows = load_snapshot(config.snapshot_dir)
     model = train_and_verify(rows, config.seed)
-    sink = pa.BufferOutputStream()
-    pq.write_table(rows, sink)
-    parquet = sink.getvalue().to_pybytes()
-
-    snapshot_prefix = f"archives/ai_ready/{snapshot_id}"
-    snapshot_archive_key = f"{snapshot_prefix}/smoke_features.parquet"
-    model_prefix = f"models/{config.model_version}"
-    model_key = f"{model_prefix}/model.onnx"
-    metadata_key = f"{model_prefix}/metadata.json"
-    manifest = {
-        "snapshot_id": snapshot_id,
-        "row_count": rows.num_rows,
-        "parquet_sha256": hashlib.sha256(parquet).hexdigest(),
-        "feature_names": FEATURE_NAMES,
-    }
-    model_sha256 = hashlib.sha256(model.onnx).hexdigest()
     metadata = {
         "model_version": config.model_version,
-        "ai_ready_snapshot_id": snapshot_id,
-        "snapshot_archive_key": snapshot_archive_key,
+        "input_manifest": manifest,
         "feature_names": FEATURE_NAMES,
-        "model_sha256": model_sha256,
-        "sha256": model_sha256,
-        "max_abs_diff": model.max_abs_diff,
-        "row_count": rows.num_rows,
+        "seed": config.seed,
+        "evaluation": "Pipeline verification against heuristic labels on the training rows",
         "accuracy": model.accuracy,
+        "max_abs_diff": model.max_abs_diff,
+        "model_sha256": hashlib.sha256(model.onnx).hexdigest(),
     }
-    summary = {**metadata, "model_key": model_key, "metadata_key": metadata_key}
-
-    expected_metadata_json = json.dumps(metadata, sort_keys=True, allow_nan=False)
-
-    def verify_published_metadata(raw: bytes) -> None:
-        try:
-            existing = json.loads(raw, parse_constant=_reject_json_constant)
-        except (ValueError, RecursionError) as error:
-            raise RuntimeError(
-                f"Invalid published metadata for model version {config.model_version}"
-            ) from error
-        if (
-            not isinstance(existing, dict)
-            or json.dumps(existing, sort_keys=True, allow_nan=False) != expected_metadata_json
-        ):
-            raise RuntimeError(
-                f"Model version {config.model_version} is already published with different metadata"
-            )
-
-    published = get_object(config, metadata_key)
-    if published is not None:
-        verify_published_metadata(published)
-        existing_model = get_object(config, model_key)
-        if existing_model is None or hashlib.sha256(existing_model).hexdigest() != model_sha256:
-            raise RuntimeError(f"Model version {config.model_version} has missing or mismatched model bytes")
-
-    archive = S3Archive(config)
-    archive.put(snapshot_archive_key, parquet, "application/vnd.apache.parquet")
-    archive.put_json(f"{snapshot_prefix}/manifest.json", manifest)
-    if published is None:
-        try:
-            archive.put(model_key, model.onnx, "application/octet-stream", if_none_match=True)
-        except HTTPError as error:
-            if error.code not in {409, 412}:
-                raise
-            existing_model = get_object(config, model_key)
-            if existing_model is None or hashlib.sha256(existing_model).hexdigest() != model_sha256:
-                raise RuntimeError(
-                    f"Model version {config.model_version} was concurrently published with different bytes"
-                ) from error
-        try:
-            archive.put_json(metadata_key, metadata, if_none_match=True)
-        except HTTPError as error:
-            if error.code not in {409, 412}:
-                raise
-            existing_meta = get_object(config, metadata_key)
-            if existing_meta is None:
-                raise RuntimeError(
-                    f"Model version {config.model_version} metadata conflict could not be verified"
-                ) from error
-            verify_published_metadata(existing_meta)
-    archive.put_json("models/latest.json", summary)
+    encoded = json.dumps(metadata, sort_keys=True, allow_nan=False).encode()
+    summary = {
+        "model_version": config.model_version,
+        "model_key": f"{config.model_version}/model.onnx",
+        "metadata_key": f"{config.model_version}/metadata.json",
+        "metadata_sha256": hashlib.sha256(encoded).hexdigest(),
+    }
+    checksums = {"model.onnx": metadata["model_sha256"], "metadata.json": summary["metadata_sha256"]}
+    publish(
+        config,
+        {
+            "model.onnx": model.onnx,
+            "metadata.json": encoded,
+            "checksums.json": json.dumps(checksums, sort_keys=True).encode(),
+        },
+        summary,
+    )
     return summary

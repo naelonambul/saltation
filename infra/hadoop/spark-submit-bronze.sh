@@ -17,5 +17,6 @@ exec /opt/spark/bin/spark-submit \
     --conf spark.sql.catalog.lake.type=hadoop \
     --conf spark.sql.catalog.lake.cache-enabled=false \
     --conf "spark.sql.catalog.lake.warehouse=$ICEBERG_WAREHOUSE" \
+    --py-files /opt/saltation/silver_security.py \
     --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0,org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.3 \
     /opt/saltation/bronze_yarn.py "$@"

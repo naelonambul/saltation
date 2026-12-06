@@ -1,0 +1,40 @@
+{
+  "benign_false_positive_rate": 0.0,
+  "confusion": {
+    "fn": 2,
+    "fp": 0,
+    "tn": 1,
+    "tp": 1
+  },
+  "cross_tab": {
+    "attack": {
+      "both": 1,
+      "ml_only": 0,
+      "neither": 1,
+      "snort_only": 1
+    },
+    "benign": {
+      "both": 0,
+      "ml_only": 0,
+      "neither": 1,
+      "snort_only": 0
+    }
+  },
+  "f1": 0.5,
+  "fixture_id": "forest",
+  "label_sha256": "7c3deadb8013fe50975eeef860c7df0abc02f94f6cd2df9677d7778fe827be6d",
+  "label_source": "labels.json",
+  "overlap_note": "The model uses Snort features, so these counts measure overlap.",
+  "overlap_totals": {
+    "both": 1,
+    "ml_only": 0,
+    "neither": 2,
+    "snort_only": 1
+  },
+  "precision": 1.0,
+  "recall": 0.3333333333333333,
+  "support": {
+    "attack": 3,
+    "benign": 1
+  }
+}

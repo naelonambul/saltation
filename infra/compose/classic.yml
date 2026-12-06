@@ -74,6 +74,12 @@ services:
       resourcemanager: {condition: service_healthy}
     command: [/opt/hadoop/bin/yarn, nodemanager]
 
+  ml:
+    profiles: [ml]
+    build: ../../ml
+    image: saltation/ml:local
+    network_mode: none
+
   bronze:
     <<: *hadoop
     profiles: [bronze]
@@ -86,6 +92,7 @@ services:
     volumes:
       - ../hadoop/spark-submit-bronze.sh:/opt/saltation/spark-submit-bronze.sh:ro
       - ../../pipelines/saltation_pipelines/bronze_yarn.py:/opt/saltation/bronze_yarn.py:ro
+      - ../../pipelines/saltation_pipelines/silver_security.py:/opt/saltation/silver_security.py:ro
       - spark_cache:/var/lib/spark
 
 networks:
