@@ -79,10 +79,9 @@ flowchart LR
   end
 
   subgraph Core["Rust 은행 워크스페이스 (axum / tokio)"]
-    PubL["bank :8080 (bank-service)"]:::duneRust
-    BankCore["bank-core RPC :8082 (bank-core)"]:::duneRust
-    MetL["메트릭 :9100\n(job=bank / job=bank-core)"]:::duneRust
-    Relay["트랜잭셔널 아웃박스 릴레이"]:::duneRust
+    PubL["bank :8080 (단일 프로세스: bank-service -> CoreOps -> bank-core)"]:::duneRust
+    MetL["메트릭 :9100 (job=bank)"]:::duneRust
+    Relay["트랜잭셔널 아웃박스 릴레이 (MongoDB + Kafka)"]:::duneRust
   end
 
   subgraph Data["데이터 및 정답 저장소"]
@@ -92,7 +91,7 @@ flowchart LR
   end
 
   subgraph Obs["관측 스택 (Observability)"]
-    Alloy["Grafana Alloy\n(job=bank & job=bank-core 로그 수집)"]:::duneBlue
+    Alloy["Grafana Alloy\n(job=bank + Snort 경보 분기)"]:::duneBlue
     Loki[("Loki")]:::duneBlue
     Prom[("Prometheus")]:::duneBlue
     Grafana["Grafana :3000"]:::duneBlue
@@ -106,7 +105,6 @@ flowchart LR
   Gen -->|HTTP + X-Sim-Token| PubL
   Gen -->|HTTP 전송 전 저널 및 라벨 기록| MongoTruth
   PubL --> Oracle
-  PubL --> BankCore --> Oracle
   Oracle -->|500건 단위 배치| Relay
   Relay -->|배치 삽입| MongoLogs
   Core -->|JSON 라인 로그| Alloy --> Loki --> Grafana
@@ -115,13 +113,12 @@ flowchart LR
 
 ### 리스너 및 네트워크 경계
 
-은행 클라이언트와 생성기는 단일 서비스 포트(`bank :8080`)를 공유합니다. Service 역할(`bank-service`)은 원장 변경과 Core 소유 연산을 내부 RPC(`bank-core :8082`)로 위임합니다. Compose에서는 `SALTATION_CORE_RPC_TOKEN`과 `SALTATION_CORE_PRODUCT_SIGNING_KEY`가 `:?` 보간으로 필수 지정되어 미설정 또는 빈 문자열이면 컨테이너 기동 전에 즉시 실패하며, 분리 역할 런타임에서는 `/healthz`가 프로세스 생존성(`200`)을 응답하는 반면 Core `/core/v1/healthz`(`X-Core-Token` 인증)와 Service `/readyz`는 `SALTATION_CORE_PRODUCT_SIGNING_KEY` 누락·공백 시 `503`으로 Fail-Closed 응답합니다.
+은행 클라이언트와 생성기는 단일 통합 `bank` 프로세스(`:8080`)를 공유합니다. `bank-service`는 내부 HTTP 홉 없이 타입드 `CoreOps` 트레이트(`LocalCoreOps`)로 `bank-core`를 인프로세스 호출하면서 컴파일 타임 크레이트 경계를 유지합니다. Compose에서는 `SALTATION_CORE_PRODUCT_SIGNING_KEY`가 `:?` 보간으로 필수 지정되며, `/healthz`는 프로세스 생존성(`200`), `/readyz`는 Oracle 연결(`SELECT 1 FROM DUAL`)과 서명 키 유효성을 검사해 실패 시 `503`으로 Fail-Closed 응답합니다.
 
 | 리스너 | 포트 / 호출 용도 네트워크 | 라우트 | 컨텍스트 처리 |
 |---|---|---|---|
-| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth/2.0/**`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | 유효한 `X-Sim-Token`이 있는 요청만 생성기 트래픽으로 기록합니다. 내부 제어에는 `X-Internal-Token`이 필요하며 `/core/v1/**`는 `:8080`에 노출되지 않습니다(`404`). |
-| **bank-core** (`SALTATION_ROLE=core`) | `:8082` (`core_rpc`) | `/core/v1/**` | 내부망 전용, `X-Core-Token` 인증 및 `SALTATION_CORE_PRODUCT_SIGNING_KEY` 기반 서명 상품 이동 검증 |
-| **Metrics** | `bank:9100` (`obs`, 루프백 `127.0.0.1:9100`), `bank-core:9100` (`obs`, 비공개) | `/metrics` | Prometheus가 `job="bank"`와 `job="bank-core"`로 분리 수집하며, Alloy도 `/var/log/saltation/app*.log`(`job="bank"`)와 `/var/log/saltation/core/app*.log`(`job="bank-core"`)를 분리 수집합니다. |
+| **bank** | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth/2.0/**`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | 유효한 `X-Sim-Token`이 있는 요청만 생성기 트래픽으로 기록합니다. 내부 제어에는 `X-Internal-Token`이 필요합니다. |
+| **Metrics** | `bank:9100` (`obs`, 루프백 `127.0.0.1:9100`) | `/metrics` | Prometheus가 `job="bank"`로 수집하며, Alloy가 `/var/log/saltation/app*.log`(`job="bank"`)를 수집합니다. |
 
 ---
 
@@ -254,18 +251,18 @@ saltation/
 ├── bank/                      # Rust 5-크레이트 Cargo 워크스페이스 (axum, tokio, oracledb, mongodb)
 │   ├── migrations/            # 번호순 Plain SQL Oracle 마이그레이션 (0001..0031)
 │   ├── crates/
-│   │   ├── common/            # bank-common: Oracle 풀, sql_stmt!, 인증, 텔레메트리, Core RPC DTO
-│   │   ├── core/              # bank-core: 사설 Core RPC, 원장, 시계/롤오버, outbox_relay, daily_close
+│   │   ├── common/            # bank-common: Oracle 풀, sql_stmt!, 인증, 텔레메트리, 타입드 CoreOps DTO
+│   │   ├── core/              # bank-core: 인프로세스 LocalCoreOps, 원장, 시계/롤오버, outbox_relay, daily_close
 │   │   ├── service/           # bank-service: 공개 HTTP 라우터, MyData 읽기 모델, 상품 오케스트레이션
 │   │   └── saltation-ids/     # 순수 Rust ONNX RandomForest 스코어러 & FDS-IDS 상관분석
-│   ├── src/                   # Role::All / Role::Core / Role::Service 조립 바이너리
+│   ├── src/                   # 단일 프로세스 `bank` 조립 바이너리 (bank-service + bank-core)
 │   └── tests/                 # 계약, 세션 풀, SQL 실행 계획, Oracle 통합 테스트
 ├── generator/                 # Rust 합성 트래픽, 사기(A-G), MyData(M1-M4) 생성기
 ├── pipelines/                 # Classic Spark/YARN DataFrame Bronze·Silver 잡 (은행 + 보안)
 ├── ml/                        # 오프라인 Parquet→ONNX RandomForest 베이스라인 (fds-baseline, ids-baseline)
 ├── web/                       # TypeScript + React 워크스페이스 (pnpm: apps/mobile, packages/api-client)
 ├── infra/                     # 컨테이너 및 런타임 설정
-│   ├── compose/               # Compose 스택 (classic.yml + security.yml 기본; rust-platform.yml 선택)
+│   ├── compose/               # Compose 스택 (classic.yml + security.yml)
 │   ├── security/              # Snort 3 패시브 NIDS 설정 (`snort.lua`, `rules/local.rules`)
 │   ├── oracle/                # Oracle 19c EE (19.19) 이미지 빌드, 초기화 SQL, 스모크
 │   ├── mongo/                 # MongoDB 초기화 스크립트 (bank_logs, truth 분리)
@@ -315,7 +312,7 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | `ORACLE_PUBLISH`로 설정 (기본값 `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | `MONGO_PUBLISH`로 설정 (기본값 `127.0.0.1:27017`) |
 
-`bank-core` RPC(`:8082`), `bank-core` 메트릭(`:9100`), Loki, Prometheus는 내부 Docker 네트워크에서만 접근할 수 있습니다.
+Loki와 Prometheus는 내부 Docker 네트워크에서만 접근할 수 있습니다.
 
 ### 3. 데이터 시딩 및 생성기 실행
 
@@ -346,9 +343,9 @@ python3 scripts/repo.py verify --change <id> --full
 | 그룹 | 체크 ID | 실행 명령 | 범위 |
 |---|---|---|---|
 | `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC 게이트, 경로 라우팅, 신규 주석 금지 래칫 |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust 포맷팅, Clippy, `bank-service` 의존성 경계(`cargo tree`), 단위/계약/부하테스트 검증(`lld` + `debug = "line-tables-only"`; 호스티드 `rust` 잡은 `CARGO_BUILD_JOBS=4` 전달, 기본 `1`) |
+| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust 포맷팅, Clippy, `bank-service` 의존성 경계(`cargo tree`), 단위/계약/`saltation-ids` 번들/부하테스트 검증(`lld` + `debug = "line-tables-only"`; 호스티드 `rust` 잡은 `CARGO_BUILD_JOBS=4` 전달, 기본 `1`) |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript 타입 검사, Vitest 테스트, SPA 빌드 |
-| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | 관측/보관 주기, 이벤트 계약, 보안 부정 테스트, Compose 예산, 레이크하우스 부트스트랩, 파이프라인·ML 검증 |
+| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | 관측/보관 주기, 이벤트 계약, 보안 부정 테스트, Compose 예산, 파이프라인·ML 검증 |
 | `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose 설정·예산 검증 및 백필·라이브·`mydata-tier1`/`2`·`observability`·`browser-dates`를 단일 Oracle 수명 주기로 검증 |
 
 재사용 가능한 `saltation-it` 테스트 데이터베이스에 대해 개별 통합 스위트만 실행할 수도 있습니다.
@@ -375,7 +372,7 @@ scripts/dev/it-oracle.sh e2e
 | **5** | **어드민 인터페이스 (API 서버)** | 분석가 로그인(`/admin/v1/login`) 및 F-39 조회용 읽기 전용 엔드포인트 | **Merged** (`#19`) |
 | **6** | **생성기 시나리오** | 페르소나, 시나리오 **A~G**, Lookalikes, 크래시 복구 저널 및 양방향 주체 라벨, 백필 시계 및 아웃박스 히스테리시스, 실행 매니페스트 | **Merged** (`#20`) |
 | **—** | **드라이버 및 Oracle 튜닝** | 순수 Rust `oracledb` 드라이버 및 FIFO 세션 풀(`#13`), KST 브라우저 날짜 처리(`#12`), 테스트 속도 개선(`#14`, `#21`), Oracle SQL/인덱스 튜닝(`#15`, `#17`, `#22`) | **Merged** |
-| **—** | **MyData Tier 1/2 및 코어 분리 후 고도화** | MyData 상품 도메인 및 M1–M4 생성기 시나리오(`#110` 및 선행 기능 PR); 영속 상품 오퍼레이션 복구, 4-크레이트 `bank` 워크스페이스 분할, 재개 가능한 `generator-mydata`, 타입화된 MyData `READ ONLY` 스냅샷, CI 빌드·하니스 최적화, 서명 키 Fail-Closed 준비성 검사 및 `bank`/`bank-core` 텔레메트리 분리(`#111`–`#121`) | **Merged** |
+| **—** | **MyData, IDS 파이프라인 및 MLOps 단순화** | MyData Tier 1/2 도메인 및 M1–M4 생성기 시나리오(`#110`–`#121`); Snort 3 패시브 IDS + Classic Spark/YARN Bronze/Silver + `saltation-ids` ONNX 스코어러(`#135`–`#136`); 선택적 Rust 플랫폼 퇴역, `bank-core` 내부 HTTP RPC 제거 및 단일 프로세스 모듈러 모놀리스 통합, `generator`/`loadtest` MLOps 집중 축소(`#137`–`#139`) | **Merged** |
 | **7** | **웹 UI** | Stage 1 이후 F-38 모바일 화면(비밀번호 재설정, 수취인, 이체 내 수취인 조회, 상품, 정기예금, 대출) 및 F-39 분석가 어드민 웹 앱 | **Up Next** |
 | **8** | **운영 (Operations)** | Cloudflare Tunnel 노출 및 부정 테스트, Grafana 대시보드, 보관 주기, N-1..N-3 부하 테스트, 365일 백필 + 24시간 라이브 실행 | **Planned** |
 
