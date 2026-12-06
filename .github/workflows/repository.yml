@@ -2,7 +2,7 @@ name: repository
 
 on:
   pull_request:
-    # `edited` re-runs routing when the PR body's Change-ID changes.
+    # `edited` re-runs routing when the PR body changes.
     types: [opened, reopened, synchronize, edited, ready_for_review]
   push:
     branches: [main]
@@ -16,51 +16,16 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # PR: judged against the PR base, identified by the PR body's Change-ID.
-  # main: no active change. Branch-name inference is off in CI.
-  REPO_ARGS: >-
-    --ci --branch=
-    ${{ github.event_name == 'pull_request' && format('--pr-body /tmp/pr-body.md --base {0} --head HEAD', github.event.pull_request.base.sha) || '' }}
-  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
   ROUTE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
   ROUTE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-  ROUTE_TRUSTED: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected) }}
+  ROUTE_TRUSTED: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
 
 jobs:
-  # Runs the control-plane check directly, so its verdict does not depend on repo.py.
-  control-plane-tests:
+  guardrails:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.14"
-      - run: python3 scripts/tests/run.py
-
-  oracle-disclosure:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.14"
-      - name: Write PR body
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
-      - run: python3 scripts/ops/check_policy_rules.py --oracle-disclosure-only --pr-body /tmp/pr-body.md
-
-  text-policy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    outputs:
+      verification_mode: ${{ steps.verification-route.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -68,27 +33,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
-          python-version: "3.13"
-      - run: python3 scripts/policy.py
-
-  status:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      verification_mode: ${{ steps.verification-route.outputs.mode }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # the diff against the PR base needs history
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
           python-version: "3.14"
-      - name: Write PR body
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
       - name: Select verification mode
         id: verification-route
         run: |
@@ -98,22 +43,47 @@ jobs:
           mode=full
           if [ "$ROUTE_TRUSTED" = true ] &&
              [[ "$ROUTE_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
-             git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py scripts/repo.py | tar -xf - -C "$route_dir" &&
+             git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py | tar -xf - -C "$route_dir" &&
              decision=$(python3 -Es "$route_dir/scripts/oracle_pr_route.py" --event "$GITHUB_EVENT_NAME" \
-               --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA" --pr-body /tmp/pr-body.md) &&
-             [ "$decision" = docs-only-v1 ]; then
+               --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA") &&
+             [ "$decision" = docs-only-v2 ]; then
             mode=docs-only
           fi
           printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
-      - name: Verify status with base repo.py
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+      - name: Resolve comparison base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          base="$PUSH_BASE"
+          if [[ "$EVENT" == pull_request ]]; then
+            base="$PR_BASE"
+          elif [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+          fi
+          if [[ -z "$base" ]] || ! git cat-file -e "$base^{tree}"; then
+            echo "Unavailable comparison base '$base'" >&2
+            exit 1
+          fi
+          echo "BASE=$base" >> "$GITHUB_ENV"
+      - name: Write PR body
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
+      - run: python3 scripts/ops/check_policy_rules.py --pr-body /tmp/pr-body.md
+      - run: python3 scripts/policy.py
+      - run: python3 scripts/comment_ratchet.py --base "$BASE"
+      - name: Run repository tests
         run: |
           set -o pipefail
-          base_dir=$(mktemp -d)
-          trap 'rm -rf "$base_dir"' EXIT
-          git archive "$PR_BASE_SHA" scripts/repo.py | tar -xf - -C "$base_dir"
-          python3 -Es "$base_dir/scripts/repo.py" status $REPO_ARGS
-      - run: python3 scripts/repo.py status $REPO_ARGS
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py' 2>&1 | tee "$report"
+          if ! awk '/^Ran [0-9]+ tests? in / { ran = $2 > 0; ok = 0 } /^OK( \(|$)/ { ok = ran } END { exit !(ran && ok) }' "$report"; then
+            echo 'unittest ended without a successful, nonempty summary' >&2
+            exit 1
+          fi
 
   # Fails a pull request not authored by the agent identity. An unset
   # AGENT_LOGIN passes with a notice; see docs/host-setup.md.
@@ -140,93 +110,93 @@ jobs:
           fi
           echo "identity: $PR_AUTHOR"
 
-  # Check group `rust` (checks.json); each check runs in a container.
   rust:
-    needs: status
+    needs: guardrails
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
       CARGO_BUILD_JOBS: "1"
     steps:
       - name: Record documentation-only result
-        if: needs.status.outputs.verification_mode == 'docs-only'
+        if: needs.guardrails.outputs.verification_mode == 'docs-only'
         run: echo 'Rust checks are not applicable (documentation-only)'
-      - if: needs.status.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: needs.status.outputs.verification_mode != 'docs-only'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.14"
-      - name: Write PR body
-        if: github.event_name == 'pull_request' && needs.status.outputs.verification_mode != 'docs-only'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
-      - if: needs.status.outputs.verification_mode != 'docs-only'
-        run: python3 scripts/repo.py verify $REPO_ARGS --full --group rust
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-rust.sh fmt
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-rust.sh clippy
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-rust.sh test
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-generator.sh lint
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-generator.sh test
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-loadtest.sh lint
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-loadtest.sh test
 
-  # Check group `web` (checks.json); each check runs in a container.
   web:
-    needs: status
+    needs: guardrails
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Record documentation-only result
-        if: needs.status.outputs.verification_mode == 'docs-only'
+        if: needs.guardrails.outputs.verification_mode == 'docs-only'
         run: echo 'Web checks are not applicable (documentation-only)'
-      - if: needs.status.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: needs.status.outputs.verification_mode != 'docs-only'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.14"
-      - name: Write PR body
-        if: github.event_name == 'pull_request' && needs.status.outputs.verification_mode != 'docs-only'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
-      - if: needs.status.outputs.verification_mode != 'docs-only'
-        run: python3 scripts/repo.py verify $REPO_ARGS --full --group web
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-web.sh lint
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-web.sh typecheck
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-web.sh test
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-web.sh build
 
-  # Check group `python` (checks.json); each check runs in a container.
   python:
-    needs: status
+    needs: guardrails
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Record documentation-only result
-        if: needs.status.outputs.verification_mode == 'docs-only'
+        if: needs.guardrails.outputs.verification_mode == 'docs-only'
         run: echo 'Python checks are not applicable (documentation-only)'
-      - if: needs.status.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: needs.status.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
-      - name: Write PR body
-        if: github.event_name == 'pull_request' && needs.status.outputs.verification_mode != 'docs-only'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
-      - if: needs.status.outputs.verification_mode != 'docs-only'
-        run: python3 scripts/repo.py verify $REPO_ARGS --full --group python
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: python3 -m unittest -v scripts/ops/test_retention.py scripts/ops/test_event_contracts.py scripts/ops/test_security_negative.py scripts/ops/test_compose_budget.py scripts/ops/test_policy_rules.py
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-pipelines.sh lint
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-pipelines.sh test
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-ml.sh lint
+      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        run: scripts/dev/ci-ml.sh test
 
   # Allocate the self-hosted Mac mini Oracle runner only when the Oracle check group applies and trusted gates pass.
   oracle:
-    needs: [status, identity, control-plane-tests]
-    runs-on: ${{ fromJSON(needs.status.outputs.verification_mode == 'docs-only' && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]') }}
+    needs: [guardrails, identity]
+    runs-on: ${{ fromJSON(needs.guardrails.outputs.verification_mode == 'docs-only' && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]') }}
     timeout-minutes: 120
     env:
-      ORACLE_MODE: ${{ needs.status.outputs.verification_mode == 'docs-only' && 'docs-only' || 'full' }}
+      ORACLE_MODE: ${{ needs.guardrails.outputs.verification_mode == 'docs-only' && 'docs-only' || 'full' }}
       CARGO_BUILD_JOBS: "1"
       DOCKER_CONTEXT: colima
     steps:
@@ -245,30 +215,36 @@ jobs:
           test -x /opt/homebrew/opt/coreutils/libexec/gnubin/timeout
           python3 --version
           printf '%s\n' /opt/homebrew/opt/coreutils/libexec/gnubin >> "$GITHUB_PATH"
-      - name: Write PR body
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
       - name: Confirm documentation-only decision
         if: env.ORACLE_MODE == 'docs-only'
         run: |
           set -o pipefail
           route_dir=$(mktemp -d)
           trap 'rm -rf "$route_dir"' EXIT
-          git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py scripts/repo.py | tar -xf - -C "$route_dir"
+          test "$ROUTE_TRUSTED" = true
+          git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py | tar -xf - -C "$route_dir"
           mode=$(python3 -Es "$route_dir/scripts/oracle_pr_route.py" --event "$GITHUB_EVENT_NAME" \
-            --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA" --pr-body /tmp/pr-body.md)
-          test "$mode" = docs-only-v1
+            --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA")
+          test "$mode" = docs-only-v2
           echo 'Oracle integration: not applicable (documentation-only)'
       - if: env.ORACLE_MODE == 'full'
-        run: python3 scripts/repo.py verify $REPO_ARGS --full --group oracle
+        timeout-minutes: 2
+        run: docker compose -f infra/compose/compose.yml --env-file infra/compose/.env.example --profile local --profile tools config -q
+      - if: env.ORACLE_MODE == 'full'
+        timeout-minutes: 2
+        run: scripts/dev/check-classic-compose.sh
+      - if: env.ORACLE_MODE == 'full'
+        timeout-minutes: 2
+        run: python3 scripts/ops/check_compose_budget.py static --classic
+      - if: env.ORACLE_MODE == 'full'
+        timeout-minutes: 90
+        run: scripts/dev/it-oracle.sh all-with-browser-dates
 
   # The one status check to require. Every job above must end in success;
   # skipped, cancelled, or failed jobs all fail the summary.
   summary:
     if: always()
-    needs: [text-policy, control-plane-tests, oracle-disclosure, status, identity, rust, web, python, oracle]
+    needs: [guardrails, identity, rust, web, python, oracle]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

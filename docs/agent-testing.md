@@ -6,7 +6,7 @@ Use Git, Bash, Python 3.12 and Docker with Compose and Buildx. Oracle checks als
 
 ## Reserve a disposable project
 
-Run this setup before any Oracle command, including `repo.py verify --full`, and keep using the same Bash session. The default integration project `saltation-it` reuses data and can reset schemas or recreate volumes. The setup below reserves a fresh project. The launcher generates its own credentials and allocates loopback ports.
+Run this setup before any Oracle command and keep using the same Bash session. The default integration project `saltation-it` reuses data and can reset schemas or recreate volumes. The setup below reserves a fresh project. The launcher generates its own credentials and allocates loopback ports.
 
 ```bash
 mkdir -p .evidence || exit 1
@@ -38,7 +38,7 @@ unset SALTATION_IT_DIR
 | Transfer contracts or recorded outcomes | `scripts/dev/it-oracle.sh migrations`, then invoke the same script with `transfers` or `outcomes` | The migration and selected test assertions pass. Supply one target per invocation. |
 | Scenario records across Oracle, `bank_logs`, and `truth` | `scripts/dev/it-oracle.sh generator-scenarios` | A bounded A–D fixture drives the bank over HTTP and the verifier prints `test generator_scenarios_proof ... ok`. |
 | Switch to live mode and recover after an interrupted handoff | `scripts/dev/it-oracle.sh generator-lifecycle` | The bounded fixture and `test generator_lifecycle_proof ... ok` both succeed. |
-| Every registered check | `python3 scripts/repo.py verify --full` (add `--change <id>` for an approved change) | Inspect `.evidence/<run>/evidence.json` for a complete passing run. `oracle-integration` runs `all-with-browser-dates` (including the browser date check in the same Oracle/Mongo lifetime). |
+| Full verification | Run the native commands in the [repository workflow](../.github/workflows/repository.yml), or inspect its `summary` in CI. | The full Oracle job runs `all-with-browser-dates` in one Oracle/Mongo lifetime. |
 
 For a documentation-only PR, open the `oracle` job in GitHub Actions and look for `Oracle integration: not applicable (documentation-only)`. A passing `summary` confirms the required PR checks. To report an Oracle runtime result, cite a passing Oracle integration step or local verifier output. See [the CI policy](host-setup.md#protect-main-with-a-ruleset).
 

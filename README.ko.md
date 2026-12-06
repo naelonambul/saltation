@@ -269,12 +269,11 @@ saltation/
 │   ├── nginx/                 # 정적 SPA 서버 설정
 │   ├── lab/                   # 네이티브 x86-64 VMware + Ansible 플레이북
 │   └── observability/         # Alloy v1.10.1 (은행 + Snort 분기), Loki, Prometheus, Grafana 대시보드
-├── changes/                   # SDLC 변경 패킷 (change.json, intent.md, spec.md, plan.md)
-├── scripts/                   # 컨트롤 플레인 (repo.py, hooks/guard.py), 운영 검사, CI 러너
+├── scripts/                   # 저장소 정책, 운영 검사, CI 스크립트
 ├── docs/                      # 참고 문서 (dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # 제품 베이스라인: 문제 정의, 목표, 제약 조건, 성공 기준
 ├── spec.md                    # 제품 베이스라인: 기능 및 비기능 요구사항 명세
-└── checks.json                # 파일 경로 및 그룹별로 라우팅되는 검증 체크 레지스트리
+└── DECISIONS.md                # 주요 제품 및 아키텍처 결정
 ```
 
 ---
@@ -334,19 +333,7 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 
 새로 클론한 뒤 API와 생성기를 검증하려면 [에이전트용 테스트 가이드](docs/agent-testing.md)를 참고하세요.
 
-체크 목록은 [`checks.json`](checks.json)에 등록되어 있으며 변경된 파일 경로에 따라 라우팅됩니다. 전체 체크 실행:
-
-```sh
-python3 scripts/repo.py verify --change <id> --full
-```
-
-| 그룹 | 체크 ID | 실행 명령 | 범위 |
-|---|---|---|---|
-| `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC 게이트, 경로 라우팅, 신규 주석 금지 래칫 |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust 포맷팅, Clippy, `bank-service` 의존성 경계(`cargo tree`), 단위/계약/`saltation-ids` 번들/부하테스트 검증(`lld` + `debug = "line-tables-only"`; 호스티드 `rust` 잡은 `CARGO_BUILD_JOBS=4` 전달, 기본 `1`) |
-| `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript 타입 검사, Vitest 테스트, SPA 빌드 |
-| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | 관측/보관 주기, 이벤트 계약, 보안 부정 테스트, Compose 예산, 파이프라인·ML 검증 |
-| `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose 설정·예산 검증 및 백필·라이브·`mydata-tier1`/`2`·`observability`·`browser-dates`를 단일 Oracle 수명 주기로 검증 |
+[repository 워크플로우](.github/workflows/repository.yml)에서 전체 검증 명령을 확인하고 로컬에서 직접 실행할 수 있습니다. 신뢰할 수 있는 기준 커밋에서 문서 전용으로 판정한 경우 제품 검사만 생략합니다. 텍스트 정책, 신규 Python 주석 검사, 저장소 단위 테스트, Rust 경계와 Oracle 공개 정책은 계속 검증합니다.
 
 재사용 가능한 `saltation-it` 테스트 데이터베이스에 대해 개별 통합 스위트만 실행할 수도 있습니다.
 
@@ -378,23 +365,9 @@ scripts/dev/it-oracle.sh e2e
 
 ---
 
-## SDLC 컨트롤 플레인
+## 개발 워크플로우
 
-이 저장소는 아티팩트 중심 개발 워크플로우를 코드로 강제합니다([`changes/README.md`](changes/README.md)).
-
-```text
-idea
-  -> changes/<id>/  (intent.md -> spec.md -> plan.md 순서로 다이제스트 바인딩 승인)
-  -> write_scope 내부에서 구현 및 검증
-  -> 승인된 intent/spec을 루트 베이스라인에 반영
-  -> Pull Request (Change-ID: <id>) -> CI summary 체크 -> 오너 리뷰 및 Squash Merge
-```
-
-- **베이스라인 및 변경 패킷**: 루트 [`intent.md`](intent.md)와 [`spec.md`](spec.md)가 현재 베이스라인이며, 모든 변경은 `changes/<id>/`(`change.json`, `plan.md`, 필요 시 `intent.md`/`spec.md`) 패킷에서 진행합니다.
-- **규칙 강제 계층**:
-  1. **하드 게이트**: `python3 scripts/repo.py status`와 `python3 scripts/repo.py verify`가 단계 순서, 최신성, 승인, `write_scope`를 검증하며 CI `summary` 잡이 이를 강제합니다.
-  2. **세션 내 가드**: [`scripts/hooks/guard.py`](scripts/hooks/README.md)가 루트 베이스라인, 머지된 패킷, 승인 기록의 직접 수정을 차단합니다.
-  3. **지침 및 스킬**: [`AGENTS.md`](AGENTS.md), [`REVIEW.md`](REVIEW.md), [`.agents/skills/`](.agents/skills).
+오너와 변경 범위 및 검증 계획을 합의합니다. 제품 요구사항이 바뀌면 루트의 [intent.md](intent.md)와 [spec.md](spec.md)를 갱신하고, 주요 결정은 [DECISIONS.md](DECISIONS.md)에 기록합니다. PR에 검증 근거와 롤백 절차를 남깁니다. CI의 `summary` 통과 후 오너가 검토하고 스쿼시 머지합니다. [작업 지침](AGENTS.md)과 [리뷰 정책](REVIEW.md)을 따릅니다.
 
 ---
 

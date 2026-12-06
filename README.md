@@ -271,12 +271,11 @@ saltation/
 │   ├── nginx/                 # Static SPA server config
 │   ├── lab/                   # Native x86-64 VMware + Ansible playbooks
 │   └── observability/         # Alloy v1.10.1 (bank + Snort split), Loki, Prometheus, Grafana dashboards
-├── changes/                   # SDLC change packets (change.json, intent.md, spec.md, plan.md)
-├── scripts/                   # Control plane (repo.py, hooks/guard.py), ops checks, CI runners
+├── scripts/                   # Repository policy, ops checks, CI runners
 ├── docs/                      # Reference docs (dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # Product baseline: problem, outcomes, constraints, success criteria
 ├── spec.md                    # Product baseline: functional & non-functional specification
-└── checks.json                # Registered verification checks routed by path and group
+└── DECISIONS.md                # Material product and architecture decisions
 ```
 
 ---
@@ -338,19 +337,7 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 
 For an API-first walkthrough from a fresh clone, see the [agent testing guide](docs/agent-testing.md).
 
-Checks are registered in [`checks.json`](checks.json) and routed by changed paths. Run all checks with:
-
-```sh
-python3 scripts/repo.py verify --change <id> --full
-```
-
-| Group | Check IDs | Command | Scope |
-|---|---|---|---|
-| `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC gates, path routing, and zero-new-comment ratchet |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust formatting, Clippy, `bank-service` dependency boundary (`cargo tree`), unit/contract/`saltation-ids` bundle/loadtest checks (`lld` + `debug = "line-tables-only"`; hosted `rust` job passes `CARGO_BUILD_JOBS=4`, default `1`) |
-| `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript type checking, Vitest tests, and SPA build |
-| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | Observability/retention, event contracts, security negative tests, Compose budgets, pipelines, and ML checks |
-| `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose config/budget validation plus end-to-end Oracle 19c + MongoDB integration (including `mydata-tier1`/`2`, `observability`, and `browser-dates` in one Oracle lifetime) |
+Run the native commands listed in the [repository workflow](.github/workflows/repository.yml). When the trusted base classifies a change as documentation-only, CI omits the product checks and still runs text policy, the Python comment ratchet, repository tests, Rust boundary checks, and Oracle disclosure checks.
 
 To run an individual integration suite against the reusable `saltation-it` test database:
 
@@ -382,23 +369,9 @@ Delivery follows the stages in [`spec.md` § Delivery](spec.md). **Stages 1–6 
 
 ---
 
-## SDLC Control Plane
+## Development workflow
 
-The repository enforces an artifact-driven development workflow ([`changes/README.md`](changes/README.md)):
-
-```text
-idea
-  -> changes/<id>/  (intent.md -> spec.md -> plan.md, approved in order via digest-bound claims)
-  -> implementation + verification inside write_scope
-  -> copy accepted intent/spec to the root baseline
-  -> pull request (Change-ID: <id>) -> CI summary check -> owner review & squash merge
-```
-
-- **Baseline & Packets**: Root [`intent.md`](intent.md) and [`spec.md`](spec.md) hold the current baseline. Each change is tracked in `changes/<id>/` (`change.json`, `plan.md`, and optional `intent.md` / `spec.md`).
-- **Enforcement Layers**:
-  1. **Hard Gate**: `python3 scripts/repo.py status` and `python3 scripts/repo.py verify` validate stage order, artifact freshness, approvals, and `write_scope`, enforced in CI by the `summary` job.
-  2. **In-Session Guard**: [`scripts/hooks/guard.py`](scripts/hooks/README.md) blocks direct edits to the root baseline, merged packets, and approvals.
-  3. **Instructions & Skills**: [`AGENTS.md`](AGENTS.md), [`REVIEW.md`](REVIEW.md), and [`.agents/skills/`](.agents/skills).
+Agree with the owner on scope and verification. Update root [intent.md](intent.md) and [spec.md](spec.md) when requirements change, and record material choices in [DECISIONS.md](DECISIONS.md). Include verification evidence and rollback steps in the pull request. The owner reviews and squash-merges after CI `summary` passes. Follow the [repository instructions](AGENTS.md) and [review policy](REVIEW.md).
 
 ---
 

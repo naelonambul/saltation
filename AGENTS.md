@@ -8,4 +8,6 @@ Choose the smallest change and native toolchain that meet the approved need. Do 
 
 Use independent review for material security, persistence, concurrency, public-interface or verification changes. The owner decides product ambiguity, acceptable residual risk and merge authorization; local checks cannot authenticate that decision.
 
-For completion, run `python3 scripts/oracle_pr_route.py --local-change <id>` and use `repo.py verify --full` unless the route is `docs-only`. Report the route and verification result.
+Before implementation, present the intended change, affected files, verification and material risks to the owner. Proceed on agreement. Return to the owner if the scope or an approved decision materially changes.
+
+For completion, report the route from `python3 scripts/oracle_pr_route.py --local-change <id>` and the verification results. Run the applicable native checks in the [repository workflow](.github/workflows/repository.yml). Follow the [Oracle OTN disclosure rule](REVIEW.md#performance-and-resource-claims).

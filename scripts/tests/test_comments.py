@@ -1,96 +1,81 @@
-from __future__ import annotations
-
-import ast
-import io
+import os
 import subprocess
-import tokenize
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[2]
-SHEBANG = "#!/usr/bin/env python3"
-INSTEAD = "delete it; put a durable fact in a test, a name, an assertion message, or scripts/README.md"
+
+SCRIPT = Path(__file__).resolve().parents[1] / "comment_ratchet.py"
 
 
-def findings(path: str, text: str, executable: bool) -> list[str]:
-    try:
-        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
-        tree = ast.parse(text)
-    except (SyntaxError, tokenize.TokenError) as exc:
-        return [f"{path}: cannot be checked for comments: {exc}"]
-    found = []
-    for token in tokens:
-        if token.type != tokenize.COMMENT:
-            continue
-        line = token.start[0]
-        if line == 1 and token.start[1] == 0 and token.string == SHEBANG and executable:
-            continue
-        what = "shebang on a file that is not mode 100755" if line == 1 and token.string.startswith("#!") else "comment"
-        found.append((line, what))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            found.append((node.lineno, "docstring or bare string statement"))
-    return [f"{path}:{line}: {what}; {INSTEAD}" for line, what in sorted(found)]
+class CommentRatchetTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.git("init", "-q")
+        self.file = self.root / "scripts/main.py"
+        self.file.parent.mkdir()
+        self.file.write_text("# existing\nx = 1\n", encoding="utf-8")
+        self.git("add", ".")
+        self.base = self.git("write-tree")
 
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
 
-def owned_python() -> list[tuple[str, bool]]:
-    out = subprocess.run(
-        ["git", "ls-files", "-s", "--", "scripts/*.py"], cwd=PROJECT, capture_output=True, text=True, check=True
-    ).stdout
-    files = []
-    for line in out.splitlines():
-        meta, path = line.split("\t", 1)
-        files.append((path, meta.split()[0] == "100755"))
-    return files
+    def check(self, clean=True, finding=None, base=None):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--root", str(self.root), "--base", base or self.base],
+            capture_output=True, text=True,
+        )
+        output = result.stdout + result.stderr
+        self.assertTrue(SCRIPT.is_file(), str(SCRIPT))
+        self.assertEqual(result.returncode == 0, clean, output)
+        if finding:
+            self.assertIn(finding, output)
 
+    def test_existing_comment_in_single_file(self):
+        self.file.write_text("# existing\nx = 2\n")
+        self.check()
 
-class OwnedPythonHasNoComments(unittest.TestCase):
-    def test_every_owned_python_file_is_comment_free(self):
-        files = owned_python()
-        self.assertGreaterEqual(len(files), 10, f"expected the scripts/ Python files, git listed {files}")
-        found = []
-        for path, executable in files:
-            found += findings(path, (PROJECT / path).read_text(), executable)
-        self.assertEqual(found, [], "\n" + "\n".join(found))
+    def test_inline_comment(self):
+        self.file.write_text("# existing\nx = 2  # added\n")
+        self.check(False, "scripts/main.py:2:")
 
+    def test_multiline_docstring(self):
+        self.file.write_text('"""first\nlast"""\n')
+        self.git("add", ".")
+        self.base = self.git("write-tree")
+        self.file.write_text('"""first\nadded\nlast"""\n')
+        self.check(False, "scripts/main.py:2:")
 
-class Rule(unittest.TestCase):
-    def check(self, text, executable=False):
-        return findings("f.py", text, executable)
+    def test_hash_in_literal(self):
+        self.file.write_text('x = "#"\n')
+        self.check()
 
-    def test_a_hash_comment_is_found(self):
-        self.assertEqual(len(self.check("x = 1  # one\n# alone\n")), 2)
+    def test_executable_shebang(self):
+        self.file.write_text("#!/usr/bin/env python3\nx = 1\n")
+        os.chmod(self.file, 0o755)
+        self.check()
 
-    def test_module_class_and_function_docstrings_are_found(self):
-        text = '"""m"""\nclass C:\n    """c"""\n    def f(self):\n        """f"""\n        return 1\n'
-        self.assertEqual([f.split(":")[1] for f in self.check(text)], ["1", "3", "5"])
+    def test_new_nested_file(self):
+        path = self.file.parent / "tests/new.py"
+        path.parent.mkdir()
+        path.write_text("x = 1\n")
+        self.git("add", ".")
+        self.check()
+        path.write_text("x = 1\n# added\n")
+        self.git("add", ".")
+        self.check(False, "scripts/tests/new.py:2:")
 
-    def test_a_bare_string_statement_is_found(self):
-        self.assertEqual(len(self.check("x = 1\n'stray'\n")), 1)
+    def test_rename_only(self):
+        self.git("mv", "scripts/main.py", "scripts/renamed.py")
+        self.check()
 
-    def test_a_shebang_on_an_executable_file_is_allowed(self):
-        self.assertEqual(self.check(SHEBANG + "\nx = 1\n", executable=True), [])
+    def test_deletion(self):
+        self.file.unlink()
+        self.check()
 
-    def test_a_shebang_on_a_non_executable_file_is_found(self):
-        self.assertIn("not mode 100755", self.check(SHEBANG + "\nx = 1\n")[0])
-
-    def test_a_shebang_not_on_line_one_is_found(self):
-        self.assertEqual(len(self.check("x = 1\n" + SHEBANG + "\n", executable=True)), 1)
-
-    def test_another_interpreter_shebang_is_found(self):
-        self.assertEqual(len(self.check("#!/usr/bin/python\nx = 1\n", executable=True)), 1)
-
-    def test_hash_inside_strings_is_not_a_comment(self):
-        text = 'a = "# no"\nb = f"{a} # no"\nc = r"^\\s*#.*$"\nd = """\n# no\n"""\n'
-        self.assertEqual(self.check(text), [])
-
-    def test_strings_used_as_values_are_not_found(self):
-        text = 'import argparse\nUSAGE = """u"""\nargparse.ArgumentParser(description="d")\nprint("p")\n'
-        self.assertEqual(self.check(text), [])
-
-    def test_a_file_that_does_not_parse_is_found(self):
-        self.assertIn("cannot be checked", self.check("def (:\n")[0])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_invalid_base(self):
+        self.check(False, base="unavailable-base")

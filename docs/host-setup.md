@@ -4,12 +4,12 @@ GitHub does not copy repository settings, rulesets, or merge settings from a tem
 
 ## The setup, in two trust stages
 
-The repository has two actors: the owner, and a coding agent that works under its own GitHub App identity. The agent commits, pushes and opens every pull request. The owner's decisions are recorded in the repository as `repo.py approve` claims on the change artifacts.
+The repository has two actors: the owner, and a coding agent that works under its own GitHub App identity. The agent commits, pushes and opens every pull request. Record material decisions in [DECISIONS.md](../DECISIONS.md) and use GitHub reviews for approval.
 
 | | Now | Target |
 |---|---|---|
 | Who merges | The owner reviews and merges every pull request. The agent's merging is not yet trusted. | The agent merges once the `summary` check passes. |
-| Owner's gates | `repo.py approve` claims, plus the review and merge on GitHub. | `repo.py approve` claims. |
+| Owner's gates | Review and merge on GitHub. | Agree on the scope and verification before implementation. |
 | Ruleset | one required approval, last-push approval on | `required_approving_review_count: 0` |
 
 The current stage is enforced by the ruleset, not by habit: with one required approval and `require_last_push_approval`, GitHub refuses the merge until the owner has approved the bot's last push. The switch to the target stage is one settings change, setting the required approval count to 0, after which the agent merges through the App's existing pull-request permission. Nothing in the repository changes.
@@ -20,7 +20,7 @@ CI enforces the author. When the repository variable `AGENT_LOGIN` is set, the `
 
 ## Merge policy
 
-- Allow **squash merge** only, with one change per pull request, so each change lands as one commit. `repo.py` treats a packet as merged once its `change.json` is on `main`, so merge commits also work if a project prefers them.
+- Allow **squash merge** only, with one change per pull request, so each change lands as one commit.
 - No direct pushes that bypass pull requests.
 - In the repository settings, allow squash merging only and disable merge commits and rebase merging.
 - Optionally, enable automatic deletion of head branches.
@@ -38,7 +38,7 @@ Where the plan allows it (public repositories, or private repositories on GitHub
 
 The `summary` job of the `repository` workflow fails unless every other job succeeded.
 
-For docs-only PRs or single-commit updates to protected `main`, the Rust, web, Python and Oracle jobs report that product checks do not apply. Oracle uses a GitHub-hosted runner. Control-plane, status, identity and summary still run. Eligible files are regular non-executable files under `docs/` with an extension from `.md`, `.rst`, `.adoc`, `.txt`, `.csv`, `.tsv`, `.pdf`, `.docx`, `.xlsx`, or `.pptx`. Extensions are case-insensitive. The active change packet's metadata, plan and review may accompany those files. The trusted base classifies changes. Other or ambiguous changes run full checks. Weekly fresh Oracle CI uses the [Mac runner](dev-host.md#self-hosted-oracle-runner-on-macos).
+For trusted docs-only PRs to `main`, the Rust, web, Python and Oracle jobs report that product checks do not apply. Oracle uses a GitHub-hosted runner. Guardrails, identity and summary still run. Eligible files are regular non-executable files under `docs/` with an extension from `.md`, `.rst`, `.adoc`, `.txt`, `.csv`, `.tsv`, `.pdf`, `.docx`, `.xlsx`, or `.pptx`. Extensions are case-insensitive. The trusted base classifies changes. Pushes to main and other or ambiguous changes run full checks. Weekly fresh Oracle CI uses the [Mac runner](dev-host.md#self-hosted-oracle-runner-on-macos).
 
 Import-ready ruleset (`main-protection.json`):
 
@@ -104,17 +104,17 @@ The command path is a rule for the agent, and CI checks its result. Set `AGENT_L
 gh variable set AGENT_LOGIN --body '<app-slug>[bot]' --repo OWNER/REPO
 ```
 
-Unset, the `identity` job passes with a notice. The check covers the pull request's author. It does not cover commits, or a session that only reads with the owner's login, so `repo.py approve` claims and the owner's review stay gates.
+Unset, the `identity` job passes with a notice. The check covers the pull request's author. It does not cover commits, or a session that only reads with the owner's login, so the owner’s GitHub review stays required by the active ruleset.
 
 ### Workflow changes
 
 The App cannot push `.github/workflows/**`, and this is deliberate: with that permission the agent could edit the jobs that check it. A change that touches those paths needs one push from the owner. Everything else stays with the agent, so the agent is still the pull request's author and last pusher, and the owner can still approve.
 
-The change's `write_scope` includes the workflow path, and the plan says the handoff is needed.
+Include the workflow path and owner handoff in the agreed plan.
 
 | Step | Who | Action |
 |---|---|---|
-| 1 | Agent | Commit the workflow change as its own commit, on `change/<id>`, with any other work before it. Commit at least one more change on top, such as the rest of the work or a note in the packet, and run `repo.py verify --change <id> --full`. Push nothing that contains the workflow commit. |
+| 1 | Agent | Commit the workflow change as its own commit, on `change/<id>`, with any other work before it. Commit at least one more change on top, such as the rest of the work, and run the native checks in the [repository workflow](../.github/workflows/repository.yml). Push nothing that contains the workflow commit. |
 | 2 | Agent | Give the owner the workflow commit's SHA, and stop. |
 | 3 | Owner | Push up to that commit, and no further: `git push origin <sha>:refs/heads/change/<id>`. |
 | 4 | Agent | Confirm on the remote that the branch head is that SHA. Then push the commits on top and open the pull request. |
@@ -155,4 +155,4 @@ To verify the workflow route, run the handoff once on a real or trivial workflow
 
 ## What approval means here
 
-`repo.py approve` writes a digest-bound claim that the owner reviewed exactly those bytes. `repo.py status` reports it as `unverified`: it detects a stale or edited artifact, and it does not prove who ran the command. The template has no provider path that could prove more, and does not pretend otherwise. In the current stage the GitHub approval and merge by the owner add a second, host-side record; in the target stage the claims are the owner's record.
+The agreed plan records the owner’s intent. The GitHub review records approval of the pull request under the active ruleset. Include verification evidence, deviations and rollback steps in the pull request.

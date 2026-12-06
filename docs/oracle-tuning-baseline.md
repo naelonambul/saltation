@@ -1,6 +1,6 @@
 # Oracle tuning baseline
 
-Step 1 of `changes/oracle-tuning/plan.md`. Measured numbers stay in the ignored `.evidence/` directory, because the OTN license forbids disclosing benchmark results without Oracle's consent and this repository is public. This report states outcomes, plan shapes and wait-event names only, and names the evidence directory each comes from.
+Step 1 of the [historical Oracle tuning plan](https://github.com/naelonambul/saltation/blob/5cfb287/changes/oracle-tuning/plan.md). Measured numbers stay in the ignored `.evidence/` directory, because the OTN license forbids disclosing benchmark results without Oracle's consent and this repository is public. This report states outcomes, plan shapes and wait-event names only, and names the evidence directory each comes from.
 
 ## Host and data volume
 

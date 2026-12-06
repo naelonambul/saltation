@@ -3,4 +3,4 @@ name: repository-quality
 description: Choose meaningful product quality gates and resolve tooling trade-offs.
 ---
 
-Prefer the established native toolchain over an overlapping alternative. A `none` gate needs a reason that is true for this product, not a promise to add tooling later. When failures recur, choose architecture, types or a deterministic check before adding guidance. Test adequacy and the legitimacy of an exception remain review judgments.
+Use the product’s native build, lint and test tools. Maintain product checks in adopter-owned CI alongside the template guardrails. Choose checks that exercise the changed behavior and review whether their assertions would catch a regression. Justify each permitted comment directive by its toolchain or legal requirement.

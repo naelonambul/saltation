@@ -1,13 +1,11 @@
-Change-ID: replace-with-change-id
+## Purpose
 
-## Summary
+## Changes
 
 ## Verification and review
 
-## Performance comparison, when applicable
+Keep measured Oracle Database benchmark results in ignored local evidence.
 
-## Material plan deviations
+## Material plan deviations and owner decisions
 
-## Risks and owner decisions
-
-Keep measured Oracle Database performance figures in ignored local evidence.
+## Rollback

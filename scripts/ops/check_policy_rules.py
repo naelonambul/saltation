@@ -226,20 +226,6 @@ def check_rust_boundaries(root: Path) -> list[str]:
 
 def check_excuses(root: Path) -> list[str]:
     findings: list[str] = []
-    checks_path = root / "checks.json"
-    if checks_path.is_file():
-        data = json.loads(checks_path.read_text())
-        gates = data.get("gates") or {}
-        if isinstance(gates, dict):
-            for role, value in sorted(gates.items()):
-                if isinstance(value, dict) and isinstance(value.get("none"), str):
-                    reason = " ".join(value["none"].split())
-                    for pat in FORBIDDEN_EXCUSE_PATTERNS:
-                        if pat.search(reason):
-                            findings.append(
-                                f"gate-excuse: checks.json gates.{role}.none uses forbidden excuse {pat.pattern!r}"
-                            )
-                            break
     exc_path = root / "comment-exceptions.json"
     if exc_path.is_file():
         data = json.loads(exc_path.read_text())
