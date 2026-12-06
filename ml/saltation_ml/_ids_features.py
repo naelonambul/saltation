@@ -1,5 +1,3 @@
-"""Silver snapshot inputs for the offline IDS baseline."""
-
 import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Regenerate Rust parity fixtures with python -m tests.generate_ids_fixtures from ml/."""
-
 import hashlib
 import json
 from contextlib import chdir
@@ -58,7 +56,6 @@ def generate(destination: Path, variant: str):
             )
         )
 
-        # Retain the actual estimator used by the production export.
         def capture(**kwargs):
             nonlocal estimator
             estimator = RandomForestClassifier(**kwargs)
@@ -116,7 +113,6 @@ def generate(destination: Path, variant: str):
     )
 
     if variant == "minimal":
-        # 64 binary-exact leaf contributions give an exact tie for every input.
         graph = onnx.load_from_string(model)
         attrs = {attr.name: attr for attr in graph.graph.node[0].attribute}
         weights = attrs["class_weights"].floats

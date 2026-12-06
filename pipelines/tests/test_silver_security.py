@@ -177,7 +177,6 @@ def check_features(db):
 
 
 class PlanExpr(str):
-    """Readable expression tree for inspecting the transform without starting Spark."""
 
     def alias(self, name):
         return PlanExpr(f"{self} AS {name}")

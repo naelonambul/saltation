@@ -81,8 +81,6 @@ def test_export_features_manifest_and_collision(spark, tmp_path, monkeypatch):
     assert json.loads((output / "manifest.json").read_text()) == manifest
 
 
-# Compile the DataFrame operations used by the transform into SQLite expressions.
-# SQLite executes sorting, windowing, filtering and aggregation against fixture rows.
 class Expr(str):
     def alias(self, name):
         return Expr(f"{self} AS {name}")

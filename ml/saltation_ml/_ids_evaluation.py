@@ -1,5 +1,3 @@
-"""Evaluate binary IDS predictions against independent held-out window labels."""
-
 import csv
 import hashlib
 import io

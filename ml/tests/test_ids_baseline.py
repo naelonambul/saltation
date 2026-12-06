@@ -296,7 +296,6 @@ def test_failed_runtime_parity_prevents_publication(tmp_path, cli_args, monkeypa
     class FaultySession(ort.InferenceSession):
         def run(self, names, inputs, *args, **kwargs):
             outputs = super().run(names, inputs, *args, **kwargs)
-            # Corrupt only held-out inference so that checking training alone cannot pass.
             if len(inputs["features"]) == 2:
                 score = 1
                 if fault == "nonfinite":

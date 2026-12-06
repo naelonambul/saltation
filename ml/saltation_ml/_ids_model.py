@@ -1,5 +1,3 @@
-"""Train the offline IDS model and check the serialized model against sklearn."""
-
 from importlib.metadata import version
 
 import numpy as np
@@ -33,7 +31,6 @@ def _check_parity(model, session, matrix):
 def fit_export(
     train_matrix: np.ndarray, train_targets: np.ndarray, held_matrix: np.ndarray,
 ) -> tuple[bytes, np.ndarray, dict]:
-    """Return ONNX bytes, binary labels in held-out row order, and export metadata."""
     for name, matrix in (("training", train_matrix), ("held-out", held_matrix)):
         if matrix.ndim != 2 or matrix.shape[1] != FEATURE_COUNT or len(matrix) == 0:
             raise ValueError(f"Expected a nonempty {name} matrix with {FEATURE_COUNT} columns")

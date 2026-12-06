@@ -1,5 +1,3 @@
-"""Train and publish a versioned baseline from a materialized Silver export."""
-
 import argparse
 import ctypes
 import hashlib
@@ -17,12 +15,11 @@ from saltation_ml._ids_model import fit_export
 
 
 def _publish(stage: Path, target: Path) -> None:
-    """Atomically rename a complete directory without replacing even an empty target."""
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin":
-        result = libc.renamex_np(os.fsencode(stage), os.fsencode(target), 4)  # RENAME_EXCL
+        result = libc.renamex_np(os.fsencode(stage), os.fsencode(target), 4)
     elif sys.platform.startswith("linux"):
-        result = libc.renameat2(-100, os.fsencode(stage), -100, os.fsencode(target), 1)  # RENAME_NOREPLACE
+        result = libc.renameat2(-100, os.fsencode(stage), -100, os.fsencode(target), 1)
     else:
         raise OSError("Atomic exclusive directory publication requires Linux or macOS")
     if result:

@@ -1,5 +1,3 @@
-"""Silver transforms for a bounded slice of security Bronze events."""
-
 import json
 import re
 import sys
@@ -111,7 +109,6 @@ def _decode(content_id, sensor, observed_us, raw_body, stream):
 
 
 def normalized_frames(bronze):
-    """Return materialized (alerts, connections). Caller owns both caches."""
     kind = F.col("log_type")
     unknown = bronze.where(kind.isNull() | ~kind.isin("alert", "conn")).select("content_id").take(1)
     if unknown:
@@ -149,7 +146,6 @@ def normalized_frames(bronze):
 
 
 def features_1m(alerts, connections):
-    """Aggregate completed flows and alerts by UTC observation minute."""
     alert_events = alerts.select(
         "sensor", F.col("src_addr").alias("source_host"), "observed_time", "sid", F.lit(1).alias("alert")
     )
