@@ -123,7 +123,7 @@ class ObservabilityConfigTests(unittest.TestCase):
         self.assertIn("> 0.3", exprs.get("SaltationTransferLatencyHigh", ""))
         self.assertEqual(
             exprs.get("SaltationBankMemoryHigh"),
-            "bank_process_resident_memory_bytes > 402653184",
+            "bank_process_resident_memory_bytes > 805306368",
         )
 
     def test_pending_product_operation_warning_at_five_minutes(self) -> None:
@@ -136,7 +136,7 @@ class ObservabilityConfigTests(unittest.TestCase):
         self.assertRegex(block, r"for:\s*0m")
         self.assertRegex(block, r"severity:\s*warning")
 
-    def test_memory_warning_is_below_both_split_role_compose_limits(self) -> None:
+    def test_memory_warning_is_below_bank_compose_limit(self) -> None:
         alerts = _parse_alert_expressions(
             (ROOT / "infra/observability/prometheus/alerts.yml").read_text()
         )
@@ -148,33 +148,28 @@ class ObservabilityConfigTests(unittest.TestCase):
         threshold = int(expression.group(1))
         self.assertGreater(threshold, 0)
         compose = (ROOT / "infra/compose/compose.yml").read_text()
-        for service in ("bank", "bank-core"):
-            with self.subTest(service=service):
-                block = re.search(
-                    rf"(?ms)^  {service}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)",
-                    compose,
-                )
-                self.assertIsNotNone(block)
-                memory = re.search(
-                    r"limits:\s*\{[^}]*memory:\s*([0-9]+)([kmg])\s*\}",
-                    block.group(1),
-                )
-                self.assertIsNotNone(memory)
-                limit = int(memory.group(1)) * 1024 ** ("kmg".index(memory.group(2)) + 1)
-                self.assertLess(threshold, limit)
+        block = re.search(
+            r"(?ms)^  bank:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)",
+            compose,
+        )
+        self.assertIsNotNone(block)
+        memory = re.search(
+            r"limits:\s*\{[^}]*memory:\s*([0-9]+)([kmg])\s*\}",
+            block.group(1),
+        )
+        self.assertIsNotNone(memory)
+        limit = int(memory.group(1)) * 1024 ** ("kmg".index(memory.group(2)) + 1)
+        self.assertLess(threshold, limit)
 
-    def test_service_and_core_telemetry_jobs_are_separated(self) -> None:
+    def test_bank_telemetry_job(self) -> None:
         prom = (ROOT / "infra/observability/prometheus/prometheus.yml").read_text(encoding="utf-8")
         alloy = (ROOT / "infra/observability/alloy/config.alloy").read_text(encoding="utf-8")
         dash = json.loads((ROOT / "infra/observability/grafana/dashboards/bank.json").read_text(encoding="utf-8"))
         self.assertIn("job_name: bank\n", prom)
-        self.assertIn("job_name: bank-core\n", prom)
         self.assertIn('targets: ["bank:9100"]', prom)
-        self.assertIn('targets: ["bank-core:9100"]', prom)
         self.assertIn('"/var/log/saltation/app*.log", "job" = "bank"', alloy)
-        self.assertIn('"/var/log/saltation/core/app*.log", "job" = "bank-core"', alloy)
         log_panel = next(p for p in dash["panels"] if p["title"] == "app.log")
-        self.assertEqual(log_panel["targets"][0]["expr"], '{job=~"bank|bank-core"}')
+        self.assertEqual(log_panel["targets"][0]["expr"], '{job="bank"}')
 
 
 if __name__ == "__main__":

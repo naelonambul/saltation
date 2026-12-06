@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 
-use bank::core_rpc::{self, CoreClient};
 use bank::shared::db::SqlStmt;
 use bank::sql_stmt;
 use common::{Api, api, assert_contract, bank_tran_id, call, new_id, unique_digits};
@@ -122,44 +121,14 @@ async fn transfer(api: &Api, token: &str, mut body: Value) -> (StatusCode, Value
 }
 
 #[tokio::test]
-async fn customer_mutations_work_over_core_rpc() {
+async fn customer_mutations_record_their_outcomes() {
     let api = api().await;
     let sender = common::customer(&api, 2_000_000).await;
     let recipient = common::customer(&api, 0).await;
     let now = api.state.clock.state().await.unwrap().business_time;
     let tran_dtime = now.format("%Y%m%d%H%M%S").to_string();
 
-    let mut core_state = api.state.clone();
-    core_state.core_rpc_token = Some("test-core-secret".into());
-    let (rpc_paths, mut received_paths) = tokio::sync::mpsc::unbounded_channel();
-    let core = core_rpc::router()
-        .layer(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let rpc_paths = rpc_paths.clone();
-                async move {
-                    assert_eq!(request.method(), Method::POST);
-                    assert_eq!(request.headers()["x-core-token"], "test-core-secret");
-                    assert!(
-                        ulid::Ulid::from_string(
-                            request.headers()["x-request-id"].to_str().unwrap()
-                        )
-                        .is_ok()
-                    );
-                    rpc_paths.send(request.uri().path().to_owned()).unwrap();
-                    next.run(request).await
-                }
-            },
-        ))
-        .with_state(core_state);
-    let core_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let core_addr = core_listener.local_addr().unwrap();
-    let core_server = tokio::spawn(async move { axum::serve(core_listener, core).await.unwrap() });
-
-    let mut service_state = api.state.clone();
-    service_state.core_target = bank::app::CoreTarget::Remote(
-        CoreClient::new(format!("http://{core_addr}"), "test-core-secret").unwrap(),
-    );
-    let service = common::generator_router(service_state);
+    let service = common::generator_router(api.state.clone());
     let service_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let service_addr = service_listener.local_addr().unwrap();
     let service_server =
@@ -454,60 +423,22 @@ async fn customer_mutations_work_over_core_rpc() {
     assert_eq!(repaid["account_state"], "09");
     assert_eq!(repaid["balance_amt"], "0");
 
-    for path in [
-        "payees/inquire",
-        "payees/inquire",
-        "payees/register",
-        "payees/register",
-        "payees/list",
-        "payees/delete",
-        "payees/list",
-        "transfers/execute",
-        "transfers/execute",
-        "transfers/execute",
-        "transfers/results",
-        "transfers/results",
-        "deposits/products",
-        "deposits/execute",
-        "deposits/detail",
-        "deposits/identity",
-        "payees/register",
-        "deposits/execute",
-        "loans/execute",
-        "loans/detail",
-        "loans/execute",
-    ] {
-        assert_eq!(
-            received_paths.try_recv().unwrap(),
-            format!("/core/v1/{path}")
-        );
-    }
-    assert!(received_paths.try_recv().is_err());
-
     for (request_id, expected) in [
         (sent["request_id"].as_str().unwrap().to_owned(), true),
         (new_id(), false),
     ] {
-        let response: Value = http
-            .post(format!("http://{core_addr}/core/v1/requests/completed"))
-            .header("x-core-token", "test-core-secret")
-            .header("x-request-id", new_id())
-            .json(&json!({ "request_id": request_id }))
-            .send()
+        let committed = api
+            .state
+            .db
+            .run(move |s| s.query_opt::<String>(&REQUEST_STATUS, &[&request_id]))
             .await
             .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(response["committed"], expected);
+            .is_some();
+        assert_eq!(committed, expected);
     }
 
     service_server.abort();
-    core_server.abort();
     assert!(service_server.await.unwrap_err().is_cancelled());
-    assert!(core_server.await.unwrap_err().is_cancelled());
 }
 
 async fn scalar(api: &Api, stmt: &'static SqlStmt, param: Option<String>) -> i64 {

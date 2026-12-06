@@ -3,15 +3,14 @@
 mod common;
 
 use axum::http::StatusCode;
-use bank::core_rpc::movements::{CallerKind, MovementCommand, MovementKind, MovementReason};
-use bank::core_rpc::product_token;
 use bank::features::installment::InstallmentOverdueJob;
 use bank::shared::auth::hex;
 use bank::shared::clock::business_date;
 use bank::shared::context::{Listener, RequestContext};
-use bank::shared::db::{Db, DbConfig, SqlStmt};
+use bank::shared::db::SqlStmt;
 use bank::shared::rollover::RolloverJob;
 use bank::shared::telemetry::RequestStats;
+use bank_common::core_rpc::movements::{CallerKind, MovementCommand, MovementKind, MovementReason};
 use chrono::{DateTime, FixedOffset};
 use common::{api, call, customer, new_id};
 use serde_json::json;
@@ -335,48 +334,11 @@ async fn assert_public_completion(
 }
 
 #[tokio::test]
-async fn mydata_tier1_split_service_and_core_http_movements() {
+async fn mydata_tier1_product_movements() {
     let _clock = CLOCK_TEST.lock().await;
-    if std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
-        .ok()
-        .is_none_or(|v| v.trim().is_empty())
-    {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(
-                "SALTATION_CORE_PRODUCT_SIGNING_KEY",
-                "tier1-product-signing-key",
-            )
-            .args([
-                "--exact",
-                "mydata_tier1_split_service_and_core_http_movements",
-                "--nocapture",
-            ])
-            .status()
-            .expect("spawn isolated split-core test");
-        assert!(status.success(), "isolated split-core test failed");
-        return;
-    }
     let base = api().await;
     let a = customer(&base, 300_000).await;
-    let rpc_token = "tier1-core-rpc-token";
-    let mut core_state = base.state.clone();
-    core_state.core_rpc_token = Some(rpc_token.into());
-    let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let core_addr = core_listener.local_addr().unwrap();
-    let core_task = tokio::spawn(async move {
-        axum::serve(
-            core_listener,
-            bank::core_rpc::router().with_state(core_state),
-        )
-        .await
-        .unwrap();
-    });
-
-    let mut service_state = base.state.clone();
-    service_state.core_target = bank::app::CoreTarget::Remote(
-        bank::core_rpc::CoreClient::new(format!("http://{core_addr}"), rpc_token).unwrap(),
-    );
-    let service_router = bank::app::service_router(service_state);
+    let service_router = bank::app::service_router(base.state.clone());
 
     let request_id = new_id();
     let (status, opened) = call(
@@ -386,7 +348,7 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
         &request_id,
         Some(&a.token),
         Some(json!({
-            "idempotency_key": format!("split-inst-{}", new_id()),
+            "idempotency_key": format!("local-inst-{}", new_id()),
             "linked_account_no": a.account,
             "principal": 200_000,
             "installment_count": 2
@@ -419,7 +381,7 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
         &request_id,
         Some(&a.token),
         Some(json!({
-            "idempotency_key": format!("split-pol-{}", new_id()),
+            "idempotency_key": format!("local-pol-{}", new_id()),
             "linked_account_no": a.account,
             "product_code": "LIFE",
             "monthly_premium": 40_000,
@@ -515,7 +477,6 @@ async fn mydata_tier1_split_service_and_core_http_movements() {
             assert_eq!(movements[0]["outcome"], "rejected");
         }
     }
-    core_task.abort();
 }
 
 const TIER1_RESERVE_POLICY: SqlStmt = SqlStmt {
@@ -553,25 +514,10 @@ const RESTORE_TIER1_CLOCK: SqlStmt = SqlStmt {
     sql: "UPDATE sim_clock SET business_time=:1, rolled_through=TO_DATE(:2,'YYYY-MM-DD'), last_advanced_at=:3 WHERE id='X'",
 };
 
-async fn tier1_service(client: &bank::core_rpc::CoreClient) -> axum::Router {
-    let db = Db::connect(&DbConfig::from_env().unwrap()).unwrap();
-    let clock = bank::shared::clock::ReadClock::init_readonly(db.clone())
-        .await
-        .unwrap();
-    bank_service::app::service_router(bank::app::ServiceState {
-        db: db.into(),
-        clock,
-        core: std::sync::Arc::new(client.clone()),
-        ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
-        limits: Default::default(),
-        maintenance_minutes: 0,
-    })
-}
-
 #[tokio::test]
-async fn tier1_rollover_recovery_split_core() {
+async fn tier1_rollover_recovery() {
     let _clock = CLOCK_TEST.lock().await;
-    let mut base = api().await;
+    let base = api().await;
     let state = base.state.clock.state().await.unwrap();
     if std::env::var("SALTATION_TEST_EXPECT_LIVE").as_deref() == Ok("1") {
         assert_eq!(state.mode, bank::shared::clock::ClockMode::Live);
@@ -586,12 +532,7 @@ async fn tier1_rollover_recovery_split_core() {
             .unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .env("TIER1_RECOVERY_CHILD", "1")
-            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", "tier1-recovery-key")
-            .args([
-                "--exact",
-                "tier1_rollover_recovery_split_core",
-                "--nocapture",
-            ])
+            .args(["--exact", "tier1_rollover_recovery", "--nocapture"])
             .status();
         base.state
             .db
@@ -606,15 +547,8 @@ async fn tier1_rollover_recovery_split_core() {
     }
     let end = bank::shared::rollover::last_instant(business_date(state.business_time));
     base.state.clock.set(end).await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let rpc = "tier1-recovery-rpc";
-    let client =
-        bank::core_rpc::CoreClient::new(format!("http://{}", listener.local_addr().unwrap()), rpc)
-            .unwrap();
-    base.state.core_rpc_token = Some(rpc.into());
-    let core = bank::core_rpc::router().with_state(base.state.clone());
-    let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
-    let service = tier1_service(&client).await;
+    let client = base.state.clone().service_state().core;
+    let service = bank::app::service_router(common::state().await);
     let mut pending = Vec::new();
     for posted in [true, false] {
         let a = customer(&base, 300_000).await;
@@ -761,16 +695,15 @@ async fn tier1_rollover_recovery_split_core() {
                     caller_id: caller.into(),
                     print_content: None,
                 };
-                let token = product_token("tier1-recovery-key", domain, caller);
                 assert!(
                     client
-                        .post_movement(
+                        .post_movement_typed(
                             &command.ctx.request_id,
                             &RequestStats::default(),
-                            &command,
-                            &token
+                            &command
                         )
                         .await
+                        .expect("movement execution")
                         .unwrap()
                         .record
                         .transfer_id
@@ -813,7 +746,7 @@ async fn tier1_rollover_recovery_split_core() {
     drop(service);
     let rolled = base.state.clock.advance(1).await.unwrap();
     assert!(business_date(rolled.business_time) > business_date(end));
-    let service = tier1_service(&client).await;
+    let service = bank::app::service_router(common::state().await);
     for (posted, op, token, mut path, mut body, derived, key, id) in pending {
         let (status, result) = call(
             &service,
@@ -892,7 +825,6 @@ async fn tier1_rollover_recovery_split_core() {
         };
         assert_eq!(status, expected_followup, "{op} posted={posted}: {result}");
     }
-    task.abort();
 }
 
 #[tokio::test]
@@ -1020,110 +952,9 @@ async fn linked_product_eligibility_and_completed_replay_after_deactivation() {
 #[tokio::test]
 async fn insurance_enrollment_pending_recovers_after_core_commit_and_deactivation() {
     let _clock = CLOCK_TEST.lock().await;
-    if std::env::var("TIER1_ENROLL_RECOVERY_CHILD").is_err() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .env("TIER1_ENROLL_RECOVERY_CHILD", "1")
-            .env(
-                "SALTATION_CORE_PRODUCT_SIGNING_KEY",
-                "tier1-enroll-recovery-key",
-            )
-            .args([
-                "--exact",
-                "insurance_enrollment_pending_recovers_after_core_commit_and_deactivation",
-                "--nocapture",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    let mut base = api().await;
+    let base = api().await;
     let a = customer(&base, 300_000).await;
-    let now = base.state.clock.state().await.unwrap().business_time;
-    let account = a.account.clone();
-    let owner: i64 = base
-        .state
-        .db
-        .run(move |s| {
-            s.query_row(
-                &SqlStmt {
-                    name: "test.enroll_owner",
-                    sql: "SELECT customer_id FROM account WHERE account_no=:1",
-                },
-                &[&account],
-            )
-        })
-        .await
-        .unwrap();
-    let key = new_id();
-    let derived = hex(&Sha256::digest(
-        json!(["insurance", "enroll", owner, key]).to_string(),
-    ));
-    let policy = format!("POL{}", &derived[..16]);
-    let body = json!({
-        "idempotency_key":key,"linked_account_no":a.account,
-        "product_code":"LIFE","monthly_premium":40_000,
-        "coverage_limit":1_000_000,"term_months":12
-    });
-    let saved_body = json!({"Enroll":body}).to_string();
-    let reserve_key = derived.clone();
-    let number = policy.clone();
-    base.state
-        .db
-        .run(move |s| {
-            s.execute(
-                &TIER1_RESERVE_POLICY,
-                &[&reserve_key, &number, &saved_body, &now],
-            )?;
-            s.commit()
-        })
-        .await
-        .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let rpc = "tier1-enroll-recovery-rpc";
-    let client =
-        bank::core_rpc::CoreClient::new(format!("http://{}", listener.local_addr().unwrap()), rpc)
-            .unwrap();
-    base.state.core_rpc_token = Some(rpc.into());
-    let core = bank::core_rpc::router().with_state(base.state.clone());
-    let task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
-    let command = MovementCommand {
-        ctx: RequestContext {
-            request_id: new_id(),
-            listener: Listener::Public,
-            human: true,
-            ip: None,
-            region: None,
-            device_id: None,
-        },
-        now,
-        amount: 40_000,
-        kind: MovementKind::Debit,
-        reason: MovementReason::InsurancePremium,
-        source_account_no: Some(a.account.clone()),
-        target_account_no: None,
-        product_domain: "insurance".into(),
-        product_ref: policy.clone(),
-        idempotency_key: derived.clone(),
-        caller_kind: CallerKind::ProductService,
-        caller_id: "insurance-service".into(),
-        print_content: None,
-    };
-    let token = product_token(
-        "tier1-enroll-recovery-key",
-        "insurance",
-        "insurance-service",
-    );
-    let posted = client
-        .post_movement(
-            &command.ctx.request_id,
-            &RequestStats::default(),
-            &command,
-            &token,
-        )
-        .await
-        .unwrap();
-    assert!(posted.record.transfer_id.is_some());
+    let (body, policy, derived) = reserve_posted_open(&base, &a).await;
     let account = a.account.clone();
     let number = policy.clone();
     base.state
@@ -1148,7 +979,7 @@ async fn insurance_enrollment_pending_recovers_after_core_commit_and_deactivatio
         })
         .await
         .unwrap();
-    let service = tier1_service(&client).await;
+    let service = bank::app::service_router(common::state().await);
     let mut first: Option<serde_json::Value> = None;
     for _ in 0..2 {
         let (status, response) = call(
@@ -1205,88 +1036,17 @@ async fn insurance_enrollment_pending_recovers_after_core_commit_and_deactivatio
         })
         .await
         .unwrap();
-    task.abort();
-}
-
-async fn response_loss_proxy(core: String) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let partitioned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
-        let core = core.clone();
-        let partitioned = partitioned.clone();
-        async move {
-            let (parts, body) = request.into_parts();
-            if partitioned.load(std::sync::atomic::Ordering::SeqCst) {
-                let mut response = axum::http::Response::new(axum::body::Body::empty());
-                *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-                return response;
-            }
-            let movement = parts.method == axum::http::Method::POST
-                && parts.uri.path() == "/core/v1/movements";
-            let body = axum::body::to_bytes(body, 1_048_576).await.unwrap();
-            let response = reqwest::Client::new()
-                .request(parts.method, format!("{core}{}", parts.uri))
-                .headers(parts.headers)
-                .body(body)
-                .send()
-                .await
-                .unwrap();
-            let status = response.status();
-            let headers = response.headers().clone();
-            let body = response.bytes().await.unwrap();
-            if movement && !partitioned.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                assert!(status.is_success(), "Core must commit before response loss");
-                // Panic only the connection task, after consuming Core's committed response.
-                // Axum drops this HTTP connection without delivering the response to Service,
-                // and subsequent lookup probes from this Service instance see 503 until restart.
-                panic!("injected loss of committed Core movement response");
-            }
-            let mut response = axum::http::Response::new(axum::body::Body::from(body));
-            *response.status_mut() = status;
-            *response.headers_mut() = headers;
-            response
-        }
-    });
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (address, task)
 }
 
 #[tokio::test]
-async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
+async fn insurance_pending_posting_recovers_after_restart() {
     let _clock = CLOCK_TEST.lock().await;
-    if std::env::var("insurance_real_rpc_response_loss_recovers_after_service_restart_CHILD")
-        .is_err()
-    {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(
-                "insurance_real_rpc_response_loss_recovers_after_service_restart_CHILD",
-                "1",
-            )
-            .env("SALTATION_CORE_PRODUCT_SIGNING_KEY", "response-loss-key")
-            .args([
-                "--exact",
-                "insurance_real_rpc_response_loss_recovers_after_service_restart",
-                "--nocapture",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
     for operator_recovery in [false, true] {
-        let mut base = api().await;
+        let base = api().await;
         let a = customer(&base, 300_000).await;
-        base.state.core_rpc_token = Some("response-loss-rpc".into());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let core_url = format!("http://{}", listener.local_addr().unwrap());
-        let core = bank::core_rpc::router().with_state(base.state.clone());
-        let core_task = tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
-        let (proxy_url, proxy_task) = response_loss_proxy(core_url.clone()).await;
-        let client = bank::core_rpc::CoreClient::new(proxy_url, "response-loss-rpc").unwrap();
-        let service = tier1_service(&client).await;
+        let service = common::core_ops::interrupted_service(base.state.clone());
         let body = json!({"idempotency_key":new_id(),"linked_account_no":a.account,"product_code":"LIFE","monthly_premium":40_000,"coverage_limit":1_000_000,"term_months":12});
-        let (status, failed) = network_call(
+        let (status, failed) = call(
             &service,
             "POST",
             "/insurance/v1/policies",
@@ -1297,7 +1057,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
         .await;
         assert!(status.is_server_error(), "{status}: {failed}");
         drop(service);
-        let (status, pending) = network_call(
+        let (status, pending) = call(
             &base.public,
             "GET",
             "/mydata/v1/accounts",
@@ -1315,8 +1075,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
             .find(|row| row["account_no"] == a.account)
             .unwrap();
         assert_eq!(demand["balance_amt"], 260_000);
-        let client = bank::core_rpc::CoreClient::new(core_url, "response-loss-rpc").unwrap();
-        let service = tier1_service(&client).await;
+        let service = bank::app::service_router(common::state().await);
         let filter = format!("%{}%", body["idempotency_key"].as_str().unwrap());
         let operation_key: String = base.state.db.run(move |s| s.query_row(&SqlStmt {
         name: "test.response_loss_pending_key",
@@ -1334,14 +1093,13 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
         ));
         let inspect_path = "/internal/v1/product-operations/pending";
         let reconcile_path = "/internal/v1/product-operations/reconcile";
-        let (status, denied) =
-            network_call(&service, "GET", inspect_path, &new_id(), None, None).await;
+        let (status, denied) = call(&service, "GET", inspect_path, &new_id(), None, None).await;
         assert!(
             status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
             "{status}: {denied}"
         );
         let (status, inspection) =
-            network_call(&operator, "GET", inspect_path, &new_id(), None, None).await;
+            call(&operator, "GET", inspect_path, &new_id(), None, None).await;
         assert_eq!(status, StatusCode::OK, "{inspection}");
         let entry = inspection["operations"]
             .as_array()
@@ -1356,7 +1114,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
         assert!(!entry.to_string().contains(&operation_key));
         assert!(!entry.to_string().contains(&a.account));
         let reconciliation = json!({"domain":"insurance","reference":reference});
-        let (status, denied) = network_call(
+        let (status, denied) = call(
             &service,
             "POST",
             reconcile_path,
@@ -1373,7 +1131,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
             for field in ["amount", "linked_account_no"] {
                 let mut replacement = reconciliation.clone();
                 replacement[field] = json!("replacement");
-                let (status, rejected) = network_call(
+                let (status, rejected) = call(
                     &operator,
                     "POST",
                     reconcile_path,
@@ -1384,7 +1142,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
                 .await;
                 assert!(status.is_client_error(), "{status}: {rejected}");
             }
-            let (status, reconciled) = network_call(
+            let (status, reconciled) = call(
                 &operator,
                 "POST",
                 reconcile_path,
@@ -1394,7 +1152,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{reconciled}");
-            let (status, visible) = network_call(
+            let (status, visible) = call(
                 &service,
                 "GET",
                 "/mydata/v1/accounts",
@@ -1407,7 +1165,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
             assert_eq!(visible["insurances"].as_array().unwrap().len(), 1);
         }
 
-        let (status, recovered) = network_call(
+        let (status, recovered) = call(
             &service,
             "POST",
             "/insurance/v1/policies",
@@ -1417,7 +1175,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{recovered}");
-        let (status, replay) = network_call(
+        let (status, replay) = call(
             &service,
             "POST",
             "/insurance/v1/policies",
@@ -1437,7 +1195,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
             }
         }
         assert_eq!(expected, actual);
-        let (status, settled) = network_call(
+        let (status, settled) = call(
             &service,
             "GET",
             "/mydata/v1/accounts",
@@ -1473,7 +1231,7 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
         assert_eq!(finished, 1);
 
         let (status, inspection) =
-            network_call(&operator, "GET", inspect_path, &new_id(), None, None).await;
+            call(&operator, "GET", inspect_path, &new_id(), None, None).await;
         assert_eq!(status, StatusCode::OK, "{inspection}");
         assert!(
             !inspection["operations"]
@@ -1487,42 +1245,81 @@ async fn insurance_real_rpc_response_loss_recovers_after_service_restart() {
         sql: "SELECT (SELECT COUNT(*) FROM transaction_request r WHERE r.idem_key=o.operation_key), (SELECT COUNT(*) FROM transfer t JOIN transaction_request r ON r.request_id=t.request_id WHERE r.idem_key=o.operation_key), (SELECT COUNT(*) FROM insurance_premium_bill p WHERE p.idem_key=o.operation_key) FROM insurance_operation o WHERE o.operation_key=:1",
     }, &[&operation_key])).await.unwrap();
         assert_eq!(counts, (1, 1, 1));
-        proxy_task.abort();
-        core_task.abort();
     }
 }
 
-async fn network_call(
-    router: &axum::Router,
-    method: &str,
-    path: &str,
-    request_id: &str,
-    bearer: Option<&str>,
-    body: Option<serde_json::Value>,
-) -> (StatusCode, serde_json::Value) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let router = router.clone();
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let mut request = reqwest::Client::new()
-        .request(method.parse().unwrap(), format!("http://{address}{path}"))
-        .header("x-request-id", request_id);
-    if let Some(token) = bearer {
-        request = request.bearer_auth(token);
-    }
-    if let Some(body) = body {
-        request = request.json(&body);
-    }
-    let response = request.send().await.unwrap();
-    let status = response.status();
-    let bytes = response.bytes().await.unwrap();
-    let body = if bytes.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-            serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+async fn reserve_posted_open(
+    base: &common::Api,
+    a: &common::Customer,
+) -> (serde_json::Value, String, String) {
+    let now = base.state.clock.state().await.unwrap().business_time;
+    let account = a.account.clone();
+    let owner: i64 = base
+        .state
+        .db
+        .run(move |s| {
+            s.query_row(
+                &SqlStmt {
+                    name: "test.enroll_owner",
+                    sql: "SELECT customer_id FROM account WHERE account_no=:1",
+                },
+                &[&account],
+            )
         })
+        .await
+        .unwrap();
+    let key = new_id();
+    let derived = hex(&Sha256::digest(
+        json!(["insurance", "enroll", owner, key]).to_string(),
+    ));
+    let policy = format!("POL{}", &derived[..16]);
+    let body = json!({
+        "idempotency_key":key,"linked_account_no":a.account,
+        "product_code":"LIFE","monthly_premium":40_000,
+        "coverage_limit":1_000_000,"term_months":12
+    });
+    let saved_body = json!({"Enroll":body}).to_string();
+    let reserve_key = derived.clone();
+    let number = policy.clone();
+    base.state
+        .db
+        .run(move |s| {
+            s.execute(
+                &TIER1_RESERVE_POLICY,
+                &[&reserve_key, &number, &saved_body, &now],
+            )?;
+            s.commit()
+        })
+        .await
+        .unwrap();
+    let client = base.state.clone().service_state().core;
+    let command = MovementCommand {
+        ctx: RequestContext {
+            request_id: new_id(),
+            listener: Listener::Public,
+            human: true,
+            ip: None,
+            region: None,
+            device_id: None,
+        },
+        now,
+        amount: 40_000,
+        kind: MovementKind::Debit,
+        reason: MovementReason::InsurancePremium,
+        source_account_no: Some(a.account.clone()),
+        target_account_no: None,
+        product_domain: "insurance".into(),
+        product_ref: policy.clone(),
+        idempotency_key: derived.clone(),
+        caller_kind: CallerKind::ProductService,
+        caller_id: "insurance-service".into(),
+        print_content: None,
     };
-    task.abort();
-    (status, body)
+    let posted = client
+        .post_movement_typed(&command.ctx.request_id, &RequestStats::default(), &command)
+        .await
+        .expect("movement execution")
+        .unwrap();
+    assert!(posted.record.transfer_id.is_some());
+    (body, policy, derived)
 }

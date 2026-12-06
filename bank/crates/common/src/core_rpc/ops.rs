@@ -4,10 +4,6 @@ use crate::core_rpc::*;
 use crate::shared::{db::DbError, telemetry::RequestStats};
 use axum::response::Response;
 pub type CoreFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
-pub enum CoreHealth {
-    Local,
-    Remote,
-}
 pub trait CoreOps: Send + Sync {
     fn seed_accounts<'a>(
         &'a self,
@@ -22,7 +18,10 @@ pub trait CoreOps: Send + Sync {
         command: &'a movements::MovementCommand,
     ) -> CoreFuture<
         'a,
-        Result<Result<movements::MovementResponse, CoreMovementRpcError>, movements::MovementError>,
+        Result<
+            Result<movements::MovementResponse, MovementDispatchError>,
+            movements::MovementError,
+        >,
     >;
     fn get_movement<'a>(
         &'a self,
@@ -46,7 +45,6 @@ pub trait CoreOps: Send + Sync {
         &'a self,
         ctx: &'a crate::shared::context::RequestContext,
     ) -> CoreFuture<'a, Result<Response, DbError>>;
-    fn healthz<'a>(&'a self) -> CoreFuture<'a, Result<CoreHealth, DbError>>;
     fn read_customer_accounts<'a>(
         &'a self,
         request_id: &'a str,

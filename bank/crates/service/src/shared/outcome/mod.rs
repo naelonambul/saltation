@@ -99,10 +99,11 @@ impl Recorder {
         now: DateTime<FixedOffset>,
         mut response: Response,
     ) -> Response {
-        let (completion_committed, core_completion_unknown) = {
-            let guard = self.stats.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.completion_committed, guard.core_completion_unknown)
-        };
+        let completion_committed = self
+            .stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .completion_committed;
         if self.excluded || completion_committed {
             return response;
         }
@@ -147,9 +148,6 @@ impl Recorder {
         }
         if let Some(replayed) = metadata.replayed {
             event.payload["replayed"] = replayed.into();
-        }
-        if core_completion_unknown {
-            event.payload["core_completion"] = "unknown".into();
         }
         let operation = if matches!(response.status().as_u16(), 401 | 403) {
             money_operation(&self.method, &self.endpoint)

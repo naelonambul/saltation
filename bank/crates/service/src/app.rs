@@ -131,37 +131,12 @@ pub struct ServiceState {
 }
 
 pub type AppState = ServiceState;
-fn has_product_signing_key() -> bool {
-    std::env::var("SALTATION_CORE_PRODUCT_SIGNING_KEY")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
-}
-
 async fn readyz(State(state): State<AppState>) -> (StatusCode, axum::Json<serde_json::Value>) {
     match state.db.run(|s| s.query_row::<i64>(&READY_PING, &[])).await {
-        Ok(1) => match state.core.healthz().await {
-            Err(_) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(json!({"status":"not_ready","oracle":"ok","core":"unavailable"})),
-            ),
-            Ok(bank_common::core_rpc::CoreHealth::Remote) if has_product_signing_key() => (
-                StatusCode::OK,
-                axum::Json(json!({"status":"ready","oracle":"ok","core":"ok"})),
-            ),
-            Ok(bank_common::core_rpc::CoreHealth::Remote) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(json!({
-                    "status": "not_ready",
-                    "oracle": "ok",
-                    "core": "ok",
-                    "product_signing_key": "missing"
-                })),
-            ),
-            Ok(bank_common::core_rpc::CoreHealth::Local) => (
-                StatusCode::OK,
-                axum::Json(json!({"status":"ok","oracle":"ok"})),
-            ),
-        },
+        Ok(1) => (
+            StatusCode::OK,
+            axum::Json(json!({"status":"ok","oracle":"ok"})),
+        ),
         Ok(_) | Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(json!({ "status": "not_ready", "oracle": "unavailable" })),

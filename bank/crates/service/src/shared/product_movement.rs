@@ -1,5 +1,5 @@
 use crate::app::AppState;
-use crate::core_rpc::CoreMovementRpcError;
+use crate::core_rpc::MovementDispatchError;
 use crate::core_rpc::movements::{
     MovementCommand, MovementError, MovementRecord, MovementResponse,
 };
@@ -36,20 +36,6 @@ pub async fn lookup(
         .await
 }
 
-fn movement_error(error: CoreMovementRpcError) -> MovementError {
-    match error {
-        CoreMovementRpcError::Invalid => MovementError::Invalid,
-        CoreMovementRpcError::Conflict => MovementError::Conflict,
-        CoreMovementRpcError::ClosedBusinessDay
-        | CoreMovementRpcError::Transport(_)
-        | CoreMovementRpcError::Busy => MovementError::Db(DbError::Busy),
-        CoreMovementRpcError::Unauthorized => {
-            MovementError::Db(DbError::Config("Core RPC unauthorized".into()))
-        }
-        CoreMovementRpcError::Config(msg) => MovementError::Db(DbError::Config(msg)),
-    }
-}
-
 pub async fn execute_or_recover(
     state: &AppState,
     stats: &RequestStats,
@@ -77,7 +63,7 @@ async fn coordinate<F: Future<Output = Result<Option<MovementRecord>, MovementEr
     is_retry: bool,
     find: impl Fn() -> F,
     dispatch: impl Future<
-        Output = Result<Result<MovementResponse, CoreMovementRpcError>, MovementError>,
+        Output = Result<Result<MovementResponse, MovementDispatchError>, MovementError>,
     >,
 ) -> Result<DispatchOutcome, MovementError> {
     let recover = || async {
@@ -97,9 +83,8 @@ async fn coordinate<F: Future<Output = Result<Option<MovementRecord>, MovementEr
     }
     let closed = match dispatch.await? {
         Ok(response) => return Ok(DispatchOutcome::Recorded(response.record)),
-        Err(CoreMovementRpcError::ClosedBusinessDay) => true,
-        Err(CoreMovementRpcError::Busy | CoreMovementRpcError::Transport(_)) => false,
-        Err(error) => return Err(movement_error(error)),
+        Err(MovementDispatchError::ClosedBusinessDay) => true,
+        Err(MovementDispatchError::Busy) => false,
     };
     match recover().await? {
         Some(result) => Ok(result),
@@ -172,29 +157,22 @@ mod tests {
     async fn ambiguous_dispatch_checks_lookup() {
         let (command, record) = fixture();
         for hit in [true, false] {
-            for error in [
-                CoreMovementRpcError::Busy,
-                CoreMovementRpcError::Transport("reset".into()),
-            ] {
-                let looked_up = std::cell::Cell::new(false);
-                let result = coordinate(
-                    &command,
-                    false,
-                    || {
-                        looked_up.set(true);
-                        std::future::ready(Ok(hit.then(|| record.clone())))
-                    },
-                    async { Ok(Err(error)) },
-                )
-                .await;
-                assert!(looked_up.get());
-                if hit {
-                    assert!(
-                        matches!(result, Ok(DispatchOutcome::Recorded(found)) if found == record)
-                    );
-                } else {
-                    assert!(matches!(result, Err(MovementError::Db(DbError::Busy))));
-                }
+            let looked_up = std::cell::Cell::new(false);
+            let result = coordinate(
+                &command,
+                false,
+                || {
+                    looked_up.set(true);
+                    std::future::ready(Ok(hit.then(|| record.clone())))
+                },
+                async { Ok(Err(MovementDispatchError::Busy)) },
+            )
+            .await;
+            assert!(looked_up.get());
+            if hit {
+                assert!(matches!(result, Ok(DispatchOutcome::Recorded(found)) if found == record));
+            } else {
+                assert!(matches!(result, Err(MovementError::Db(DbError::Busy))));
             }
         }
     }
@@ -204,9 +182,9 @@ mod tests {
         let (command, _) = fixture();
         for closed in [true, false] {
             let error = if closed {
-                CoreMovementRpcError::ClosedBusinessDay
+                MovementDispatchError::ClosedBusinessDay
             } else {
-                CoreMovementRpcError::Busy
+                MovementDispatchError::Busy
             };
             let result = coordinate(&command, false, || std::future::ready(Ok(None)), async {
                 Ok(Err(error))

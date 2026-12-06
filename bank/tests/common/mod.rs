@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod card_network;
+pub mod core_ops;
 
 use axum::Router;
 use axum::body::Body;
@@ -67,8 +68,6 @@ pub async fn state() -> AppState {
         db,
         clock,
         limits: Default::default(),
-        core_target: bank::app::CoreTarget::Local,
-        core_rpc_token: None,
         ingress: bank::app::IngressAuth::new(Some("sim-test"), Some("internal-test")).unwrap(),
         maintenance_minutes: 0,
     }

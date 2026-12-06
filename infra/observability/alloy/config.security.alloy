@@ -7,17 +7,8 @@ local.file_match "bank" {
   path_targets = [{ "__path__" = "/var/log/saltation/app*.log", "job" = "bank" }]
 }
 
-local.file_match "bank_core" {
-  path_targets = [{ "__path__" = "/var/log/saltation/core/app*.log", "job" = "bank-core" }]
-}
-
 loki.source.file "bank" {
   targets    = local.file_match.bank.targets
-  forward_to = [loki.process.bank.receiver]
-}
-
-loki.source.file "bank_core" {
-  targets    = local.file_match.bank_core.targets
   forward_to = [loki.process.bank.receiver]
 }
 
