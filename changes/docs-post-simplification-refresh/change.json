@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "docs-post-simplification-refresh",
+  "kind": "architecture",
+  "title": "Refresh active docs for single-process bank, Classic-only stack, and simplified generator/loadtest",
+  "base": {
+    "ref": "main",
+    "commit": "df6b65ab81be53ccbf9205fee11f305a2b28880d"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:f0bedbda8633c485a4c488ec0e49d3fa04df6b071af5e9fcb97e1614a1488235"
+  },
+  "write_scope": [
+    "README.md",
+    "README.ko.md",
+    "spec.md",
+    "generator/README.md",
+    "loadtest/README.md"
+  ],
+  "approvals": [
+    {
+      "artifact": "spec.md",
+      "sha256": "sha256:15b9159dc9e8c6d6e5ea5bae084a1c1683477e88f70a143322e33f227467c7f3",
+      "by": "ckh",
+      "at": "2026-12-06T13:44:17Z"
+    },
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:9677497bf6968717ca9d33b010f082e3de7f9c764ccf1802d1cabd178f95dadb",
+      "by": "ckh",
+      "at": "2026-12-06T13:44:17Z",
+      "write_scope_sha256": "sha256:66f99286623e1cdc1d1d7936e5b85212b6e6fb62b0718d645369b85c80315d65"
+    }
+  ]
+}

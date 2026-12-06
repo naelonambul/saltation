@@ -79,10 +79,9 @@ flowchart LR
   end
 
   subgraph Core["Rust Bank Workspace (axum / tokio)"]
-    PubL["bank :8080 (bank-service)"]:::duneRust
-    BankCore["bank-core RPC :8082 (bank-core)"]:::duneRust
-    MetL["Metrics :9100\n(job=bank / job=bank-core)"]:::duneRust
-    Relay["Transactional Outbox Relay"]:::duneRust
+    PubL["bank :8080 (single process: bank-service -> CoreOps -> bank-core)"]:::duneRust
+    MetL["Metrics :9100 (job=bank)"]:::duneRust
+    Relay["Transactional Outbox Relay (MongoDB + Kafka)"]:::duneRust
   end
 
   subgraph Data["Data & Truth Stores"]
@@ -92,7 +91,7 @@ flowchart LR
   end
 
   subgraph Obs["Observability Stack"]
-    Alloy["Grafana Alloy\n(job=bank & job=bank-core logs)"]:::duneBlue
+    Alloy["Grafana Alloy\n(job=bank + Snort alert split)"]:::duneBlue
     Loki[("Loki")]:::duneBlue
     Prom[("Prometheus")]:::duneBlue
     Grafana["Grafana :3000"]:::duneBlue
@@ -106,7 +105,6 @@ flowchart LR
   Gen -->|HTTP + X-Sim-Token| PubL
   Gen -->|Journal & labels before HTTP| MongoTruth
   PubL --> Oracle
-  PubL --> BankCore --> Oracle
   Oracle -->|Batches of 500| Relay
   Relay -->|Batch insert| MongoLogs
   Core -->|JSON lines| Alloy --> Loki --> Grafana
@@ -115,13 +113,12 @@ flowchart LR
 
 ### Listeners & Network Boundaries
 
-Business clients and generators share one service port (`bank :8080`). The Service role (`bank-service`) delegates ledger mutations and Core-owned operations to `bank-core` over private RPC (`:8082`). In Compose, `SALTATION_CORE_RPC_TOKEN` and `SALTATION_CORE_PRODUCT_SIGNING_KEY` are required via `:?` interpolation (an unset or empty value fails Compose startup before containers launch); at runtime in split-role mode, `/healthz` reports process liveness (`200`), while Core `/core/v1/healthz` (authenticated with `X-Core-Token`) and Service `/readyz` fail closed with `503` if `SALTATION_CORE_PRODUCT_SIGNING_KEY` is missing or blank. Service readiness also requires a fresh, domain-separated HMAC nonce challenge proving that both roles share that key; mismatched keys return `503`. Core probes its own Oracle connection with non-mutating `SELECT 1 FROM DUAL` before returning readiness or a signed challenge response; Core database failure also makes Service unready.
+Business clients and generators share one combined `bank` process (`:8080`). `bank-service` invokes `bank-core` in-process through the typed `CoreOps` trait (`LocalCoreOps`), preserving compile-time crate isolation without an internal HTTP hop. In Compose, `SALTATION_CORE_PRODUCT_SIGNING_KEY` is required via `:?` interpolation; `/healthz` reports process liveness (`200`) and `/readyz` checks database readiness (`SELECT 1 FROM DUAL`) and fails closed (`503`) if the signing key or Oracle connection is unavailable.
 
 | Listener | Port / Intended caller network | Routes | Context Handling |
 |---|---|---|---|
-| **bank** (`SALTATION_ROLE=service`) | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth/2.0/**`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | A valid `X-Sim-Token` selects generator context. Internal controls require `X-Internal-Token`. `/core/v1/**` is never exposed on `:8080` (`404`). |
-| **bank-core** (`SALTATION_ROLE=core`) | `:8082` (`core_rpc`) | `/core/v1/**` | Private, `X-Core-Token` authenticated RPC (plus signed product movement tokens via `SALTATION_CORE_PRODUCT_SIGNING_KEY`). |
-| **Metrics** | `bank:9100` (`obs`, loopback `127.0.0.1:9100`), `bank-core:9100` (`obs`, private) | `/metrics` | Scraped by Prometheus as separate `job="bank"` and `job="bank-core"` targets; Alloy similarly tails `/var/log/saltation/app*.log` (`job="bank"`) and `/var/log/saltation/core/app*.log` (`job="bank-core"`). |
+| **bank** | `:8080` (`edge`, `internal`) | `/healthz`, `/readyz`, `/oauth/2.0/**`, `/v2.0/**`, `/mydata/v1/**`, `/savings/v1/**`, `/pension/v1/**`, `/insurance/v1/**`, `/investment/v1/**`, `/installment/v1/**`, `/admin/v1/**`, `/atm/v1/**`, `/card/v1/**`, `/internal/v1/**` | A valid `X-Sim-Token` selects generator context. Internal controls require `X-Internal-Token`. |
+| **Metrics** | `bank:9100` (`obs`, loopback `127.0.0.1:9100`) | `/metrics` | Scraped by Prometheus as `job="bank"`; Alloy tails `/var/log/saltation/app*.log` (`job="bank"`). |
 
 ---
 
@@ -256,18 +253,18 @@ saltation/
 ├── bank/                      # Rust 5-member Cargo workspace (axum, tokio, oracledb, mongodb)
 │   ├── migrations/            # Numbered plain-SQL Oracle migrations (0001..0031)
 │   ├── crates/
-│   │   ├── common/            # bank-common: Oracle pool, sql_stmt!, auth, telemetry, Core RPC DTOs
-│   │   ├── core/              # bank-core: private Core RPC, ledger, clock/rollover, outbox_relay, daily_close
+│   │   ├── common/            # bank-common: Oracle pool, sql_stmt!, auth, telemetry, typed CoreOps DTOs
+│   │   ├── core/              # bank-core: in-process LocalCoreOps, ledger, clock/rollover, outbox_relay, daily_close
 │   │   ├── service/           # bank-service: public HTTP router, MyData read model, product orchestration
 │   │   └── saltation-ids/     # Pure-Rust ONNX RandomForest scorer & FDS-IDS advisory correlator
-│   ├── src/                   # Root `bank` binary composing Role::All, Role::Core, or Role::Service
+│   ├── src/                   # Single-process `bank` binary composing bank-service + bank-core
 │   └── tests/                 # Contract, pool, SQL access-plan, and Oracle integration tests
 ├── generator/                 # Rust synthetic traffic, fraud (A-G), and MyData (M1-M4) generator
 ├── pipelines/                 # Classic Spark/YARN DataFrame Bronze & Silver jobs (bank + security)
 ├── ml/                        # Offline Parquet-to-ONNX RandomForest baselines (fds-baseline, ids-baseline)
 ├── web/                       # TypeScript + React workspace (pnpm: apps/mobile, packages/api-client)
 ├── infra/                     # Container and runtime configuration
-│   ├── compose/               # Compose stack (classic.yml + security.yml default; rust-platform.yml optional)
+│   ├── compose/               # Compose stack (classic.yml + security.yml)
 │   ├── security/              # Snort 3 passive NIDS config (`snort.lua`, `rules/local.rules`)
 │   ├── oracle/                # Oracle 19c EE (19.19) image build, setup SQL, smoke scripts
 │   ├── mongo/                 # MongoDB init scripts (bank_logs and truth users)
@@ -317,7 +314,7 @@ Default host loopback bindings in [`infra/compose/compose.yml`](infra/compose/co
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | Configured via `ORACLE_PUBLISH` (default `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | Configured via `MONGO_PUBLISH` (default `127.0.0.1:27017`) |
 
-`bank-core` RPC (`:8082`), `bank-core` metrics (`:9100`), Loki, and Prometheus are private to internal Docker networks.
+Loki and Prometheus are private to internal Docker networks.
 
 ### 3. Seed Data & Run the Generator
 
@@ -350,9 +347,9 @@ python3 scripts/repo.py verify --change <id> --full
 | Group | Check IDs | Command | Scope |
 |---|---|---|---|
 | `core` | `control-plane`, `comment-ratchet` | `python3 scripts/tests/run.py`, `scripts/ops/check_new_comments.py` | `repo.py`, `guard.py`, SDLC gates, path routing, and zero-new-comment ratchet |
-| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust formatting, Clippy, `bank-service` dependency boundary (`cargo tree`), unit/contract/loadtest checks (`lld` + `debug = "line-tables-only"`; hosted `rust` job passes `CARGO_BUILD_JOBS=4`, default `1`) |
+| `rust` | `rust-fmt`, `rust-clippy`, `rust-unit`, `generator-rust-lint`, `generator-rust-test`, `loadtest-lint`, `loadtest-test` | `scripts/dev/ci-rust.sh fmt\|clippy\|test`, `scripts/dev/ci-generator.sh lint\|test`, `scripts/dev/ci-loadtest.sh lint\|test` | Rust formatting, Clippy, `bank-service` dependency boundary (`cargo tree`), unit/contract/`saltation-ids` bundle/loadtest checks (`lld` + `debug = "line-tables-only"`; hosted `rust` job passes `CARGO_BUILD_JOBS=4`, default `1`) |
 | `web` | `web-lint`, `web-typecheck`, `web-test`, `web-build` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | ESLint, TypeScript type checking, Vitest tests, and SPA build |
-| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | Observability/retention, event contracts, security negative tests, Compose budgets, lakehouse bootstrap, pipelines, and ML checks |
+| `python` | `ops-*`, `pipelines-*`, `ml-*` | `unittest` / `scripts/dev/ci-{pipelines,ml}.sh` | Observability/retention, event contracts, security negative tests, Compose budgets, pipelines, and ML checks |
 | `oracle` | `compose-config`, `compose-classic-config`, `compose-budget`, `oracle-integration` | `scripts/dev/it-oracle.sh all-with-browser-dates` | Compose config/budget validation plus end-to-end Oracle 19c + MongoDB integration (including `mydata-tier1`/`2`, `observability`, and `browser-dates` in one Oracle lifetime) |
 
 To run an individual integration suite against the reusable `saltation-it` test database:
@@ -379,7 +376,7 @@ Delivery follows the stages in [`spec.md` § Delivery](spec.md). **Stages 1–6 
 | **5** | **Admin Interface (API Server)** | Analyst login (`/admin/v1/login`) and read-only lookup endpoints backing F-39 | **Merged** (`#19`) |
 | **6** | **Generator Scenarios** | Personas, scenarios **A–G**, lookalikes, crash-recoverable truth journal & dual-subject labels, backfill clock & outbox hysteresis, run manifests | **Merged** (`#20`) |
 | **—** | **Driver & Oracle Tuning** | Pure-Rust `oracledb` driver & FIFO session pool (`#13`), KST browser dates (`#12`), test speedups (`#14`, `#21`), Oracle SQL/index tuning (`#15`, `#17`, `#22`) | **Merged** |
-| **—** | **MyData Tier 1/2 & Post-Core-Split Hardening** | MyData product domains & M1–M4 generator scenarios (`#110` and prior feature PRs); persistent product operation recovery, 4-member `bank` workspace split, resumable `generator-mydata`, typed MyData `READ ONLY` snapshots, CI build/harness speedups, fail-closed signing-key readiness & separated `bank`/`bank-core` telemetry (`#111`–`#121`) | **Merged** |
+| **—** | **MyData, IDS Pipeline & MLOps Simplification** | MyData Tier 1/2 domains & M1–M4 scenarios (`#110`–`#121`); Snort 3 passive IDS + Classic Spark/YARN Bronze/Silver + `saltation-ids` ONNX scorer (`#135`–`#136`); retired optional Rust platform, collapsed internal `bank-core` HTTP RPC into single-process modular monolith, and simplified `generator`/`loadtest` (`#137`–`#139`) | **Merged** |
 | **7** | **Web UI** | Remaining F-38 mobile screens (password reset, payees, recipient inquiry in transfer flow, products, term deposits, loans) and the F-39 analyst admin web app | **Up Next** |
 | **8** | **Operations** | Cloudflare Tunnel exposure & negative tests, Grafana dashboards, retention, N-1..N-3 load tests, 365-day backfill + 24-hour live run | **Planned** |
 

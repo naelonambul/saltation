@@ -157,75 +157,56 @@ The code is organised **by feature** (vertical slices): the Rust server follows 
 | Bank server | `bank/` | The Rust API server (layout below) | Rust, SQL |
 | Web | `web/apps/mobile`, `web/apps/admin`, `web/packages/api-client` | Customer and analyst SPAs; a typed client generated from `contracts/` | TypeScript, React |
 | Advisory correlation | `bank/crates/saltation-ids` | Pure-Rust ONNX TreeEnsembleClassifier scoring and advisory FDS-IDS correlation. | Rust |
-| Generator | `generator/` | Personas, scenario engine, seed, backfill and live drivers, truth writer, run manifests | Python |
-| Real-time detection | `detect/` | Streaming FDS consumer on Apache Kafka, rule + `ort` (ONNX) inference, `fds_alerts` / `fds_detect` serving, Prometheus metrics (Stage 12+; never imports `bank`, never reads `truth`) | Rust |
+| Generator | `generator/` | Personas, scenario engine, seed, backfill and live drivers, truth writer, run manifests | Rust |
+| Real-time detection (planned) | `detect/` | Planned Stage 12 streaming FDS consumer on Apache Kafka (not yet present in tree; advisory scoring currently lives in `bank/crates/saltation-ids`) | Rust |
 | Medallion pipelines | `pipelines/` | Classic PySpark DataFrame jobs on YARN write Iceberg on HDFS. `bronze_yarn.py` ingests bank and security Bronze. `silver_security.py` aggregates one-minute security features. | Python |
 | Offline ML | `ml/` | Classic Spark/Iceberg inputs for `fds-baseline` and `ids-baseline` RandomForestClassifier ONNX bundles. | Python |
-| Infra | `infra/` | OCI Compose core, Classic stack and optional `rust-platform.yml`. Passive Snort 3 overlay `infra/compose/security.yml` uses `infra/security/snort/{snort.lua,rules/local.rules}`. Alloy v1.10.1 sends `alert_json` to Loki without the `filename` label and to Kafka `security_events`. `extractor.conn` goes only to Kafka. Grafana presents alerts in `security.json`. | YAML, shell, HCL |
-| Load tests | `loadtest/` | N-1 to N-3 workloads, N-5 ledger and daily-close proof, N-7/N-8 host evidence, and reports | Rust |
+| Infra | `infra/` | OCI Compose core and Classic stack (`classic.yml`). Passive Snort 3 overlay `infra/compose/security.yml` uses `infra/security/snort/{snort.lua,rules/local.rules}`. Alloy v1.10.1 sends `alert_json` to Loki without the `filename` label and to Kafka `security_events`. `extractor.conn` goes only to Kafka. Grafana presents alerts in `security.json`. | YAML, shell, HCL |
+| Load tests | `loadtest/` | N-1 to N-3 transfer workloads, N-5 Oracle ledger and daily-close reconciliation, and reports | Rust |
 
 **Transfer load test layout**
 
-- `loadtest/` builds and ships a single Rust `saltation-loadtest` executable for native and Compose use. The suite owns synthetic account setup and authentication, scenario selection, pacing and HTTP transfer outcomes, server metrics, Oracle and host evidence, acceptance decisions, and report files. It uses the Bank HTTP contract and read-only Oracle evidence queries as an external test operator. It does not link the Bank crate or reuse its ledger calculations.
-- Keep the current CLI commands, options, environment variables, exit codes, and required JSON and Markdown evidence fields compatible. Additive diagnostics may identify dispatch misses by cause. Existing Compose entry points, bind mounts, private endpoints, and the unprivileged runtime remain supported. The Rust CLI owns the full run and needs no Python runtime.
-- Preserve the fixed N-1 through N-3 workloads, reproducible actor selection, single-receiver contention, window and drain boundaries, bounded concurrency, and per-attempt request and transaction IDs. The sender counts missed and late dispatches explicitly. Missing slots are never silently replaced. The acceptance thresholds and the conditions for `PASS`, `FAIL`, `INCOMPLETE`, and `EXPLORATORY` remain in force.
-- Preserve independent Oracle proof of request outcomes, ledger balances and sequences, duplicate movements, F-21 violations, and completed daily close. Preserve primary-host target binding, cgroup and co-tenant evidence, server-side metric coverage and private handling of Oracle performance captures. Never silently skip a required check or repeat a partially sent workload.
-- Before removing the Python suite from runtime delivery, run both implementations against the same isolated Mac mini Bank and Oracle fixture. Compare the 200 TPS N-3 window in both execution orders, run the other scenario entry points, and cover success, typed business rejection, transport uncertainty, ledger inconsistency, and missing host evidence with regression tests. Qualifying the primary OCI host still requires its own prescribed runs and evidence.
+- `loadtest/` builds and ships a single Rust `saltation-loadtest` executable for native and Compose use. The suite owns synthetic account setup and authentication, scenario selection, pacing and HTTP transfer outcomes, server metrics, independent Oracle N-5 ledger reconciliation, acceptance decisions, and report files. It uses the Bank HTTP contract and read-only Oracle queries as an external operator without linking the Bank crate or reusing its ledger calculations.
+- Preserve the fixed N-1 through N-3 workloads, reproducible actor selection, single-receiver contention, window and drain boundaries, bounded concurrency, and per-attempt request and transaction IDs. The sender counts missed and late dispatches explicitly; missing slots are never silently replaced. Acceptance outcomes (`PASS`, `FAIL`, `INCOMPLETE`, `EXPLORATORY`) evaluate workload delivery, server metrics, and independent Oracle proof of request outcomes, ledger balances and sequences, duplicate movements, F-21 violations, and completed daily close. Keep Oracle performance captures private.
 
 **Bank server layout**
 
-`bank/` is a four-package Cargo workspace (`members = ["crates/*"]`, `default-members = ["."]`, resolver 3, single root `Cargo.lock`, workspace-inherited `#![forbid(unsafe_code)]` and Clippy deny lints) that enforces the Service/Core role boundary at compile time while shipping one `bank` composition executable (`SALTATION_ROLE=all|core|service`):
+`bank/` is a five-package Cargo workspace (`members = ["crates/*"]`, `default-members = ["."]`, resolver 3, single root `Cargo.lock`, workspace-inherited `#![forbid(unsafe_code)]` and Clippy deny lints) that enforces the Service/Core boundary at compile time while shipping a single combined `bank` process:
 
 ```text
 bank/
 ├── Cargo.toml             # workspace root + `bank` composition package (default member)
 ├── migrations/            # numbered plain-SQL schema migrations (embedded by `bank-core`)
 ├── src/
-│   ├── main.rs            # config, role selection (All/Core/Service), wiring, listeners
-│   ├── app.rs             # role router composition and test-facing AppState wiring
+│   ├── main.rs            # single-process startup: migrations, clock, outbox relay, :8080 + :9100
+│   ├── app.rs             # in-process service_router composition and test-facing AppState wiring
 │   └── lib.rs             # composition & test-facing facade re-exports
-├── tests/                 # 29 named integration test targets against `bank`
+├── tests/                 # named integration test targets against `bank`
 └── crates/
     ├── common/            # `bank-common`: role-neutral Oracle pool/values/sql_stmt!, request context,
     │                      # telemetry, shared API/domain/auth/limit types, readonly clock primitives,
-    │                      # and typed Core RPC wire/operation trait contracts (no workspace deps)
-    ├── core/              # `bank-core` (-> `bank-common`): private Core RPC router, in-process Core
-    │                      # ops implementation, Core feature operations & SQL, `shared::ledger`
-    │                      # (sole writer of balances/tx rows/TRANSFER/daily totals), `outbox_relay`
-    │                      # (`rdkafka`, `mongodb`), migrations, writable clock & rollover jobs
-    └── service/           # `bank-service` (-> `bank-common`): public HTTP router, ingress middleware,
-                           # Service feature handlers & SQL (auth, accounts, transfers, inbound, payees,
-                           # deposits, loans, mydata, installment, insurance, savings, investment,
-                           # pension, atm, cards, admin, internal), outbound HTTP CoreClient,
-                           # and `product_movement` orchestration
+    │                      # and typed `CoreOps` operation trait & domain contracts (no workspace deps)
+    ├── core/              # `bank-core` (-> `bank-common`): in-process `LocalCoreOps` implementation,
+    │                      # Core feature operations & SQL, `shared::ledger` (sole writer of balances/
+    │                      # tx rows/TRANSFER/daily totals), `outbox_relay` (`rdkafka`, `mongodb`),
+    │                      # migrations, writable clock & rollover jobs
+    ├── service/           # `bank-service` (-> `bank-common`): public HTTP router, ingress middleware,
+    │                      # Service feature handlers & SQL (auth, accounts, transfers, inbound, payees,
+    │                      # deposits, loans, mydata, installment, insurance, savings, investment,
+    │                      # pension, atm, cards, admin, internal), and `product_movement` orchestration
+    └── saltation-ids/     # Pure-Rust ONNX RandomForest scorer & FDS-IDS advisory correlator
 ```
 
 - **Allowed dependency direction:** `bank` → (`bank-service`, `bank-core`, `bank-common`), `bank-service` → `bank-common`, `bank-core` → `bank-common`. `bank-service` and `bank-core` never depend on each other.
 - **Unreachable internals:** `bank-service` has zero compile-time dependency on `bank`, `bank-core`, `rdkafka`, `rdkafka-sys`, `mongodb`, `shared::ledger`, `outbox_relay`, migrations, or writable clock/rollover job execution. CI enforces this via `cargo tree` on `bank-service`.
-- **Where a new feature goes:** Public HTTP routes, request validation, and Service-side SQL live under `bank/crates/service/src/features/<capability>/`; any ledger posting, Core RPC handler, or rollover job for that capability lives under `bank/crates/core/src/features/<capability>/`; only wire DTOs or operation traits shared across the boundary go in `bank-common`.
-- **Combined (`all`) vs split (`core`/`service`) composition:** `bank-service` accepts a required typed Core operations handle rather than a nullable fallback. Root `bank` injects the HTTP `CoreClient` in `Role::Service` and the in-process `bank-core` implementation (sharing the same `Clock` and operation barrier) in `Role::All`.
+- **Where a new feature goes:** Public HTTP routes, request validation, and Service-side SQL live under `bank/crates/service/src/features/<capability>/`; any ledger posting, Core operation, or rollover job for that capability lives under `bank/crates/core/src/features/<capability>/`; only domain DTOs or operation traits shared across the boundary go in `bank-common`.
+- **In-process composition:** `bank-service` accepts a required typed `Arc<dyn CoreOps>` handle. Root `bank` injects `LocalCoreOps` (sharing the same `Clock` and operation barrier) directly in-process without an internal HTTP hop.
 
 Each feature folder holds its router/handlers or Core operations, rules, repository and its own `sql/` directory of hand-written Oracle statements.
 
 **Web app layout** (both apps): `src/app/` → `src/features/<feature>/` (`api/`, `components/`, `hooks/`, `types.ts`, `index.ts`) → `src/shared/`. Mobile features: auth, accounts, transfers, payees, deposits, loans. Admin features: auth, customer-lookup, account-transactions, transfer-detail, daily-close.
 
-**Generator layout:** Rust crate `saltation-gen` under `generator/src/` (`app/` CLI and runner, `features/` seeding/normal/atm/bc/cards/behavior/stage6 vertical slices, `shared/` typed Bank HTTP client, MongoDB truth/journal store, personas, planning, and seeding). Base Compose (`generator/Dockerfile`), CI, and lab deployments all build and run the single Rust `saltation-gen` binary; the legacy Python `saltation_gen` package is retired.
-
-**Rust generator candidate on Mac mini and OCI**
-
-- Build one Rust `saltation-gen` executable and a non-root ARM64 candidate image for Compose. Develop and run the first verification on Mac mini. The application entry point wires feature modules for seeding, normal activity, scenario and lookalike planning, and Stage 6 execution. Stage 6 owns backfill, cutover, live scheduling and resume decisions. Shared modules own the typed Bank HTTP boundary, MongoDB truth and run journal access, and common persona and configuration types. Features use shared interfaces without importing sibling features. Each module keeps its implementation private. Automated checks cover dependency direction and OpenAPI conformance.
-- Compare the candidate with the pinned Python generator in the same isolated, task-owned Mac mini environment. Use the same Bank, Oracle and MongoDB images, fresh equivalent synthetic state and the same seed, clock and workload inputs. Keep the public CLI commands, arguments, defaults, environment and exit behavior compatible. Compare planned identities, subjects, scenario counts, schedule and checkpoint digests, outbound requests, terminal outcomes and run manifests. Preserve request context, retry identifiers, maintenance-window handling and outbox hysteresis.
-- Preserve the MongoDB truth document and journal contracts, including journaled pre-label writes before HTTP, account and customer subject scope, and records for two-subject operations. Test exclusive ownership, stale-owner fencing, interrupted writes, partial work, and recovery after a lost acknowledgement during backfill-to-live cutover. Use a single implementation per run. A candidate rejects incompatible journals before claiming ownership, changing the fixture clock or sending workload requests. The generator uses the existing Bank HTTP contracts and connects only to MongoDB `truth` for persistence.
-- Exercise the existing B/C, cards, normal behavior, Stage 6 scenario and lifecycle proofs on Mac mini with the real Bank and MongoDB and independent Bank-side verification. Run the Rust candidate through its non-root Compose entry point and capture elapsed time and resource evidence.
-- After the Mac mini proofs pass, verify the same candidate image on OCI ARM64 in a dedicated Compose project with isolated synthetic data and a separate business clock. Confirm that representative backfill and live activity, run manifests, truth reconciliation and restart recovery agree with the Mac mini proof. Record throughput, container CPU, peak memory, health and restarts under the OCI host constraints.
-
-**Default generator for fresh OCI runs**
-
-- Qualify one digest-pinned Rust image on OCI ARM64 before selecting it by default for fresh synthetic runs. Use isolated Oracle and MongoDB volumes, a dedicated Bank clock and loopback-only fixture listeners. Use the regular OCI service topology and effective resource ceilings, including the co-hosted observability and edge services in the N-7 budget.
-- Before selecting the default, cold-provision 20,000 customers and complete nine consecutive simulated business days of backfill with normal activity enabled and representative scenario quotas sized for that window. Use N-6 security settings. Record provisioning time and backfill throughput separately. Verify that all nine dates close, the seven-day normal-operation journal retention boundary is crossed, and the retained checkpoints and truth reconcile with Bank evidence. Apply N-5 and require zero unexpected declines in required scenarios or unresolved operations, all planned scenario credits, and a drained outbox.
-- Keep independent fault-injection evidence for cutover recovery, owner fencing and outbox backpressure.
-- During provisioning and the nine-day backfill, record per-container resource use, host headroom, health, lifecycle events and outbox lag. Fail on an unexpected restart, OOM kill, health loss, missed required work, sustained outbox backlog growth or failure to drain.
-- Keep one implementation per run. Continue existing Python runs with their original implementation and journal. Keep Python available for new runs if the OCI default is rolled back. The native x86-64 lab retains Python delivery.
+**Generator layout:** Rust crate `saltation-gen` under `generator/src/` (`app/` CLI and runner, `features/` seeding/normal/atm/bc/cards/behavior/stage6 vertical slices, `shared/` typed Bank HTTP client, MongoDB truth/run store, personas, planning, and seeding). Base Compose (`generator/Dockerfile`), CI, and lab deployments build and run the single Rust `saltation-gen` binary; the legacy Python `saltation_gen` package and comparison harnesses are retired. Stage 6 uses a single-writer fresh-run model with explicit backfill-to-live handoff and durable completion/label integrity (interrupted runs remain marked incomplete and are discarded for a fresh run ID).
 
 ### Dependency direction
 
@@ -260,12 +241,11 @@ Both environments use the same streaming, lakehouse, and compute contracts. OCI 
 browser ─HTTPS─▶ Cloudflare (TLS, Workers VPC) ─tunnel─▶ nginx: mobile web, admin web (static only)
 business clients ─HTTPS─▶ Cloudflare ─tunnel─▶ bank:8080 (business routes; /internal/** denied)
 generator ─HTTP─▶ bank:8080 (business and protected control routes)
-bank (SALTATION_ROLE=service) ─private Core RPC─▶ bank-core:8082 (core-owned operations)
-bank ─▶ Oracle (structured data, outbox) ─ relay ─▶ MongoDB bank_logs (business events)
-                                         └ relay ─▶ Kafka ─▶ Bronze ingestion ─▶ Iceberg on HDFS
-                                                        └──▶ Rust detect/
+bank (bank-service ─in-process CoreOps─▶ bank-core) ─▶ Oracle (structured data, outbox) ─ relay ─▶ MongoDB bank_logs
+                                                                                        └ relay ─▶ Kafka ─▶ Bronze ingestion ─▶ Iceberg on HDFS
+                                                                                                       └──▶ Rust detect/ (planned Stage 12)
 Spark on YARN ─▶ Iceberg medallion and AI-ready snapshots ─▶ ML/ONNX
-bank ─ app.log ─▶ Alloy ─▶ Loki ─▶ Grafana;  bank metrics listener ─▶ Prometheus ─▶ Grafana
+bank ─ app.log ─▶ Alloy ─▶ Loki ─▶ Grafana;  bank:9100 ─▶ Prometheus ─▶ Grafana
 generator ─▶ MongoDB truth database (same instance, separate user)
 ```
 
@@ -274,12 +254,9 @@ generator ─▶ MongoDB truth database (same instance, separate user)
 | Listener | Network | Routes | Context |
 |---|---|---|---|
 | Service (8080) | `edge`, `internal` | Mobile `/v2.0/**`, deposits, loans, inbound deposit, ATM, card payments, OAuth token and revoke, admin, protected `/internal/v1/**` | Logical listener and human flag follow token verification below |
-| Core RPC (8082, bank-core) | private | Core-owned operations | Service-owned reads stay with the service |
 | Metrics (9100) | `obs` | `/metrics` | — |
 
-On :8080, customer JWTs, scoped OAuth credentials issued at `/oauth/2.0/token` (card payments: `card`, inbound deposits: `oob`), ATM terminal authentication and admin authentication apply independently of both ingress tokens.
-
-Bank-core retains its separate private metrics listener. The service has no :8081 listener.
+On :8080, customer JWTs, scoped OAuth credentials issued at `/oauth/2.0/token` (card payments: `card`, inbound deposits: `oob`), ATM terminal authentication and admin authentication apply independently of both ingress tokens. The service has no :8081 or :8082 listener.
 
 **Compose services**
 
