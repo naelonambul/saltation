@@ -253,30 +253,30 @@ saltation/
 │   ├── openapi/               # public.yaml, mydata.yaml, atm.yaml, card.yaml, admin.yaml, internal.yaml
 │   ├── schemas/               # saltation.log/1 event envelope schema
 │   └── codes/                 # Response codes, bank codes, ISO country & currency tables
-├── bank/                      # Rust 4-member Cargo workspace (axum, tokio, oracledb, mongodb)
-│   ├── migrations/            # Numbered plain-SQL Oracle schema migrations (0001..0031)
+├── bank/                      # Rust 5-member Cargo workspace (axum, tokio, oracledb, mongodb)
+│   ├── migrations/            # Numbered plain-SQL Oracle migrations (0001..0031)
 │   ├── crates/
-│   │   ├── common/            # bank-common: role-neutral Oracle pool, sql_stmt!, auth, context, telemetry, Core RPC DTOs
-│   │   ├── core/              # bank-core: private Core RPC, ledger, writable clock/rollover, outbox_relay, daily_close
-│   │   └── service/           # bank-service: public HTTP router, MyData read model, product orchestration (no ledger/Kafka/Mongo)
+│   │   ├── common/            # bank-common: Oracle pool, sql_stmt!, auth, telemetry, Core RPC DTOs
+│   │   ├── core/              # bank-core: private Core RPC, ledger, clock/rollover, outbox_relay, daily_close
+│   │   ├── service/           # bank-service: public HTTP router, MyData read model, product orchestration
+│   │   └── saltation-ids/     # Pure-Rust ONNX RandomForest scorer & FDS-IDS advisory correlator
 │   ├── src/                   # Root `bank` binary composing Role::All, Role::Core, or Role::Service
 │   └── tests/                 # Contract, pool, SQL access-plan, and Oracle integration tests
-├── generator/                 # Rust synthetic traffic, fraud scenario (A-G), and resumable MyData (M1-M4) generator
-│   ├── src/                   # app/, features/, shared/ (`saltation-gen`)
-│   └── tests/                 # Schedule, wire-format, backpressure, MyData driver, and journal recovery tests
-├── web/                       # TypeScript + React workspace (pnpm)
-│   ├── apps/mobile/           # Customer mobile web SPA (Korean UI; expanded in Stage 7)
-│   └── packages/api-client/   # Typed client generated from contracts/ (apps/admin arrives in Stage 7)
+├── generator/                 # Rust synthetic traffic, fraud (A-G), and MyData (M1-M4) generator
+├── pipelines/                 # Classic Spark/YARN DataFrame Bronze & Silver jobs (bank + security)
+├── ml/                        # Offline Parquet-to-ONNX RandomForest baselines (fds-baseline, ids-baseline)
+├── web/                       # TypeScript + React workspace (pnpm: apps/mobile, packages/api-client)
 ├── infra/                     # Container and runtime configuration
-│   ├── compose/               # Docker Compose stack (local, ci, tools, platform profiles + classic.yml overlay; N-7 limits)
-│   ├── oracle/                # Oracle Database 19c EE (19.19) image build, setup SQL, smoke scripts
+│   ├── compose/               # Compose stack (classic.yml + security.yml default; rust-platform.yml optional)
+│   ├── security/              # Snort 3 passive NIDS config (`snort.lua`, `rules/local.rules`)
+│   ├── oracle/                # Oracle 19c EE (19.19) image build, setup SQL, smoke scripts
 │   ├── mongo/                 # MongoDB init scripts (bank_logs and truth users)
 │   ├── nginx/                 # Static SPA server config
-│   ├── lab/                   # Native x86-64 5-VM VMware + Ansible deployment playbooks
-│   └── observability/         # Grafana Alloy (bank / bank-core), Loki, Prometheus, and Grafana provisioning
-├── changes/                   # SDLC change packets (change.json, intent.md, spec.md, plan.md, review.md)
-├── scripts/                   # Control plane (repo.py, hooks/guard.py), ops checks, and containerized runners (scripts/dev/)
-├── docs/                      # Reference docs (dev-host.md, agent-testing.md, oracle-tuning-*, test-speed.md, host-setup.md)
+│   ├── lab/                   # Native x86-64 VMware + Ansible playbooks
+│   └── observability/         # Alloy v1.10.1 (bank + Snort split), Loki, Prometheus, Grafana dashboards
+├── changes/                   # SDLC change packets (change.json, intent.md, spec.md, plan.md)
+├── scripts/                   # Control plane (repo.py, hooks/guard.py), ops checks, CI runners
+├── docs/                      # Reference docs (dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # Product baseline: problem, outcomes, constraints, success criteria
 ├── spec.md                    # Product baseline: functional & non-functional specification
 └── checks.json                # Registered verification checks routed by path and group
@@ -313,7 +313,7 @@ Default host loopback bindings in [`infra/compose/compose.yml`](infra/compose/co
 | **Mobile Web App** | `http://localhost:8088` | Customer mobile web SPA |
 | **Bank Service Listener** | `http://127.0.0.1:8080/healthz` | Open Banking (`/v2.0/**`) & Admin (`/admin/v1/**`) API |
 | **Bank Service Metrics** | `http://127.0.0.1:9100/metrics` | Configured via `BANK_METRICS_PUBLISH` (default `127.0.0.1:9100`) |
-| **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` dashboard, Loki logs, Prometheus metrics |
+| **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` & `Saltation security` dashboards, Loki, Prometheus |
 | **Oracle Database 19c EE** | `127.0.0.1:1521` | Configured via `ORACLE_PUBLISH` (default `127.0.0.1:1521`) |
 | **MongoDB** | `127.0.0.1:27017` | Configured via `MONGO_PUBLISH` (default `127.0.0.1:27017`) |
 
