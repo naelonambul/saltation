@@ -29,7 +29,9 @@ def _check_parity(model, session, matrix):
 
 
 def fit_export(
-    train_matrix: np.ndarray, train_targets: np.ndarray, held_matrix: np.ndarray,
+    train_matrix: np.ndarray,
+    train_targets: np.ndarray,
+    held_matrix: np.ndarray,
 ) -> tuple[bytes, np.ndarray, dict]:
     for name, matrix in (("training", train_matrix), ("held-out", held_matrix)):
         if matrix.ndim != 2 or matrix.shape[1] != FEATURE_COUNT or len(matrix) == 0:
@@ -55,7 +57,8 @@ def fit_export(
     outputs = session.get_outputs()
     label, probability = outputs
     if label.name not in {"label", "output_label"} or probability.name not in {
-        "probabilities", "output_probability",
+        "probabilities",
+        "output_probability",
     }:
         raise ValueError(f"Unexpected ONNX output names: {label.name}, {probability.name}")
     _, train_error = _check_parity(model, session, train_matrix)

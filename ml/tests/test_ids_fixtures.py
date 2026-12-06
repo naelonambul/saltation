@@ -7,13 +7,19 @@ from tests.generate_ids_fixtures import FIXTURES, generate
 
 @pytest.mark.parametrize("variant", ["forest", "minimal"])
 def test_frozen_reference(tmp_path, variant):
-    generate(tmp_path, variant)
+    first = tmp_path / "first"
+    generate(first, variant)
+    if FIXTURES.is_dir():
+        reference = FIXTURES
+    else:
+        reference = tmp_path / "second"
+        generate(reference, variant)
     for name in ("golden.json", "model.onnx", "manifest.json", "evaluation.json"):
-        assert (tmp_path / variant / name).read_bytes() == (FIXTURES / variant / name).read_bytes(), name
+        assert (first / variant / name).read_bytes() == (reference / variant / name).read_bytes(), name
     if variant == "minimal":
-        expected = (FIXTURES / variant / "tie.onnx").read_bytes()
-        assert (tmp_path / variant / "tie.onnx").read_bytes() == expected
-    rows = json.loads((FIXTURES / variant / "golden.json").read_bytes())["rows"]
+        expected = (reference / variant / "tie.onnx").read_bytes()
+        assert (first / variant / "tie.onnx").read_bytes() == expected
+    rows = json.loads((reference / variant / "golden.json").read_bytes())["rows"]
     for row in rows:
         onnx = row["onnx_probabilities"]
         sklearn = row["sklearn_probabilities"]

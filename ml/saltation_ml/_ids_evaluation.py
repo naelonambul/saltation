@@ -12,7 +12,10 @@ import pyarrow as arrow
 _KEYS = ("window_start", "sensor", "source_host")
 _CLASSES = ("benign", "attack")
 _CELLS = {
-    (True, False): "ml_only", (False, True): "snort_only", (True, True): "both", (False, False): "neither",
+    (True, False): "ml_only",
+    (False, True): "snort_only",
+    (True, True): "both",
+    (False, False): "neither",
 }
 
 
@@ -50,8 +53,10 @@ def _records(path, data):
 def _read_labels(path, data):
     labels = {}
     for row in _records(path, data):
-        if not isinstance(row, dict) or None in row or not all(
-            isinstance(row.get(field), str) for field in (*_KEYS, "label")
+        if (
+            not isinstance(row, dict)
+            or None in row
+            or not all(isinstance(row.get(field), str) for field in (*_KEYS, "label"))
         ):
             raise ValueError("Expected window_start, sensor, source_host and label strings")
         timestamp = row["window_start"]

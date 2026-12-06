@@ -177,7 +177,6 @@ def check_features(db):
 
 
 class PlanExpr(str):
-
     def alias(self, name):
         return PlanExpr(f"{self} AS {name}")
 

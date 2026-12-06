@@ -19,9 +19,16 @@ START = datetime(2026, 1, 1, tzinfo=UTC)
 MINUTE = timedelta(minutes=1)
 CUTOFF = START + 3 * MINUTE
 NAMES = (
-    "connection_count_1m", "distinct_dst_ips", "distinct_dst_ports", "total_orig_bytes",
-    "total_resp_bytes", "mean_duration", "max_duration", "failed_conn_ratio",
-    "alert_count_1m", "distinct_sid_count",
+    "connection_count_1m",
+    "distinct_dst_ips",
+    "distinct_dst_ports",
+    "total_orig_bytes",
+    "total_resp_bytes",
+    "mean_duration",
+    "max_duration",
+    "failed_conn_ratio",
+    "alert_count_1m",
+    "distinct_sid_count",
 )
 KEY = ("window_start", "sensor", "source_host")
 
@@ -31,8 +38,12 @@ def row(minute, host, values, *, sensor="s", observed=None):
     end = start + MINUTE
     observed = observed or start
     return dict(
-        sensor=sensor, source_host=host, window_start=start, window_end=end,
-        max_observed_time=observed, feature_ready_time=max(end, observed),
+        sensor=sensor,
+        source_host=host,
+        window_start=start,
+        window_end=end,
+        max_observed_time=observed,
+        feature_ready_time=max(end, observed),
     ) | dict(zip(NAMES, values, strict=True))
 
 
@@ -41,13 +52,15 @@ def table():
     normal = [8, 2, 3, 16777217, 11, 0.0, 1.5, 0.25, 0, 0]
     alert = [0, 0, 0, 0, 0, None, None, 0.0, 4, 2]
     late = CUTOFF + timedelta(microseconds=1)
-    return pa.Table.from_pylist([
-        row(3, "benign", normal),
-        row(2, "b", normal, sensor="z"),
-        row(2, "b", alert),
-        row(0, "attack", alert, observed=late),
-        row(2, "a", normal),
-    ])
+    return pa.Table.from_pylist(
+        [
+            row(3, "benign", normal),
+            row(2, "b", normal, sensor="z"),
+            row(2, "b", alert),
+            row(0, "attack", alert, observed=late),
+            row(2, "a", normal),
+        ]
+    )
 
 
 def write_parts(directory, table):
@@ -62,8 +75,8 @@ def model_outputs(blob, inputs):
     assert signature.name == "features"
     assert signature.type == "tensor(float)"
     assert len(signature.shape) == 2 and signature.shape[1] == 12
-    label, = [out.name for out in session.get_outputs() if out.type == "tensor(int64)"]
-    score, = [out.name for out in session.get_outputs() if out.type == "tensor(float)"]
+    (label,) = [out.name for out in session.get_outputs() if out.type == "tensor(int64)"]
+    (score,) = [out.name for out in session.get_outputs() if out.type == "tensor(float)"]
     result = session.run([label, score], {"features": inputs})
     assert result[0].shape == (len(inputs),)
     assert result[1].shape == (len(inputs), 2)
@@ -80,7 +93,9 @@ def test_sorted_partitions_and_contract(tmp_path, table):
         loaded, _ = features.load_snapshot(directory)
         train, held = features.split(loaded, CUTOFF)
         assert list(zip(train["sensor"].to_pylist(), train["source_host"].to_pylist(), strict=True)) == [
-            ("s", "a"), ("s", "b"), ("z", "b"),
+            ("s", "a"),
+            ("s", "b"),
+            ("z", "b"),
         ]
         assert held["source_host"].to_pylist() == ["attack", "benign"]
         x, y = features.matrix(train), features.matrix(held)
@@ -93,18 +108,25 @@ def test_sorted_partitions_and_contract(tmp_path, table):
         np.testing.assert_array_equal(first, second)
 
 
-@pytest.mark.parametrize("name,value,dtype", [
-    ("sensor", None, pa.string()), ("source_host", 1, pa.int64()),
-    ("connection_count_1m", 1, pa.int32()), ("total_orig_bytes", None, pa.int64()),
-    ("mean_duration", 0, pa.int64()), ("failed_conn_ratio", None, pa.float64()),
-    ("failed_conn_ratio", float("nan"), pa.float64()), ("max_duration", float("inf"), pa.float64()),
-    ("mean_duration", 1e300, pa.float64()),
-    ("window_start", START, pa.timestamp("ms", tz="UTC")),
-    ("window_start", START.replace(tzinfo=None), pa.timestamp("us")),
-    ("window_end", None, pa.timestamp("us", tz="UTC")),
-    ("window_end", CUTOFF + timedelta(seconds=1), pa.timestamp("us", tz="UTC")),
-    ("feature_ready_time", START, pa.timestamp("us", tz="UTC")),
-])
+@pytest.mark.parametrize(
+    "name,value,dtype",
+    [
+        ("sensor", None, pa.string()),
+        ("source_host", 1, pa.int64()),
+        ("connection_count_1m", 1, pa.int32()),
+        ("total_orig_bytes", None, pa.int64()),
+        ("mean_duration", 0, pa.int64()),
+        ("failed_conn_ratio", None, pa.float64()),
+        ("failed_conn_ratio", float("nan"), pa.float64()),
+        ("max_duration", float("inf"), pa.float64()),
+        ("mean_duration", 1e300, pa.float64()),
+        ("window_start", START, pa.timestamp("ms", tz="UTC")),
+        ("window_start", START.replace(tzinfo=None), pa.timestamp("us")),
+        ("window_end", None, pa.timestamp("us", tz="UTC")),
+        ("window_end", CUTOFF + timedelta(seconds=1), pa.timestamp("us", tz="UTC")),
+        ("feature_ready_time", START, pa.timestamp("us", tz="UTC")),
+    ],
+)
 def test_reject_invalid_silver_data(tmp_path, table, name, value, dtype):
     invalid = table.set_column(
         table.schema.get_field_index(name), name, pa.array([value] * len(table), type=dtype)
@@ -135,9 +157,7 @@ def test_export_against_independent_training_oracle():
     train = rng.normal(size=(100, 12)).astype(np.float32)
     held = np.stack([np.zeros(12), np.full(12, 100)]).astype(np.float32)
     targets = (train[:, 0] > 0).astype(np.int64)
-    reference = RandomForestClassifier(
-        n_estimators=100, random_state=42, n_jobs=1
-    ).fit(train, targets)
+    reference = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=1).fit(train, targets)
     for samples in (held, -held):
         blob, labels, _ = model.fit_export(train, targets, samples)
         np.testing.assert_array_equal(np.ravel(labels), reference.predict(samples))
@@ -176,10 +196,14 @@ def labels_for(held, truth):
 
 
 def test_evaluation_counts(tmp_path):
-    held = pa.table({
-        "window_start": [START] * 6, "sensor": ["s"] * 6, "source_host": list("abcdef"),
-        "alert_count_1m": [0, 3, 1, 2, 0, 0],
-    })
+    held = pa.table(
+        {
+            "window_start": [START] * 6,
+            "sensor": ["s"] * 6,
+            "source_host": list("abcdef"),
+            "alert_count_1m": [0, 3, 1, 2, 0, 0],
+        }
+    )
     targets = [1, 1, 1, 0, 0, 0]
     report = evaluation.evaluate(held, targets, [1, 1, 0, 1, 0, 0])
     assert report["support"] == {"attack": 3, "benign": 3}
@@ -196,9 +220,18 @@ def test_evaluation_counts(tmp_path):
     assert json.loads(json.dumps(no_alert, allow_nan=False))["precision"] is None
 
 
-@pytest.mark.parametrize("problem", [
-    "missing", "duplicate", "conflict", "unknown", "outside", "one-class", "one-class-train",
-])
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "missing",
+        "duplicate",
+        "conflict",
+        "unknown",
+        "outside",
+        "one-class",
+        "one-class-train",
+    ],
+)
 def test_invalid_labels(tmp_path, table, problem):
     train, held = features.split(table, CUTOFF)
     records = labels_for(held, ["attack", "benign"]) + labels_for(train, ["benign", "attack", "benign"])
@@ -232,9 +265,17 @@ def cli_args(tmp_path, table, monkeypatch):
     records = labels_for(train, ["benign", "attack", "benign"]) + labels_for(held, ["attack", "benign"])
     path.write_text(json.dumps(records))
     return [
-        "ids-baseline", "--snapshot-dir", str(tmp_path / "export"), "--labels", str(path),
-        "--output-dir", str(tmp_path / "models"), "--model-version", "v1",
-        "--split-cutoff", CUTOFF.isoformat(),
+        "ids-baseline",
+        "--snapshot-dir",
+        str(tmp_path / "export"),
+        "--labels",
+        str(path),
+        "--output-dir",
+        str(tmp_path / "models"),
+        "--model-version",
+        "v1",
+        "--split-cutoff",
+        CUTOFF.isoformat(),
     ]
 
 

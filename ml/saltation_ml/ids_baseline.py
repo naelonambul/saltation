@@ -32,8 +32,13 @@ def _json_bytes(data: dict) -> bytes:
 
 
 def run_baseline(
-    snapshot_dir: Path, labels: Path, split_cutoff: datetime, model_version: str,
-    output_dir: Path, fixture_id: str | None = None, snapshot_id: int | None = None,
+    snapshot_dir: Path,
+    labels: Path,
+    split_cutoff: datetime,
+    model_version: str,
+    output_dir: Path,
+    fixture_id: str | None = None,
+    snapshot_id: int | None = None,
 ) -> Path:
     if not model_version.strip() or Path(model_version).name != model_version or model_version in {".", ".."}:
         raise ValueError("model version must be one path component")

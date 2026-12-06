@@ -45,10 +45,12 @@ def load_snapshot(directory: Path) -> tuple[pa.Table, list[dict[str, str]]]:
                 raise ValueError(f"inconsistent snapshot columns in {path}")
             table = table.select(names)
         tables.append(table)
-        files.append({
-            "path": path.relative_to(directory).as_posix(),
-            "sha256": hashlib.sha256(data).hexdigest(),
-        })
+        files.append(
+            {
+                "path": path.relative_to(directory).as_posix(),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
     if not tables:
         raise ValueError(f"no snapshot Parquet files in {directory}")
     return pa.concat_tables(tables), files
