@@ -11,8 +11,9 @@ pub(super) enum Node {
     },
 }
 
-pub(super) fn decode(a: &mut Attributes, columns: &[usize]) -> Result<Vec<Node>> {
-    if a.integer("n_targets")? != 1 || a.take("post_transform", 3, 4)?.one(4)? != b"NONE" {
+pub(super) fn decode(a: &mut Attributes) -> Result<Vec<Vec<Node>>> {
+    if a.ints("classlabels_int64s")? != [0, 1] || a.take("post_transform", 3, 4)?.one(4)? != b"NONE"
+    {
         return Err("unsupported tree output".into());
     }
     let ids = a.ints("nodes_nodeids")?;
@@ -38,67 +39,88 @@ pub(super) fn decode(a: &mut Attributes, columns: &[usize]) -> Result<Vec<Node>>
         ]
         .iter()
         .any(|&s| s != n)
-        || trees.iter().chain(&missing).any(|&v| v != 0)
-        || ids.iter().enumerate().any(|(i, &id)| id != i as i64)
+        || missing.iter().any(|&v| v != 0)
     {
         return Err("invalid tree node arrays".into());
     }
-    let targets = a.ints("target_nodeids")?;
-    let target_ids = a.ints("target_ids")?;
-    let target_trees = a.ints("target_treeids")?;
-    let weights = a.floats("target_weights")?;
+    let targets = a.ints("class_nodeids")?;
+    let target_ids = a.ints("class_ids")?;
+    let target_trees = a.ints("class_treeids")?;
+    let weights = a.floats("class_weights")?;
     if [target_ids.len(), target_trees.len(), weights.len()]
         .iter()
         .any(|&s| s != targets.len())
-        || target_ids.iter().chain(&target_trees).any(|&v| v != 0)
+        || target_ids.iter().any(|&v| v != 0)
     {
         return Err("invalid tree targets".into());
     }
-    let mut leaves = vec![None; n];
-    for (id, weight) in targets.into_iter().zip(weights) {
-        if leaves
-            .get_mut(id as usize)
-            .ok_or("invalid target node")?
-            .replace(weight)
-            .is_some()
-        {
-            return Err("duplicate leaf weight".into());
+    let mut starts = Vec::new();
+    for i in 0..n {
+        if ids[i] == 0 {
+            starts.push(i);
+        }
+        let start = *starts.last().ok_or("missing tree root")?;
+        if trees[i] != starts.len() as i64 - 1 || ids[i] != (i - start) as i64 {
+            return Err("invalid tree node index".into());
         }
     }
-    let mut parent = vec![false; n];
-    let mut nodes = Vec::with_capacity(n);
-    for i in 0..n {
-        nodes.push(match (modes[i], leaves[i]) {
-            (b"LEAF", Some(w)) if yes[i] == 0 && no[i] == 0 => Node::Leaf(w),
-            (b"BRANCH_LEQ", None) => {
-                for child in [yes[i], no[i]] {
-                    if child <= i as i64
-                        || std::mem::replace(
-                            parent
-                                .get_mut(child as usize)
-                                .ok_or("invalid branch target")?,
-                            true,
-                        )
-                    {
-                        return Err("invalid tree topology".into());
+    if starts.len() != 100 {
+        return Err("expected 100 trees".into());
+    }
+    starts.push(n);
+    let mut leaves = vec![None; n];
+    for ((tree, id), weight) in target_trees.into_iter().zip(targets).zip(weights) {
+        if !(0..100).contains(&tree) || !(0.0..=0.01).contains(&weight) {
+            return Err("invalid class weight or tree".into());
+        }
+        let t = tree as usize;
+        if !(0..(starts[t + 1] - starts[t]) as i64).contains(&id)
+            || leaves[starts[t] + id as usize].replace(weight).is_some()
+        {
+            return Err("invalid class node".into());
+        }
+    }
+    let mut forest = Vec::new();
+    for bounds in starts.windows(2) {
+        let start = bounds[0];
+        let end = bounds[1];
+        let mut parent = vec![false; end - start];
+        let mut nodes = Vec::with_capacity(end - start);
+        for i in start..end {
+            nodes.push(match (modes[i], leaves[i]) {
+                (b"LEAF", Some(w)) if yes[i] == 0 && no[i] == 0 => Node::Leaf(w),
+                (b"BRANCH_LEQ", None) => {
+                    for child in [yes[i], no[i]] {
+                        if child <= ids[i]
+                            || std::mem::replace(
+                                parent
+                                    .get_mut(child as usize)
+                                    .ok_or("invalid branch target")?,
+                                true,
+                            )
+                        {
+                            return Err("invalid tree topology".into());
+                        }
+                    }
+                    Node::Branch {
+                        feature: usize::try_from(features[i])
+                            .ok()
+                            .filter(|&f| f < 12)
+                            .ok_or("invalid tree feature")?,
+                        threshold: thresholds[i],
+                        yes: yes[i] as usize,
+                        no: no[i] as usize,
                     }
                 }
-                Node::Branch {
-                    feature: *columns
-                        .get(features[i] as usize)
-                        .ok_or("invalid tree feature")?,
-                    threshold: thresholds[i],
-                    yes: yes[i] as usize,
-                    no: no[i] as usize,
-                }
-            }
-            _ => return Err("invalid tree mode or leaf target".into()),
-        })
+                _ => return Err("invalid tree mode or leaf target".into()),
+            })
+        }
+        if parent[1..].contains(&false) {
+            return Err("unreachable tree node".into());
+        }
+        forest.push(nodes);
     }
-    if parent[1..].contains(&false) {
-        return Err("unreachable tree node".into());
-    }
-    Ok(nodes)
+    Ok(forest)
 }
 
 pub(super) fn evaluate(nodes: &[Node], features: &[f32; 12]) -> f32 {

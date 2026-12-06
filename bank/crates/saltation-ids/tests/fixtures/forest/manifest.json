@@ -1,5 +1,8 @@
 {
-  "anomaly_direction": "score < threshold",
+  "classes": {
+    "0": "benign",
+    "1": "attack"
+  },
   "feature_contract": {
     "conversion": "Direct IEEE float32 cast without scaling",
     "features": [
@@ -42,12 +45,11 @@
     ],
     "version": 1
   },
-  "fitted_offset": -0.5,
   "fixture_id": "forest",
   "input_files": [
     {
       "path": "rows.parquet",
-      "sha256": "1f9225c1ad5a3946711959bc03be8827bff3309145ddeb0e88e96a91e3751006"
+      "sha256": "60db5101c95eb4294b37b7652666abc4bfcabe1e0c890ab53500400dc14763d5"
     }
   ],
   "inputs": [
@@ -60,69 +62,74 @@
       "type": "tensor(float)"
     }
   ],
-  "label_output": "label",
-  "label_sha256": "28ed866df27a9d08bb41ce69f78c0f5c3e4e92c014b96d108b6100da604b6c69",
+  "label_sha256": "7c3deadb8013fe50975eeef860c7df0abc02f94f6cd2df9677d7778fe827be6d",
   "label_source": "labels.json",
   "model_parameters": {
-    "bootstrap": false,
-    "contamination": "auto",
-    "max_features": 1.0,
-    "max_samples": "auto",
+    "bootstrap": true,
+    "ccp_alpha": 0.0,
+    "class_weight": null,
+    "criterion": "gini",
+    "max_depth": null,
+    "max_features": "sqrt",
+    "max_leaf_nodes": null,
+    "max_samples": null,
+    "min_impurity_decrease": 0.0,
+    "min_samples_leaf": 1,
+    "min_samples_split": 2,
+    "min_weight_fraction_leaf": 0.0,
+    "monotonic_cst": null,
     "n_estimators": 100,
     "n_jobs": 1,
+    "oob_score": false,
     "random_state": 42,
     "verbose": 0,
     "warm_start": false
   },
+  "model_type": "random_forest_classifier",
   "model_version": "forest",
   "opsets": {
     "": 17,
-    "ai.onnx.ml": 3
+    "ai.onnx.ml": 1
   },
+  "output_label": "label",
+  "output_probability": "probabilities",
   "outputs": [
     {
       "name": "label",
       "shape": [
-        null,
-        1
+        null
       ],
       "type": "tensor(int64)"
     },
     {
-      "name": "scores",
+      "name": "probabilities",
       "shape": [
         null,
-        1
+        2
       ],
       "type": "tensor(float)"
     }
   ],
   "parity": {
     "absolute_tolerance": 1e-05,
-    "held_max_absolute_error": 9.06947507650635e-08,
-    "max_absolute_error": 1.0100522124245614e-07,
+    "argmax_labels_match": true,
+    "held_max_absolute_error": 5.984306335471423e-07,
+    "labels_match": true,
+    "max_absolute_error": 6.461143493650262e-07,
     "provider": "CPUExecutionProvider",
     "relative_tolerance": 0.0,
-    "signed_labels_match": true,
-    "threshold_labels_match": true,
-    "train_max_absolute_error": 1.0100522124245614e-07
+    "train_max_absolute_error": 6.461143493650262e-07
   },
   "partition_counts": {
     "held_out": 4,
     "train": 24
   },
-  "score_output": "scores",
   "sha256": {
-    "evaluation.json": "0b6d1397e167cd37cb0261914d5b666e971d4699a6a969f3b0004d49d33b4db7",
-    "model.onnx": "37fa8c8d42bf7bd264e2f8ad13c05c032248a54504bd2ebfd0d56c097f61dfbb"
-  },
-  "signed_labels": {
-    "attack": -1,
-    "normal": 1
+    "evaluation.json": "0ea6423df8a0ee77a6a534c27f77e44c54c9489bf53993435e52fbfd3931b8ef",
+    "model.onnx": "f999d0ebfcf630d42f9a085c8fba1152c566824b5c064441c001d567286b1b98"
   },
   "split_cutoff": "2026-01-01T00:24:00+00:00",
   "table": "lake.silver.security_features_1m",
-  "threshold": 0.0,
   "versions": {
     "numpy": "2.5.5",
     "onnx": "1.23.2",

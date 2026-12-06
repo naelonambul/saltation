@@ -8,7 +8,7 @@ import onnxruntime as ort
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from sklearn.ensemble import IsolationForest
+from sklearn.ensemble import RandomForestClassifier
 
 from saltation_ml import _ids_evaluation as evaluation
 from saltation_ml import _ids_features as features
@@ -65,8 +65,9 @@ def model_outputs(blob, inputs):
     label, = [out.name for out in session.get_outputs() if out.type == "tensor(int64)"]
     score, = [out.name for out in session.get_outputs() if out.type == "tensor(float)"]
     result = session.run([label, score], {"features": inputs})
-    assert all(arr.shape in {(len(inputs),), (len(inputs), 1)} for arr in result)
-    return tuple(arr.reshape(-1) for arr in result)
+    assert result[0].shape == (len(inputs),)
+    assert result[1].shape == (len(inputs), 2)
+    return result
 
 
 def test_sorted_partitions_and_contract(tmp_path, table):
@@ -86,9 +87,10 @@ def test_sorted_partitions_and_contract(tmp_path, table):
         assert x.dtype == y.dtype == np.float32
         np.testing.assert_array_equal(x, [normal, alert, normal])
         np.testing.assert_array_equal(y, [alert, normal])
-        blob, _, _ = model.fit_export(x, y)
+        blob, _, _ = model.fit_export(x, np.array([0, 1, 0]), y)
         models.append(model_outputs(blob, np.vstack((x, y))))
-    np.testing.assert_array_equal(models[0], models[1])
+    for first, second in zip(*models, strict=True):
+        np.testing.assert_array_equal(first, second)
 
 
 @pytest.mark.parametrize("name,value,dtype", [
@@ -132,28 +134,38 @@ def test_export_against_independent_training_oracle():
     rng = np.random.default_rng(17)
     train = rng.normal(size=(100, 12)).astype(np.float32)
     held = np.stack([np.zeros(12), np.full(12, 100)]).astype(np.float32)
-    reference = IsolationForest(
-        n_estimators=100, max_samples="auto", contamination="auto", random_state=42, n_jobs=1
-    ).fit(train)
+    targets = (train[:, 0] > 0).astype(np.int64)
+    reference = RandomForestClassifier(
+        n_estimators=100, random_state=42, n_jobs=1
+    ).fit(train, targets)
     for samples in (held, -held):
-        blob, labels, _ = model.fit_export(train, samples)
+        blob, labels, _ = model.fit_export(train, targets, samples)
         np.testing.assert_array_equal(np.ravel(labels), reference.predict(samples))
         for inputs in (train, samples, samples[:1]):
             signed, scores = model_outputs(blob, inputs)
             assert np.isfinite(scores).all()
-            np.testing.assert_allclose(scores, reference.decision_function(inputs), atol=1e-5, rtol=0)
+            np.testing.assert_allclose(scores, reference.predict_proba(inputs), atol=1e-5, rtol=0)
             np.testing.assert_array_equal(signed, reference.predict(inputs))
-            np.testing.assert_array_equal(signed, np.where(scores < 0, -1, 1))
+            np.testing.assert_array_equal(signed, scores.argmax(axis=1))
 
 
-@pytest.mark.parametrize("size", [1, 2])
-def test_zero_score_is_normal(size):
-    train = np.zeros((size, 12), dtype=np.float32)
-    blob, labels, _ = model.fit_export(train, train[:1])
-    signed, scores = model_outputs(blob, train[:1])
-    np.testing.assert_array_equal(scores, [0])
-    np.testing.assert_array_equal(signed, [1])
-    np.testing.assert_array_equal(np.ravel(labels), [1])
+@pytest.mark.parametrize("attack, label", [(0.5, 0), (0.500001, 1), (0.499999, 0)])
+def test_first_maximum(attack, label):
+    probabilities = np.array([[1 - attack, attack]], dtype=np.float32)
+    labels = np.array([label], dtype=np.int64)
+
+    class Reference:
+        def predict_proba(self, matrix):
+            return probabilities
+
+        def predict(self, matrix):
+            return labels
+
+    class Session:
+        def run(self, names, inputs):
+            return labels, probabilities
+
+    model._check_parity(Reference(), Session(), np.zeros((1, 12), dtype=np.float32))
 
 
 def labels_for(held, truth):
@@ -168,10 +180,8 @@ def test_evaluation_counts(tmp_path):
         "window_start": [START] * 6, "sensor": ["s"] * 6, "source_host": list("abcdef"),
         "alert_count_1m": [0, 3, 1, 2, 0, 0],
     })
-    path = tmp_path / "labels.json"
-    path.write_text(json.dumps(labels_for(held, ["attack"] * 3 + ["benign"] * 3)))
-    report, digest = evaluation.evaluate(path, held, [-1, -1, 1, -1, 1, 1])
-    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    targets = [1, 1, 1, 0, 0, 0]
+    report = evaluation.evaluate(held, targets, [1, 1, 0, 1, 0, 0])
     assert report["support"] == {"attack": 3, "benign": 3}
     assert report["confusion"] == {"tp": 2, "fp": 1, "tn": 2, "fn": 1}
     assert report["cross_tab"] == {
@@ -182,14 +192,16 @@ def test_evaluation_counts(tmp_path):
     assert [report[key] for key in ("precision", "recall", "f1", "benign_false_positive_rate")] == (
         pytest.approx([2 / 3, 2 / 3, 2 / 3, 1 / 3])
     )
-    no_alert, _ = evaluation.evaluate(path, held, [1] * 6)
+    no_alert = evaluation.evaluate(held, targets, [0] * 6)
     assert json.loads(json.dumps(no_alert, allow_nan=False))["precision"] is None
 
 
-@pytest.mark.parametrize("problem", ["missing", "duplicate", "conflict", "unknown", "outside", "one-class"])
+@pytest.mark.parametrize("problem", [
+    "missing", "duplicate", "conflict", "unknown", "outside", "one-class", "one-class-train",
+])
 def test_invalid_labels(tmp_path, table, problem):
-    _, held = features.split(table, CUTOFF)
-    records = labels_for(held, ["attack", "benign"])
+    train, held = features.split(table, CUTOFF)
+    records = labels_for(held, ["attack", "benign"]) + labels_for(train, ["benign", "attack", "benign"])
     if problem == "missing":
         records.pop()
     elif problem == "duplicate":
@@ -200,12 +212,14 @@ def test_invalid_labels(tmp_path, table, problem):
         records[0]["label"] = "uncertain"
     elif problem == "outside":
         records.append(records[0] | {"sensor": "absent"})
+    elif problem == "one-class-train":
+        records[3]["label"] = "benign"
     else:
         records[0]["label"] = "attack"
     path = tmp_path / "labels.json"
     path.write_text(json.dumps(records))
     with pytest.raises(ValueError):
-        evaluation.evaluate(path, held, [-1, 1])
+        evaluation.join_labels(path, train, held)
 
 
 @pytest.fixture
@@ -213,9 +227,10 @@ def cli_args(tmp_path, table, monkeypatch):
     for name in ("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"):
         monkeypatch.delenv(name, raising=False)
     write_parts(tmp_path / "export", table)
-    _, held = features.split(table, CUTOFF)
+    train, held = features.split(table, CUTOFF)
     path = tmp_path / "labels.json"
-    path.write_text(json.dumps(labels_for(held, ["attack", "benign"])))
+    records = labels_for(train, ["benign", "attack", "benign"]) + labels_for(held, ["attack", "benign"])
+    path.write_text(json.dumps(records))
     return [
         "ids-baseline", "--snapshot-dir", str(tmp_path / "export"), "--labels", str(path),
         "--output-dir", str(tmp_path / "models"), "--model-version", "v1",
@@ -255,22 +270,22 @@ def test_cli_manifest_consumer(tmp_path, cli_args, table, option, identity):
     parity = manifest["parity"]
     assert parity["absolute_tolerance"] == 1e-5 and parity["relative_tolerance"] == 0
     assert 0 <= parity["max_absolute_error"] <= 1e-5
-    assert manifest["threshold"] == 0 and manifest["signed_labels"] == {"attack": -1, "normal": 1}
-    assert manifest["fitted_offset"] == -0.5
+    assert manifest["model_type"] == "random_forest_classifier"
+    assert manifest["classes"] == {"0": "benign", "1": "attack"}
     assert manifest["opsets"]["ai.onnx.ml"] > 0
     libraries = ("numpy", "scikit-learn", "onnx", "onnxruntime", "skl2onnx")
     assert all(manifest["versions"][lib] for lib in libraries)
-    params = dict(n_estimators=100, max_samples="auto", contamination="auto", random_state=42, n_jobs=1)
+    params = dict(n_estimators=100, random_state=42, n_jobs=1)
     assert params.items() <= manifest["model_parameters"].items()
     train, held = features.split(table, CUTOFF)
-    reference = IsolationForest(**params).fit(features.matrix(train))
+    reference = RandomForestClassifier(**params).fit(features.matrix(train), [0, 1, 0])
     runtime = ort.InferenceSession(contents["model.onnx"], providers=[parity["provider"]])
     for batch in (features.matrix(held), features.matrix(held)[:1]):
         signed, scores = runtime.run(
-            [manifest["label_output"], manifest["score_output"]], {manifest["inputs"][0]["name"]: batch}
+            [manifest["output_label"], manifest["output_probability"]], {manifest["inputs"][0]["name"]: batch}
         )
         np.testing.assert_array_equal(signed.ravel(), reference.predict(batch))
-        np.testing.assert_allclose(scores.ravel(), reference.decision_function(batch), atol=1e-5, rtol=0)
+        np.testing.assert_allclose(scores, reference.predict_proba(batch), atol=1e-5, rtol=0)
     with pytest.raises(FileExistsError):
         main([*cli_args, "--fixture-id", "different"])
     assert {p.name: p.read_bytes() for p in bundle.iterdir()} == contents
@@ -283,21 +298,41 @@ def test_failed_runtime_parity_prevents_publication(tmp_path, cli_args, monkeypa
             outputs = super().run(names, inputs, *args, **kwargs)
             # Corrupt only held-out inference so that checking training alone cannot pass.
             if len(inputs["features"]) == 2:
-                score = names.index("scores")
+                score = 1
                 if fault == "nonfinite":
                     outputs[score].flat[0] = np.nan
                 elif fault == "score":
                     outputs[score].flat[0] += 0.01
                 elif fault == "label":
-                    outputs[names.index("label")].flat[0] *= -1
+                    outputs[0].flat[0] ^= 1
                 else:
-                    outputs[score] = outputs[score].reshape(1, 2)
+                    outputs[score] = outputs[score].reshape(-1)
             return outputs
 
     monkeypatch.setattr(model, "InferenceSession", FaultySession)
-    with pytest.raises(ValueError, match="finite|score error|signed labels|per row"):
+    with pytest.raises(ValueError, match="probability|labels"):
         main([*cli_args, "--fixture-id", "scenario"])
     assert not list((tmp_path / "models").glob("*"))
+
+
+@pytest.mark.parametrize("index", [0, 1], ids=["label", "probability"])
+def test_unexpected_output_name_prevents_publication(tmp_path, cli_args, monkeypatch, index):
+    convert = model.convert_sklearn
+
+    def rename_output(*args, **kwargs):
+        exported = convert(*args, **kwargs)
+        output = exported.graph.output[index]
+        for node in exported.graph.node:
+            for position, name in enumerate(node.output):
+                if name == output.name:
+                    node.output[position] = "unexpected"
+        output.name = "unexpected"
+        return exported
+
+    monkeypatch.setattr(model, "convert_sklearn", rename_output)
+    with pytest.raises(ValueError, match="Unexpected ONNX output names"):
+        main([*cli_args, "--fixture-id", "scenario"])
+    assert not (tmp_path / "models" / "v1").exists()
 
 
 def test_held_out_changes_preserve_fitted_model(tmp_path, cli_args, table):
@@ -310,7 +345,8 @@ def test_held_out_changes_preserve_fitted_model(tmp_path, cli_args, table):
     write_parts(tmp_path / "changed", modified)
     train, held = features.split(modified, CUTOFF)
     labels = tmp_path / "reversed.json"
-    labels.write_text(json.dumps(labels_for(held, ["benign", "attack"])))
+    records = labels_for(train, ["benign", "attack", "benign"]) + labels_for(held, ["benign", "attack"])
+    labels.write_text(json.dumps(records))
     args = cli_args.copy()
     args[args.index("--snapshot-dir") + 1] = str(tmp_path / "changed")
     args[args.index("--labels") + 1] = str(labels)
@@ -319,7 +355,8 @@ def test_held_out_changes_preserve_fitted_model(tmp_path, cli_args, table):
     original, updated = [(tmp_path / "models" / v / "model.onnx").read_bytes() for v in ("v1", "v2")]
     assert original == updated
     x = features.matrix(train)
-    np.testing.assert_array_equal(model_outputs(original, x), model_outputs(updated, x))
+    for first, second in zip(model_outputs(original, x), model_outputs(updated, x), strict=True):
+        np.testing.assert_array_equal(first, second)
 
 
 def test_duration_indicators_are_independent(table):
@@ -342,8 +379,8 @@ def test_raw_iceberg_data_is_rejected(tmp_path, table):
 
 @pytest.mark.parametrize("suffix", ["csv", "jsonl"])
 def test_alternate_label_formats(tmp_path, table, suffix):
-    _, held = features.split(table, CUTOFF)
-    records = labels_for(held, ["attack", "benign"])
+    train, held = features.split(table, CUTOFF)
+    records = labels_for(held, ["attack", "benign"]) + labels_for(train, ["benign", "attack", "benign"])
     path = tmp_path / f"labels.{suffix}"
     if suffix == "csv":
         with path.open("w", newline="") as stream:
@@ -352,15 +389,17 @@ def test_alternate_label_formats(tmp_path, table, suffix):
             writer.writerows(records)
     else:
         path.write_text("\n".join(json.dumps(record) for record in records))
-    report, _ = evaluation.evaluate(path, held, [-1, 1])
+    _, targets, digest = evaluation.join_labels(path, train, held)
+    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    report = evaluation.evaluate(held, targets, [1, 0])
     assert report["confusion"] == {"tp": 1, "fp": 0, "tn": 1, "fn": 0}
 
 
 def test_label_submicrosecond_mismatch(tmp_path, table):
-    _, held = features.split(table, CUTOFF)
-    records = labels_for(held, ["attack", "benign"])
+    train, held = features.split(table, CUTOFF)
+    records = labels_for(held, ["attack", "benign"]) + labels_for(train, ["benign", "attack", "benign"])
     records[0]["window_start"] = records[0]["window_start"].replace("+", ".0000001+")
     path = tmp_path / "labels.json"
     path.write_text(json.dumps(records))
     with pytest.raises(ValueError, match="precision"):
-        evaluation.evaluate(path, held, [-1, 1])
+        evaluation.join_labels(path, train, held)

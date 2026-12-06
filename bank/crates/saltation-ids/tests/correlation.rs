@@ -8,8 +8,8 @@ fn ids() -> ScoredWindow<'static> {
             source_host: "host",
         },
         available_ms: 60_000,
-        score: 0.,
-        label: 1,
+        attack_probability: 0.,
+        label: 0,
         alert_count: 0,
         bundle_version: "v1",
         model_sha256: "abababababababababababababababababababababababababababababababab",
@@ -51,8 +51,8 @@ fn network_and_bank_groups() {
         for alerts in [0, 2] {
             for bank in [false, true] {
                 let ids = ScoredWindow {
-                    score: if anomaly { -1. } else { -0. },
-                    label: if anomaly { -1 } else { 1 },
+                    attack_probability: if anomaly { 1. } else { 0. },
+                    label: i64::from(anomaly),
                     alert_count: alerts,
                     ..ids()
                 };
@@ -280,18 +280,18 @@ fn validates_scales_directions_and_ids_labels() {
             Err(Error::InvalidTransactionScore)
         );
     }
-    for (score, label) in [
+    for (attack_probability, label) in [
         (0., -1),
-        (-0., -1),
+        (1., 2),
         (-f32::from_bits(1), 1),
-        (f32::from_bits(1), -1),
+        (1.0001, 1),
         (f32::NAN, 1),
-        (1., 0),
+        (f32::INFINITY, 0),
     ] {
         assert_eq!(
             correlate(
                 ScoredWindow {
-                    score,
+                    attack_probability,
                     label,
                     ..ids()
                 },

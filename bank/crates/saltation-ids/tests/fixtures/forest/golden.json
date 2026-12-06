@@ -1,6 +1,990 @@
 {
-  "model_sha256": "37fa8c8d42bf7bd264e2f8ad13c05c032248a54504bd2ebfd0d56c097f61dfbb",
+  "model_sha256": "f999d0ebfcf630d42f9a085c8fba1152c566824b5c064441c001d567286b1b98",
   "rows": [
+    {
+      "feature_bits": [
+        1090519040,
+        1073741824,
+        1077936128,
+        1112014848,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9200000166893005,
+        0.07999999076128006
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 8,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 50,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.92,
+        0.08
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:00:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118961664,
+        1073741824,
+        1077936128,
+        1112276992,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.1300005316734314,
+        0.8699994683265686
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 89,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 51,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.13,
+        0.87
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:01:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1092616192,
+        1073741824,
+        1077936128,
+        1112539136,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9300000071525574,
+        0.06999999284744263
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 10,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 52,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.93,
+        0.07
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:02:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118830592,
+        1073741824,
+        1077936128,
+        1112801280,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.07000058889389038,
+        0.9299994111061096
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 88,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 53,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.07,
+        0.93
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:03:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1091567616,
+        1073741824,
+        1077936128,
+        1113063424,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.949999988079071,
+        0.04999999701976776
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 9,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 54,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.95,
+        0.05
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:04:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1119092736,
+        1073741824,
+        1077936128,
+        1113325568,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.04000061750411987,
+        0.9599993824958801
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 90,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 55,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.04,
+        0.96
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:05:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1090519040,
+        1073741824,
+        1077936128,
+        1113587712,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9599999785423279,
+        0.03999999910593033
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 8,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 56,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.96,
+        0.04
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:06:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118961664,
+        1073741824,
+        1077936128,
+        1113849856,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.04000061750411987,
+        0.9599993824958801
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 89,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 57,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.04,
+        0.96
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:07:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1092616192,
+        1073741824,
+        1077936128,
+        1114112000,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9900000095367432,
+        0.009999999776482582
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 10,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 58,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.99,
+        0.01
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:08:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118830592,
+        1073741824,
+        1077936128,
+        1114374144,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.04000061750411987,
+        0.9599993824958801
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 88,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 59,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.04,
+        0.96
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:09:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1091567616,
+        1073741824,
+        1077936128,
+        1114636288,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9900000095367432,
+        0.009999999776482582
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 9,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 60,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.99,
+        0.01
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:10:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1119092736,
+        1073741824,
+        1077936128,
+        1114898432,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.04000061750411987,
+        0.9599993824958801
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 90,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 61,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.04,
+        0.96
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:11:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1090519040,
+        1073741824,
+        1077936128,
+        1115160576,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9700000286102295,
+        0.029999999329447746
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 8,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 62,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.97,
+        0.03
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:12:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118961664,
+        1073741824,
+        1077936128,
+        1115422720,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.04000061750411987,
+        0.9599993824958801
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 89,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 63,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.04,
+        0.96
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:13:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1092616192,
+        1073741824,
+        1077936128,
+        1115684864,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9599999785423279,
+        0.03999999910593033
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 10,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 64,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.96,
+        0.04
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:14:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118830592,
+        1073741824,
+        1077936128,
+        1115815936,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.0200006365776062,
+        0.9799993634223938
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 88,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 65,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.02,
+        0.98
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:15:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1091567616,
+        1073741824,
+        1077936128,
+        1115947008,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.949999988079071,
+        0.04999999701976776
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 9,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 66,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.95,
+        0.05
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:16:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1119092736,
+        1073741824,
+        1077936128,
+        1116078080,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.010000646114349365,
+        0.9899993538856506
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 90,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 67,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.01,
+        0.99
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:17:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1090519040,
+        1073741824,
+        1077936128,
+        1116209152,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9700000286102295,
+        0.029999999329447746
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 8,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 68,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.97,
+        0.03
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:18:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118961664,
+        1073741824,
+        1077936128,
+        1116340224,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.0200006365776062,
+        0.9799993634223938
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 89,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 69,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.02,
+        0.98
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:19:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1092616192,
+        1073741824,
+        1077936128,
+        1116471296,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9300000071525574,
+        0.06999999284744263
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 10,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 70,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.93,
+        0.07
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:20:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1118830592,
+        1073741824,
+        1077936128,
+        1116602368,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.05000060796737671,
+        0.9499993920326233
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 88,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 71,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.05,
+        0.95
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:21:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1091567616,
+        1073741824,
+        1077936128,
+        1116733440,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9200000166893005,
+        0.07999999076128006
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 9,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 72,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.92,
+        0.08
+      ],
+      "source_host": "train-benign",
+      "window_start": "2026-01-01T00:22:00+00:00"
+    },
+    {
+      "feature_bits": [
+        1119092736,
+        1073741824,
+        1077936128,
+        1116864512,
+        1093664768,
+        1040187392,
+        1069547520,
+        1048576000,
+        0,
+        0,
+        0,
+        0
+      ],
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.060000598430633545,
+        0.9399994015693665
+      ],
+      "raw": {
+        "alert_count_1m": 0,
+        "connection_count_1m": 90,
+        "distinct_dst_ips": 2,
+        "distinct_dst_ports": 3,
+        "distinct_sid_count": 0,
+        "failed_conn_ratio": 0.25,
+        "max_duration": 1.5,
+        "mean_duration": 0.125,
+        "total_orig_bytes": 73,
+        "total_resp_bytes": 11
+      },
+      "sensor": "s",
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.06,
+        0.94
+      ],
+      "source_host": "train-attack",
+      "window_start": "2026-01-01T00:23:00+00:00"
+    },
     {
       "feature_bits": [
         0,
@@ -16,8 +1000,11 @@
         1065353216,
         1065353216
       ],
-      "onnx_label": -1,
-      "onnx_score": -0.0973207950592041,
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9200000166893005,
+        0.07999999076128006
+      ],
       "raw": {
         "alert_count_1m": 4,
         "connection_count_1m": 0,
@@ -31,8 +1018,11 @@
         "total_resp_bytes": 0
       },
       "sensor": "s",
-      "sklearn_label": -1,
-      "sklearn_score": -0.09732081290773498,
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.92,
+        0.08
+      ],
       "source_host": "alert-only",
       "window_start": "2026-01-01T00:24:00+00:00"
     },
@@ -51,8 +1041,11 @@
         0,
         1065353216
       ],
-      "onnx_label": -1,
-      "onnx_score": -0.10178345441818237,
+      "onnx_label": 1,
+      "onnx_probabilities": [
+        0.060000598430633545,
+        0.9399994015693665
+      ],
       "raw": {
         "alert_count_1m": 2,
         "connection_count_1m": 100,
@@ -66,8 +1059,11 @@
         "total_resp_bytes": 16777219
       },
       "sensor": "s",
-      "sklearn_label": -1,
-      "sklearn_score": -0.10178344663201311,
+      "sklearn_label": 1,
+      "sklearn_probabilities": [
+        0.06,
+        0.94
+      ],
       "source_host": "missing-max",
       "window_start": "2026-01-01T00:24:00+00:00"
     },
@@ -86,8 +1082,11 @@
         1065353216,
         0
       ],
-      "onnx_label": -1,
-      "onnx_score": -0.11286050081253052,
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.8199999928474426,
+        0.18000000715255737
+      ],
       "raw": {
         "alert_count_1m": 0,
         "connection_count_1m": 1,
@@ -101,8 +1100,11 @@
         "total_resp_bytes": 0
       },
       "sensor": "s",
-      "sklearn_label": -1,
-      "sklearn_score": -0.11286051614116044,
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.82,
+        0.18
+      ],
       "source_host": "missing-mean",
       "window_start": "2026-01-01T00:24:00+00:00"
     },
@@ -121,8 +1123,11 @@
         0,
         0
       ],
-      "onnx_label": 1,
-      "onnx_score": 0.013837039470672607,
+      "onnx_label": 0,
+      "onnx_probabilities": [
+        0.9599999785423279,
+        0.03999999910593033
+      ],
       "raw": {
         "alert_count_1m": 0,
         "connection_count_1m": 9,
@@ -136,8 +1141,11 @@
         "total_resp_bytes": 11
       },
       "sensor": "s",
-      "sklearn_label": 1,
-      "sklearn_score": 0.013836948775921842,
+      "sklearn_label": 0,
+      "sklearn_probabilities": [
+        0.96,
+        0.04
+      ],
       "source_host": "ordinary",
       "window_start": "2026-01-01T00:24:00+00:00"
     }

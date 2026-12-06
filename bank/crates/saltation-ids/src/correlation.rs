@@ -14,7 +14,7 @@ pub struct Window<'a> {
 pub struct ScoredWindow<'a> {
     pub window: Window<'a>,
     pub available_ms: i64,
-    pub score: f32,
+    pub attack_probability: f32,
     pub label: i64,
     pub alert_count: u64,
     pub bundle_version: &'a str,
@@ -145,7 +145,7 @@ pub fn correlate<'a>(
     if end > decision_ms || ids.available_ms > decision_ms || ids.available_ms < end {
         return Err(Error::WindowUnavailable);
     }
-    if !ids.score.is_finite() || ids.label != if ids.score < 0.0 { -1 } else { 1 } {
+    if !(0.0..=1.0).contains(&ids.attack_probability) || !matches!(ids.label, 0 | 1) {
         return Err(Error::InvalidIdsScore);
     }
 
@@ -207,7 +207,7 @@ pub fn correlate<'a>(
     let attempts = successful_logins + failed_logins;
     let failed_login_ratio = (attempts > 0).then(|| failed_logins as f64 / attempts as f64);
     let mut reasons = Vec::new();
-    if ids.label == -1 {
+    if ids.label == 1 {
         reasons.push(Reason::IdsAnomaly);
     }
     if ids.alert_count > 0 {

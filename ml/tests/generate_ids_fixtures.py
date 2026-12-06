@@ -8,11 +8,12 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 import pyarrow as pa
 import pyarrow.parquet as pq
 from skl2onnx import convert_sklearn
-from sklearn.ensemble import IsolationForest
+from sklearn.ensemble import RandomForestClassifier
 
 from saltation_ml._ids_features import FEATURES, matrix, split
 from saltation_ml.ids_baseline import run_baseline
@@ -22,8 +23,12 @@ FIXTURES = Path(__file__).resolve().parents[2] / "bank/crates/saltation-ids/test
 
 
 def generate(destination: Path, variant: str):
-    count = {"forest": 24, "singleton": 1}[variant]
-    train = [row(i, "train", [8 + i % 3, 2, 3, 50 + i, 11, 0.125, 1.5, 0.25, 0, 0]) for i in range(count)]
+    count = {"forest": 24, "minimal": 2}[variant]
+    train = []
+    for i in range(count):
+        attack = i % 2
+        values = [80 * attack + 8 + i % 3, 2, 3, 50 + i, 11, 0.125, 1.5, 0.25, 0, 0]
+        train.append(row(i, "train-attack" if attack else "train-benign", values))
     held = [
         row(count, "ordinary", [9, 2, 3, 61, 11, 0.125, 1.5, 0.25, 0, 0]),
         row(count, "alert-only", [0, 0, 0, 0, 0, None, None, 0.0, 4, 2]),
@@ -32,7 +37,8 @@ def generate(destination: Path, variant: str):
     ]
     table = pa.Table.from_pylist(train + held)
     cutoff = START + count * MINUTE
-    _, partition = split(table, cutoff)
+    training, testing = split(table, cutoff)
+    partition = pa.concat_tables([training, testing])
     inputs = matrix(partition)
     with TemporaryDirectory() as temporary:
         work = Path(temporary)
@@ -45,9 +51,9 @@ def generate(destination: Path, variant: str):
                         window_start=r["window_start"].isoformat(),
                         sensor=r["sensor"],
                         source_host=r["source_host"],
-                        label="benign" if r["source_host"] == "ordinary" else "attack",
+                        label="benign" if r["source_host"] in ("ordinary", "train-benign") else "attack",
                     )
-                    for r in held
+                    for r in train + held
                 ]
             )
         )
@@ -55,7 +61,7 @@ def generate(destination: Path, variant: str):
         # Retain the actual estimator used by the production export.
         def capture(**kwargs):
             nonlocal estimator
-            estimator = IsolationForest(**kwargs)
+            estimator = RandomForestClassifier(**kwargs)
             return estimator
 
         estimator = None
@@ -67,7 +73,7 @@ def generate(destination: Path, variant: str):
 
         with (
             chdir(work),
-            patch("saltation_ml._ids_model.IsolationForest", side_effect=capture),
+            patch("saltation_ml._ids_model.RandomForestClassifier", side_effect=capture),
             patch("saltation_ml._ids_model.convert_sklearn", side_effect=convert),
         ):
             bundle = run_baseline(
@@ -79,14 +85,16 @@ def generate(destination: Path, variant: str):
             (output / name).write_bytes((bundle / name).read_bytes())
     model = (output / "model.onnx").read_bytes()
     session = ort.InferenceSession(model, providers=["CPUExecutionProvider"])
-    scores, labels = session.run(["scores", "label"], {"features": inputs})
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    outputs = [manifest["output_label"], manifest["output_probability"]]
+    labels, probabilities = session.run(outputs, {"features": inputs})
     rows = []
     for r, bits, score, label, sk_score, sk_label in zip(
         partition.to_pylist(),
         inputs.view(np.uint32),
-        scores.ravel(),
+        probabilities,
         labels.ravel(),
-        estimator.decision_function(inputs),
+        estimator.predict_proba(inputs),
         estimator.predict(inputs),
         strict=True,
     ):
@@ -97,9 +105,9 @@ def generate(destination: Path, variant: str):
                 sensor=r["sensor"],
                 raw={k: r[k] for k in FEATURES[:10]},
                 feature_bits=bits.tolist(),
-                onnx_score=float(score),
+                onnx_probabilities=score.tolist(),
                 onnx_label=int(label),
-                sklearn_score=float(sk_score),
+                sklearn_probabilities=sk_score.tolist(),
                 sklearn_label=int(sk_label),
             )
         )
@@ -107,11 +115,24 @@ def generate(destination: Path, variant: str):
         encode(dict(schema_version=1, model_sha256=hashlib.sha256(model).hexdigest(), rows=rows))
     )
 
+    if variant == "minimal":
+        # 64 binary-exact leaf contributions give an exact tie for every input.
+        graph = onnx.load_from_string(model)
+        attrs = {attr.name: attr for attr in graph.graph.node[0].attribute}
+        weights = attrs["class_weights"].floats
+        for index, tree in enumerate(attrs["class_treeids"].ints):
+            weights[index] = 1 / 128 if tree < 64 else 0
+        tied = graph.SerializeToString(deterministic=True)
+        tie_session = ort.InferenceSession(tied, providers=["CPUExecutionProvider"])
+        labels, probabilities = tie_session.run(outputs, {"features": inputs})
+        assert (labels == 0).all() and (probabilities == 0.5).all()
+        (output / "tie.onnx").write_bytes(tied)
+
 
 def encode(value):
     return (json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
 
 
 if __name__ == "__main__":
-    for variant in ("forest", "singleton"):
+    for variant in ("forest", "minimal"):
         generate(FIXTURES, variant)

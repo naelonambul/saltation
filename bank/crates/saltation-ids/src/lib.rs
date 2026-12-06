@@ -1,3 +1,4 @@
+//! Feature preparation, binary IDS classification, and alert correlation.
 pub mod correlation;
 pub mod features;
 pub mod onnx;

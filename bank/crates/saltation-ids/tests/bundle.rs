@@ -20,15 +20,15 @@ struct Golden {
 struct Row {
     raw: SecurityWindowInput,
     feature_bits: [u32; 12],
-    onnx_score: f64,
+    onnx_probabilities: [f64; 2],
     onnx_label: i64,
-    sklearn_score: f64,
+    sklearn_probabilities: [f64; 2],
     sklearn_label: i64,
 }
 
 #[test]
 fn frozen_python_parity() {
-    for name in ["forest", "singleton"] {
+    for name in ["forest", "minimal"] {
         let dir = fixture(name);
         let bundle = Bundle::load(&dir).unwrap();
         let golden: Golden =
@@ -52,41 +52,39 @@ fn frozen_python_parity() {
         let batch = bundle.score_batch(&inputs).unwrap();
         assert_eq!(batch.len(), inputs.len());
         let mut mode_maxima = std::collections::BTreeMap::new();
-        let mut saw_zero = false;
         for (i, row) in golden.rows.iter().enumerate() {
             let single = bundle.score(&inputs[i]).unwrap();
             for (mode, actual) in [("single", &single), ("batch", &batch[i])] {
-                let score = f64::from(actual.score);
+                assert_eq!(actual.attack_probability, actual.probabilities[1]);
                 let label = actual.label;
-                assert_eq!(label, if score < 0.0 { -1 } else { 1 });
+                assert!(matches!(label, 0 | 1));
                 for (source, expected, expected_label) in [
-                    ("onnx", row.onnx_score, row.onnx_label),
-                    ("sklearn", row.sklearn_score, row.sklearn_label),
+                    ("onnx", row.onnx_probabilities, row.onnx_label),
+                    ("sklearn", row.sklearn_probabilities, row.sklearn_label),
                 ] {
-                    let error = (score - expected).abs();
-                    let worst = mode_maxima.entry((mode, source)).or_insert((error, i));
-                    if error > worst.0 {
-                        *worst = (error, i);
+                    for (score, expected) in actual
+                        .probabilities
+                        .map(f64::from)
+                        .into_iter()
+                        .zip(expected)
+                    {
+                        let error = (score - expected).abs();
+                        let worst = mode_maxima.entry((mode, source)).or_insert((error, i));
+                        if error > worst.0 {
+                            *worst = (error, i);
+                        }
+                        assert!(
+                            error <= 1e-5,
+                            "{name} row {i} {mode} vs {source}: {score} vs {expected}"
+                        );
                     }
-                    assert!(
-                        error <= 1e-5,
-                        "{name} row {i} {mode} vs {source}: {score} vs {expected}"
-                    );
                     assert_eq!(label, expected_label, "{name} row {i} {mode} vs {source}");
-                }
-                if name == "singleton" && row.onnx_score == 0.0 {
-                    assert_eq!(score, 0.0);
-                    saw_zero = true;
                 }
             }
         }
         for ((mode, source), (error, row)) in mode_maxima {
             println!("{name} {mode} vs {source}: max_abs_error={error:e} row={row}");
         }
-        assert!(
-            name != "singleton" || saw_zero,
-            "missing exact-zero reference"
-        );
     }
 }
 
@@ -94,6 +92,35 @@ struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn exact_probability_tie_is_benign() {
+    let source = fixture("minimal");
+    let dir = std::env::temp_dir().join(format!("saltation-ids-tie-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let _cleanup = Scratch(dir.clone());
+    let model = fs::read(source.join("tie.onnx")).unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
+    manifest["sha256"]["model.onnx"] = json!(hex::encode(Sha256::digest(&model)));
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(dir.join("model.onnx"), model).unwrap();
+    fs::copy(source.join("evaluation.json"), dir.join("evaluation.json")).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let row = [0.0; 12];
+    for score in [
+        bundle.score(&row).unwrap(),
+        bundle.score_batch(&[row]).unwrap()[0],
+    ] {
+        assert_eq!(score.probabilities, [0.5, 0.5]);
+        assert_eq!(score.attack_probability, 0.5);
+        assert_eq!(score.label, 0);
     }
 }
 
@@ -124,8 +151,11 @@ fn rejects_malformed_bundles() {
         ),
         ("/feature_contract/source_types/0", json!("float64")),
         ("/feature_contract/null_policy", json!("drop missing rows")),
-        ("/threshold", json!(0.5)),
-        ("/signed_labels/attack", json!(1)),
+        ("/model_type", json!("isolation_forest")),
+        ("/classes/1", json!("benign")),
+        ("/output_probability", json!("label")),
+        ("/outputs/1/shape/1", json!(1)),
+        ("/outputs/0/name", json!("unknown")),
         ("/inputs/0/name", json!("unknown")),
         ("/opsets/ai.onnx.ml", json!(999)),
         ("/sha256/model.onnx", json!("00".repeat(32))),
@@ -135,15 +165,29 @@ fn rejects_malformed_bundles() {
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert!(Bundle::load(&dir).is_err(), "accepted mutation of {field}");
     }
-    let mut unknown = fs::read(dir.join("model.onnx")).unwrap();
-    let op = b"TreeEnsembleRegressor";
-    let at = unknown.windows(op.len()).rposition(|w| w == op).unwrap();
-    unknown[at] = b'X';
-    let mut patched = original.clone();
-    patched["sha256"]["model.onnx"] = json!(hex::encode(Sha256::digest(&unknown)));
-    fs::write(&manifest_path, serde_json::to_vec(&patched).unwrap()).unwrap();
-    fs::write(dir.join("model.onnx"), unknown).unwrap();
-    assert!(Bundle::load(&dir).is_err(), "accepted unknown operator");
+    let model = fs::read(dir.join("model.onnx")).unwrap();
+    // Change one byte in the frozen exporter encoding, preserving protobuf lengths.
+    for (marker, replacement) in [
+        (b"TreeEnsembleClassifier".as_slice(), b'X'),
+        (b"classlabels_int64s\x40\x00\x40\x01", 2),
+        (b"class_ids\x40\x00", 1),
+        (b"post_transform\x22\x04NONE", b'X'),
+    ] {
+        let mut invalid_model = model.clone();
+        let at = model
+            .windows(marker.len())
+            .rposition(|w| w == marker)
+            .unwrap();
+        invalid_model[at + marker.len() - 1] = replacement;
+        let mut manifest = original.clone();
+        manifest["sha256"]["model.onnx"] = json!(hex::encode(Sha256::digest(&invalid_model)));
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(dir.join("model.onnx"), invalid_model).unwrap();
+        assert!(
+            Bundle::load(&dir).is_err(),
+            "accepted mutation of {marker:?}"
+        );
+    }
     let invalid = [0xff];
     fs::write(dir.join("model.onnx"), invalid).unwrap();
     let mut manifest = original;

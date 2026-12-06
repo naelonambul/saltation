@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from saltation_ml._ids_evaluation import evaluate
+from saltation_ml._ids_evaluation import evaluate, join_labels
 from saltation_ml._ids_features import FEATURES, load_snapshot, matrix, split
 from saltation_ml._ids_model import fit_export
 
@@ -49,8 +49,10 @@ def run_baseline(
         raise FileExistsError(target)
     table, files = load_snapshot(snapshot_dir)
     train, held = split(table, split_cutoff)
-    model, predictions, metadata = fit_export(matrix(train), matrix(held))
-    evaluation, label_digest = evaluate(labels, held, predictions)
+    train_targets, held_targets, label_digest = join_labels(labels, train, held)
+    model, predictions, metadata = fit_export(matrix(train), train_targets, matrix(held))
+    evaluation = evaluate(held, held_targets, predictions)
+    evaluation.update(label_source=str(labels), label_sha256=label_digest)
     identity = {"fixture_id": fixture_id} if fixture_id is not None else {"snapshot_id": snapshot_id}
     evaluation.update(identity)
     report = _json_bytes(evaluation)

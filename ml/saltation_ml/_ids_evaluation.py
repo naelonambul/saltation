@@ -1,4 +1,4 @@
-"""Evaluate signed IDS predictions against independent held-out window labels."""
+"""Evaluate binary IDS predictions against independent held-out window labels."""
 
 import csv
 import hashlib
@@ -75,29 +75,32 @@ def _rate(numerator, denominator):
     return numerator / denominator if denominator else None
 
 
-def evaluate(label_path: Path, held: arrow.Table, predictions) -> tuple[dict, str]:
-    """Join labels by window key. Predictions follow held row order (+1 normal, -1 anomaly)."""
+def join_labels(label_path: Path, train: arrow.Table, held: arrow.Table):
     data = label_path.read_bytes()
     labels = _read_labels(label_path, data)
-    signed = np.asarray(predictions)
-    if (
-        signed.shape != (held.num_rows,) or signed.dtype.kind not in "iuf"
-        or not np.isin(signed, [-1, 1]).all()
-    ):
-        raise ValueError("Expected one signed prediction (+1 or -1) per held-out window")
 
-    cross_tab = {truth: dict.fromkeys(_CELLS.values(), 0) for truth in _CLASSES}
-    rows = held.select([*_KEYS, "alert_count_1m"]).to_pylist()
-    for row, prediction in zip(rows, signed, strict=True):
-        key = tuple(row[field] for field in _KEYS)
-        if key not in labels:
-            raise ValueError(f"Missing label or duplicate held-out window: {key}")
-        truth = labels.pop(key)
-        snort = row["alert_count_1m"] > 0
-        cell = _CELLS[prediction == -1, snort]
-        cross_tab[truth][cell] += 1
+    def targets(partition):
+        joined = []
+        for row in partition.select(_KEYS).to_pylist():
+            key = tuple(row[field] for field in _KEYS)
+            if key not in labels:
+                raise ValueError(f"Missing label or duplicate window: {key}")
+            joined.append(_CLASSES.index(labels.pop(key)))
+        if set(joined) != {0, 1}:
+            raise ValueError("Each partition requires both benign and attack windows")
+        return np.array(joined, dtype=np.int64)
+
+    training, testing = targets(train), targets(held)
     if labels:
-        raise ValueError(f"Label outside held-out windows: {next(iter(labels))}")
+        raise ValueError(f"Label outside snapshot: {next(iter(labels))}")
+    return training, testing, hashlib.sha256(data).hexdigest()
+
+
+def evaluate(held, targets, predictions):
+    cross_tab = {truth: dict.fromkeys(_CELLS.values(), 0) for truth in _CLASSES}
+    alerts = held["alert_count_1m"].to_pylist()
+    for alert, truth, prediction in zip(alerts, targets, predictions, strict=True):
+        cross_tab[_CLASSES[truth]][_CELLS[prediction == 1, alert > 0]] += 1
 
     support = {truth: sum(counts.values()) for truth, counts in cross_tab.items()}
     if not all(support.values()):
@@ -106,10 +109,7 @@ def evaluate(label_path: Path, held: arrow.Table, predictions) -> tuple[dict, st
     fp = cross_tab["benign"]["both"] + cross_tab["benign"]["ml_only"]
     fn = support["attack"] - tp
     tn = support["benign"] - fp
-    digest = hashlib.sha256(data).hexdigest()
     return {
-        "label_source": str(label_path),
-        "label_sha256": digest,
         "support": support,
         "confusion": {"tp": tp, "fp": fp, "tn": tn, "fn": fn},
         "precision": _rate(tp, tp + fp),
@@ -121,4 +121,4 @@ def evaluate(label_path: Path, held: arrow.Table, predictions) -> tuple[dict, st
             cell: sum(counts[cell] for counts in cross_tab.values()) for cell in _CELLS.values()
         },
         "overlap_note": "The model uses Snort features, so these counts measure overlap.",
-    }, digest
+    }
