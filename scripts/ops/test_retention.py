@@ -70,6 +70,30 @@ class RetentionTests(unittest.TestCase):
 
 
 class ObservabilityConfigTests(unittest.TestCase):
+    def test_security_alert_dashboard_provisioning(self) -> None:
+        grafana = ROOT / "infra/observability/grafana"
+        compose = (ROOT / "infra/compose/compose.yml").read_text(encoding="utf-8")
+        service = re.search(r"(?ms)^  grafana:\n(.*?)(?=^  \S|^\S|\Z)", compose)
+        self.assertIsNotNone(service)
+        for directory, destination in (
+            ("provisioning", "/etc/grafana/provisioning"),
+            ("dashboards", "/var/lib/grafana/dashboards"),
+        ):
+            self.assertIn(f"- ../observability/grafana/{directory}:{destination}:ro", service[1])
+        provider = (grafana / "provisioning/dashboards/dashboards.yaml").read_text(encoding="utf-8")
+        self.assertRegex(provider, r"(?m)^\s*path: /var/lib/grafana/dashboards$")
+        bank = json.loads((grafana / "dashboards/bank.json").read_text(encoding="utf-8"))
+        security = json.loads((grafana / "dashboards/security.json").read_text(encoding="utf-8"))
+        self.assertTrue(security["uid"])
+        self.assertNotEqual(bank["uid"], security["uid"])
+        self.assertRegex(security["refresh"], r"^[1-9]\d*[smh]$")
+        self.assertTrue(any(
+            panel["type"] == "logs"
+            and panel["datasource"]["uid"] == "loki"
+            and any(target["expr"] == '{job="snort",log_type="alert"}' for target in panel["targets"])
+            for panel in security["panels"]
+        ))
+
     def test_grafana_dashboard_has_required_n12_panels(self) -> None:
         dash = json.loads((ROOT / "infra/observability/grafana/dashboards/bank.json").read_text(encoding="utf-8"))
         titles = {p["title"] for p in dash["panels"]}

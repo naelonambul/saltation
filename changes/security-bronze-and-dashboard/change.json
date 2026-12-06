@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "security-bronze-and-dashboard",
+  "kind": "architecture",
+  "title": "Ingest Kafka security_events into Iceberg Bronze and add Grafana security dashboard",
+  "base": {
+    "ref": "main",
+    "commit": "011074498871464d612575dfe5b88593bc6795d1"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "pipelines/**",
+    "infra/observability/grafana/**",
+    "infra/compose/**",
+    "scripts/ops/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:7fe2deea66b8146fc73712c6da0e5ef553ba1f0f262e2e247bbaf43e33355be1",
+      "by": "ckh",
+      "at": "2026-12-06T00:14:12Z",
+      "write_scope_sha256": "sha256:ca7a4dbd21a89427d6a47f9355f80175183e77edb900475a7e84f8833f31e346",
+      "note": "Owner approved in chat"
+    }
+  ]
+}

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import posixpath
 import re
 from contextlib import contextmanager
 from datetime import datetime
@@ -125,6 +128,119 @@ def project_envelope(value: bytes | None) -> dict[str, str | None]:
         return {"error": str(error)}
 
 
+SECURITY_FIELDS = {
+    "alert": set(
+        "timestamp proto src_addr src_port dst_addr dst_port gid sid rev msg action service".split()
+    ),
+    "conn": set(
+        "ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto service duration "
+        "orig_bytes resp_bytes conn_state".split()
+    ),
+}
+
+
+def unpack_security(value, topic, partition, offset):
+    def parse(raw):
+        return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+    def array(items):
+        if not isinstance(items, list):
+            raise ValueError
+        return items
+
+    def validate_value(attr):
+        if not isinstance(attr, dict) or len(attr) != 1:
+            raise ValueError
+        kind, item = next(iter(attr.items()))
+        if kind == "arrayValue":
+            for member in array(item.get("values", [])):
+                validate_value(member)
+        elif kind == "kvlistValue":
+            validate_pairs(array(item.get("values", [])))
+        elif kind in ("stringValue", "bytesValue"):
+            if not isinstance(item, str):
+                raise ValueError
+        elif kind == "boolValue":
+            if type(item) is not bool:
+                raise ValueError
+        elif kind == "intValue":
+            if type(item) is not int and not (isinstance(item, str) and re.fullmatch(r"-?[0-9]+", item)):
+                raise ValueError
+        elif kind == "doubleValue":
+            if type(item) not in (float, int) and item not in ("NaN", "Infinity", "-Infinity"):
+                raise ValueError
+        else:
+            raise ValueError
+
+    def validate_pairs(items):
+        seen = set()
+        for item in items:
+            key = item["key"]
+            if not isinstance(key, str) or key in seen:
+                raise ValueError
+            seen.add(key)
+            validate_value(item["value"])
+
+    def attributes(container):
+        items = array(container.get("attributes", []))
+        validate_pairs(items)
+        labels = {}
+        for item in items:
+            key = item["key"]
+            attr = item["value"]
+            if key in ("job", "log_type", "sensor"):
+                label = attr["stringValue"]
+                if len(attr) != 1 or not isinstance(label, str) or not label.strip():
+                    raise ValueError
+                label.encode("utf-8")
+                labels[key] = label
+        return json.dumps(items, separators=(",", ":")), labels
+
+    rows = []
+    resource_index = scope_index = record_index = None
+    try:
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8")
+        envelope = parse(value)
+        for resource_index, resource in enumerate(array(envelope["resourceLogs"])):
+            scope_index = record_index = None
+            resource_attrs, resource_labels = attributes(resource.get("resource", {}))
+            for scope_index, scope in enumerate(array(resource["scopeLogs"])):
+                record_index = None
+                for record_index, record in enumerate(array(scope["logRecords"])):
+                    record_attrs, record_labels = attributes(record)
+                    if any(resource_labels.get(k, v) != v for k, v in record_labels.items()):
+                        raise ValueError
+                    labels = resource_labels | record_labels
+                    job, stream, sensor = (labels[k] for k in ("job", "log_type", "sensor"))
+                    body = record["body"]["stringValue"]
+                    if not isinstance(body, str) or len(record["body"]) != 1:
+                        raise ValueError
+                    body.encode("utf-8")
+                    event = parse(body)
+                    if not isinstance(event, dict) or not event.keys() <= SECURITY_FIELDS[stream]:
+                        raise ValueError
+                    identity = json.dumps(["v1", job, stream, sensor, body], separators=(",", ":"))
+                    rows.append(
+                        {
+                            **labels,
+                            "resource_attributes": resource_attrs,
+                            "record_attributes": record_attrs,
+                            "raw_body": body,
+                            "content_id": hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+                            "resource_index": resource_index,
+                            "scope_index": scope_index,
+                            "record_index": record_index,
+                        }
+                    )
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise ValueError(
+            f"Invalid security event topic={topic} partition={partition} offset={offset} "
+            f"resource_index={resource_index} scope_index={scope_index} record_index={record_index}"
+        ) from None
+    return rows
+
+
 def merge_batch(batch: DataFrame, batch_id: int) -> None:
     from pyspark.sql import functions as F
 
@@ -186,28 +302,107 @@ def merge_batch(batch: DataFrame, batch_id: int) -> None:
         events.unpersist()
 
 
-def ingest(spark: SparkSession, bootstrap_servers: str, topic: str, checkpoint: str) -> int | None:
-    spark.sql("CREATE NAMESPACE IF NOT EXISTS lake.bronze").collect()
-    columns = ", ".join(f"{column} STRING" for column in COLUMNS)
-    spark.sql(f"CREATE TABLE IF NOT EXISTS {TABLE} ({columns}) USING iceberg").collect()
+SECURITY_TABLE = "lake.bronze.raw_security_events"
+SECURITY_SCHEMA = (
+    "resource_attributes STRING, record_attributes STRING, job STRING, log_type STRING, "
+    "sensor STRING, raw_body STRING, content_id STRING, resource_index INT, scope_index INT, record_index INT"
+)
+SECURITY_PROVENANCE = (
+    "topic STRING, `partition` INT, `offset` BIGINT, timestamp TIMESTAMP, ingest_ts TIMESTAMP"
+)
+
+
+def merge_security_batch(batch: DataFrame, batch_id: int) -> None:
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import ArrayType, StructType
+
+    fields = StructType.fromDDL(SECURITY_SCHEMA)
+    unpack = F.udf(unpack_security, ArrayType(fields, containsNull=False))
     events = (
+        batch.select(
+            "topic",
+            "partition",
+            "offset",
+            "timestamp",
+            F.explode(unpack("value", "topic", "partition", "offset")).alias("event"),
+        )
+        .select("topic", "partition", "offset", "timestamp", "event.*")
+        .persist()
+    )
+    try:
+        events.count()
+        events.createOrReplaceTempView("bronze_security_batch")
+        try:
+            batch.sparkSession.sql(f"""
+                MERGE INTO {SECURITY_TABLE} AS target
+                USING (
+                    SELECT resource_attributes, record_attributes, job, log_type, sensor, raw_body,
+                           content_id, resource_index, scope_index, record_index, topic, `partition`,
+                           `offset`, timestamp, current_timestamp() AS ingest_ts
+                    FROM (
+                        SELECT *, ROW_NUMBER() OVER (
+                            PARTITION BY content_id ORDER BY topic, `partition`, `offset`,
+                                                             resource_index, scope_index, record_index
+                        ) AS event_rank
+                        FROM bronze_security_batch
+                    ) AS ranked WHERE event_rank = 1
+                ) AS source
+                ON target.content_id = source.content_id
+                WHEN NOT MATCHED THEN INSERT *
+            """).collect()
+        finally:
+            batch.sparkSession.catalog.dropTempView("bronze_security_batch")
+    finally:
+        events.unpersist()
+
+
+def claim_security_checkpoint(spark: SparkSession, checkpoint: str) -> None:
+    context = spark.sparkContext
+    path = context._jvm.org.apache.hadoop.fs.Path(checkpoint)
+    marker = context._jvm.org.apache.hadoop.fs.Path(path, "_saltation_security_v1")
+    fs = path.getFileSystem(context._jsc.hadoopConfiguration())
+    if fs.exists(marker):
+        return
+    fs.mkdirs(path)
+    if fs.listStatus(path):
+        raise ValueError("security ingestion requires an empty or existing security checkpoint")
+    fs.create(marker, False).close()
+
+
+def ingest(
+    spark: SparkSession, bootstrap_servers: str, topic: str, checkpoint: str, mode: str = "bank"
+) -> int | None:
+    security = mode == "security"
+    if security:
+        claim_security_checkpoint(spark, checkpoint)
+    table = SECURITY_TABLE if security else TABLE
+    spark.sql("CREATE NAMESPACE IF NOT EXISTS lake.bronze").collect()
+    columns = (
+        f"{SECURITY_SCHEMA}, {SECURITY_PROVENANCE}"
+        if security
+        else ", ".join(f"{column} STRING" for column in COLUMNS)
+    )
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {table} ({columns}) USING iceberg").collect()
+    reader = (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", bootstrap_servers)
         .option("subscribe", topic)
         .option("startingOffsets", "earliest")
         .option("failOnDataLoss", "true")
-        .load()
-        .select("partition", "offset", "value")
     )
+    if security:
+        reader = reader.option("maxOffsetsPerTrigger", 100)
+    provenance = ("topic", "timestamp") if security else ()
+    events = reader.load().select("partition", "offset", "value", *provenance)
     query = (
         events.writeStream.trigger(availableNow=True)
         .option("checkpointLocation", checkpoint)
-        .foreachBatch(merge_batch)
+        .foreachBatch(merge_security_batch if security else merge_batch)
         .start()
     )
     query.awaitTermination()
-    spark.catalog.refreshTable(TABLE)
-    current = spark.sql(f"SELECT snapshot_id FROM {TABLE}.refs WHERE name = 'main'").first()
+    spark.catalog.refreshTable(table)
+    current = spark.sql(f"SELECT snapshot_id FROM {table}.refs WHERE name = 'main'").first()
     return None if current is None else current.snapshot_id
 
 
@@ -236,6 +431,7 @@ def hdfs_path(value: str) -> str:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Ingest Bronze Kafka events or export one Iceberg snapshot.")
+    parser.add_argument("--mode", choices=("bank", "security"), default="bank")
     parser.add_argument("--bootstrap-servers")
     parser.add_argument("--topic", help="single Kafka topic")
     parser.add_argument("--checkpoint", type=hdfs_path, help="durable HDFS streaming checkpoint")
@@ -246,12 +442,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.snapshot_id is not None:
         if not 0 < args.snapshot_id < 2**63:
             parser.error("--snapshot-id must be a positive signed 64-bit integer")
-        if args.output is None or any(arg is not None for arg in ingest_args):
+        if args.mode != "bank" or args.output is None or any(arg is not None for arg in ingest_args):
             parser.error("snapshot export requires --output and accepts no ingestion flags")
     elif not all(ingest_args) or args.output is not None:
         parser.error("ingestion requires --bootstrap-servers, --topic and --checkpoint")
     elif not re.fullmatch(r"(?!\.{1,2}$)[A-Za-z0-9._-]{1,249}", args.topic):
         parser.error("--topic must be a single Kafka topic name")
+    elif args.mode == "security":
+        if args.topic != "security_events":
+            parser.error("security ingestion requires --topic security_events")
+        bank = os.environ.get("BRONZE_CHECKPOINT", "hdfs://namenode:8020/saltation/checkpoints/bronze")
+        bank_path = posixpath.normpath(urlsplit(bank).path)
+        security_path = posixpath.normpath(urlsplit(args.checkpoint).path)
+        if posixpath.commonpath([bank_path, security_path]) in (bank_path, security_path):
+            parser.error("security ingestion requires a checkpoint separate from the bank checkpoint")
     return args
 
 
@@ -282,7 +486,7 @@ def main() -> None:
     try:
         if args.snapshot_id is None:
             with writer_lock(spark):
-                current = ingest(spark, args.bootstrap_servers, args.topic, args.checkpoint)
+                current = ingest(spark, args.bootstrap_servers, args.topic, args.checkpoint, args.mode)
             print(f"BRONZE_SNAPSHOT_ID={json.dumps(current)}", flush=True)
         else:
             read_snapshot(spark, args.snapshot_id, args.output)
