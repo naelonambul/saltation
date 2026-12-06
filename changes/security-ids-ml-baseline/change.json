@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "security-ids-ml-baseline",
+  "kind": "architecture",
+  "title": "Add offline Isolation Forest IDS training, chronological evaluation, and ONNX parity",
+  "base": {
+    "ref": "main",
+    "commit": "9613013630e1d85630d2d62a86484b245b0355ed"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "ml/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:a6aa92807a2367c1db414b413451acf83b1a4f8d00e36cd3e3d22c8ac89238e7",
+      "by": "ckh",
+      "at": "2026-12-06T02:40:37Z",
+      "write_scope_sha256": "sha256:54ea9c7f401a3c6104b9ef2ec891b9d10561493365e55d18cb4c7d95a8c0ae40",
+      "note": "Owner approved in chat"
+    }
+  ]
+}
