@@ -4,106 +4,40 @@ use crate::shared::{
     truth::{Label, MyDataJournal, TruthStore},
 };
 use anyhow::{Context as _, Result, ensure};
-use futures_util::TryStreamExt;
 use mongodb::bson::{Document, doc, to_document};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 struct Actor<'a> {
     journal: &'a MyDataJournal,
-    operations: Document,
-    progress: Document,
+    ordinal: i64,
     run_id: &'a str,
     label: &'a str,
-    instance: Option<String>,
-    actor: usize,
-    sequence: usize,
+    instance: Option<&'a str>,
+    operations: u64,
 }
 
 impl Actor<'_> {
-    async fn begin(
-        &mut self,
-        name: &str,
+    async fn request_id(
+        &self,
+        method: &str,
+        sequence: u64,
         subject_type: &str,
         subject_id: &str,
-    ) -> Result<Document> {
-        let op = if let Ok(op) = self.operations.get_document(name) {
-            op.clone()
-        } else {
-            let op = doc! {"state":"planned","request_id":new_ulid(),"idempotency_key":new_ulid(),"subject_type":subject_type,"subject_id":subject_id,"label":self.label,"instance":self.instance.clone()};
-            self.journal
-                .put("mydata_operations", name, op.clone())
-                .await?;
-            self.operations.insert(name, op.clone());
-            op
-        };
-        let id = op.get_str("request_id")?;
+    ) -> Result<String> {
+        let id = new_ulid();
         let label = Label::new(
-            id,
+            &id,
             subject_type,
             subject_id,
             self.label,
             self.run_id,
-            self.instance.as_ref().map(|_| self.label),
-            self.instance.as_deref(),
-        )?
-        .to_document()?;
-        self.journal.ensure_labels(id, &[label]).await?;
-        if op.get_str("state")? == "planned" {
-            let mut sent = op.clone();
-            sent.insert("state", "sent");
-            self.journal.put("mydata_operations", name, sent).await?;
-        }
-        let attempt_id = new_ulid();
+            self.instance.map(|_| self.label),
+            self.instance,
+        )?;
         self.journal
-            .put(
-                "mydata_attempts",
-                &attempt_id,
-                doc! {"operation":name,"request_id":id,"state":"uncertain"},
-            )
+            .record_label(self.ordinal, sequence, method, &label)
             .await?;
-        let mut op = op;
-        op.insert("attempt_id", attempt_id);
-        Ok(op)
-    }
-
-    async fn save_handles(
-        &mut self,
-        name: &str,
-        method: &str,
-        response: &Value,
-        op: &Document,
-    ) -> Result<()> {
-        let mut handles = Document::new();
-        let required: &[&str] = match method {
-            "installment_open" => &["contract_no"],
-            "insurance_enroll" => &["policy_no", "opened_at"],
-            "savings_open" => &["plan_no"],
-            "investment_open" => &["inv_account_no"],
-            "pension_open" => &["pension_no"],
-            _ => &[],
-        };
-        for &key in required {
-            let value = field(response, key)?;
-            ensure!(!value.is_empty(), "empty {key}");
-            if key == "opened_at" {
-                ensure!(value.get(..10).is_some(), "invalid policy opening date");
-            }
-            handles.insert(key, value);
-        }
-        self.progress.insert(name, handles.clone());
-        let mut done = op.clone();
-        done.insert("state", "done");
-        done.insert("handles", handles);
-        self.journal
-            .complete(
-                name,
-                done,
-                op.get_str("attempt_id")?,
-                doc! {"operation":name,"request_id":op.get_str("request_id")?,"state":"confirmed"},
-            )
-            .await?;
-        Ok(())
+        Ok(id)
     }
 
     async fn drive(&mut self, bank: &BankClient, row: &Document, index: u32) -> Result<()> {
@@ -112,32 +46,15 @@ impl Actor<'_> {
         let phone = row.get_str("phone")?;
         let password = row.get_str("password")?;
         let ctx = home_context(customer);
-        let mut token = None;
+        let login = self.request_id("login", 0, "customer", customer).await?;
+        let token = bank.login(&login, phone, password, &ctx).await?;
         macro_rules! execute {
             ($subject:expr, $id:expr, $method:ident $( [$key:ident] )? $(,$arg:expr)*) => {{
-                self.sequence += 1;
-                let name = format!("a{}_{}_{}", self.actor, self.sequence, stringify!($method));
-                if let Some(stored) = self.journal.get("mydata_operations", &name).await? {
-                    if let Ok(handles) = stored.get_document("handles") {
-                        self.progress.insert(&name, handles.clone());
-                    }
-                    self.operations.insert(&name, stored);
-                }
-                if self.operations.get_document(&name).is_ok_and(|op| op.get_str("state") == Ok("done")) {
-                    serde_json::to_value(self.progress.get_document(&name)?)?
-                } else {
-                    if token.is_none() {
-                        let login = format!("a{}_login_{}", self.actor, new_ulid());
-                        let op = self.begin(&login, "customer", customer).await?;
-                        token = Some(bank.login(op.get_str("request_id")?, phone, password, &ctx).await?);
-                        self.journal.put("mydata_attempts", op.get_str("attempt_id")?, doc! {"operation":&login,"request_id":op.get_str("request_id")?,"state":"confirmed","login":true}).await?;
-                    }
-                    let op = self.begin(&name, $subject, $id).await?;
-                    $(let $key = op.get_str("idempotency_key")?;)?
-                    let result = bank.$method(op.get_str("request_id")?, token.as_deref().context("missing login")?, $($arg,)* &ctx).await?.1;
-                    self.save_handles(&name, stringify!($method), &result, &op).await?;
-                    result
-                }
+                let request_id = self.request_id(stringify!($method), self.operations + 1, $subject, $id).await?;
+                $(let $key = &new_ulid();)?
+                let response = bank.$method(&request_id, &token, $($arg,)* &ctx).await?.1;
+                self.operations += 1;
+                response
             }};
         }
         macro_rules! call {
@@ -164,10 +81,11 @@ impl Actor<'_> {
                 principal,
                 count
             );
+            let contract = field(&opened, "contract_no")?;
             if normal {
                 call!(
                     installment_repay[semantic_key],
-                    field(&opened, "contract_no")?,
+                    contract,
                     semantic_key,
                     100_000
                 );
@@ -290,7 +208,10 @@ impl Actor<'_> {
 }
 
 fn field<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
-    body[key].as_str().with_context(|| format!("missing {key}"))
+    body[key]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .with_context(|| format!("missing {key}"))
 }
 
 pub async fn run(
@@ -300,154 +221,31 @@ pub async fn run(
     normal_count: u32,
     fraud_cycles: u32,
 ) -> Result<Value> {
-    run_with_recovery(bank, truth, run_id, normal_count, fraud_cycles, None, None).await
-}
-
-pub async fn run_with_recovery(
-    bank: &BankClient,
-    truth: &TruthStore,
-    run_id: &str,
-    normal_count: u32,
-    fraud_cycles: u32,
-    owner: Option<&str>,
-    exited_owner: Option<&str>,
-) -> Result<Value> {
+    let journal = MyDataJournal::start(truth, run_id).await?;
     let plan = roster(truth, run_id, normal_count, fraud_cycles).await?;
-    let mut actor_hash = Sha256::new();
-    for row in &plan {
-        let encoded = mongodb::bson::to_vec(row)?;
-        actor_hash.update((encoded.len() as u64).to_le_bytes());
-        actor_hash.update(encoded);
-    }
-    let actor_digest = format!("{:x}", actor_hash.finalize());
-    let workload_digest = format!("{:x}", Sha256::digest(include_bytes!("mydata.rs")));
-    let build_digest = format!(
-        "{:x}",
-        Sha256::digest(
-            [
-                include_bytes!("../shared/bank/mydata.rs").as_slice(),
-                include_bytes!("../shared/bank.rs").as_slice(),
-                include_bytes!("../shared/persona.rs").as_slice(),
-                include_bytes!("../shared/random.rs").as_slice(),
-                include_bytes!("../shared/truth/safety.rs").as_slice(),
-                include_bytes!("../shared/truth/mydata.rs").as_slice(),
-                include_bytes!("../../Cargo.lock").as_slice()
-            ]
-            .concat()
-        )
-    );
-    let identity = doc! {"schema_version":1,"build":build_digest,"workload":"mydata/1","inputs":{"normal_count":i64::from(normal_count),"fraud_cycles":i64::from(fraud_cycles)},"actor_plan_digest":actor_digest,"operation_plan_digest":workload_digest};
-    let (journal, run) = MyDataJournal::claim(
-        truth,
-        run_id,
-        owner.map(str::to_owned).unwrap_or_else(new_ulid),
-        identity,
-        exited_owner,
-    )
-    .await?;
-    let result = drive_run(
-        bank,
-        truth,
-        run_id,
-        (normal_count, fraud_cycles),
-        &journal,
-        run,
-        plan,
-    )
-    .await;
-    match (result, journal.release().await) {
-        (Err(err), Err(rel_err)) => Err(anyhow::anyhow!(
-            "{err:#}; journal release failed: {rel_err}"
-        )),
-        (result, Ok(())) => result,
-        (Ok(_), Err(err)) => Err(err),
-    }
-}
-
-async fn drive_run(
-    bank: &BankClient,
-    truth: &TruthStore,
-    run_id: &str,
-    counts: (u32, u32),
-    journal: &MyDataJournal,
-    run: Document,
-    plan: Vec<Document>,
-) -> Result<Value> {
-    let (normal_count, fraud_cycles) = counts;
-    let completed = run.get_bool("completed").unwrap_or(false);
-    for (idx, row) in plan.iter().enumerate() {
-        let key = idx.to_string();
-        if let Some(stored) = journal.get("mydata_actors", &key).await? {
-            ensure!(
-                stored.get_document("actor")? == row
-                    && stored.get_i64("ordinal")? == i64::try_from(idx)?,
-                "actor initialization mismatch"
-            );
-        } else {
-            ensure!(
-                !completed && !run.get_bool("plan_initialized").unwrap_or(false),
-                "persisted actor missing"
-            );
-            journal
-                .put(
-                    "mydata_actors",
-                    &key,
-                    doc! {"actor":row,"ordinal":i64::try_from(idx)?},
-                )
-                .await?;
-        }
-    }
-    ensure!(
-        journal.count("mydata_actors", doc! {}).await? == plan.len() as u64,
-        "actor plan row count mismatch"
-    );
-    drop(plan);
-    if completed {
-        return Ok(serde_json::to_value(run.get_document("summary")?)?);
-    }
-    journal.manifest(doc! {"plan_initialized":true}).await?;
     let bank = bank.for_labeled_requests();
-    let mut actors = journal.rows("mydata_actors").await?;
-    while let Some(record) = actors.try_next().await? {
-        let stored = record.get_document("row")?;
-        let row = stored.get_document("actor")?;
-        let idx: usize = stored.get_i64("ordinal")?.try_into()?;
+    let mut operations = 0;
+    let mut confirmed = 0;
+    for (ordinal, row) in plan.into_iter().enumerate() {
+        let credentials = truth.roster.find_one(doc! {"customer_no":row.get_str("customer_no")?,"account_no":row.get_str("account_no")?}).await?.context("actor credentials missing from truth.roster")?;
         let mut actor = Actor {
-            journal,
+            journal: &journal,
+            ordinal: ordinal.try_into()?,
             run_id,
-            label: "normal",
-            instance: None,
-            operations: Document::new(),
-            progress: Document::new(),
-            actor: 0,
-            sequence: 0,
+            label: row.get_str("label")?,
+            instance: row.get_str("instance").ok(),
+            operations: 0,
         };
-        let mut credentials = truth.roster.find_one(doc! {"customer_no":row.get_str("customer_no")?,"account_no":row.get_str("account_no")?}).await?.context("actor credentials missing from truth.roster")?;
-        credentials.extend(row.clone());
-        actor.operations.clear();
-        actor.progress.clear();
-        actor.actor = idx;
-        actor.sequence = 0;
-        actor.label = row.get_str("label")?;
-        actor.instance = row.get_str("instance").ok().map(str::to_owned);
         actor
             .drive(&bank, &credentials, row.get_i64("cycle")?.try_into()?)
             .await?;
+        operations += actor.operations;
+        confirmed += actor.operations + 1;
     }
-    let operations = journal
-        .count("mydata_operations", doc! {"state":"done"})
-        .await?;
-    let confirmed = journal
-        .count("mydata_attempts", doc! {"state":"confirmed"})
-        .await?;
-    let uncertain = journal
-        .count("mydata_attempts", doc! {"state":"uncertain"})
-        .await?;
     let labels = truth.labels.count_documents(doc! {"run_id":run_id}).await?;
-    let summary = json!({"run_id":run_id,"normal_customers":normal_count,"fraud_instances":{"M1":fraud_cycles,"M2":fraud_cycles,"M3":fraud_cycles,"M4":fraud_cycles},"operations_completed":operations,"attempts_confirmed":confirmed,"attempts_uncertain":uncertain,"labels_written":labels});
-    journal
-        .manifest(doc! {"completed":true,"summary":to_document(&summary)?})
-        .await?;
+    ensure!(labels == confirmed, "MyData label count mismatch");
+    let summary = json!({"run_id":run_id,"normal_customers":normal_count,"fraud_instances":{"M1":fraud_cycles,"M2":fraud_cycles,"M3":fraud_cycles,"M4":fraud_cycles},"operations_completed":operations,"attempts_confirmed":confirmed,"attempts_uncertain":0,"labels_written":labels});
+    journal.finish(to_document(&summary)?).await?;
     Ok(summary)
 }
 

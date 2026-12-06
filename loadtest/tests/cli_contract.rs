@@ -42,7 +42,6 @@ fn help_preserves_commands_and_options() {
         "--bank-url",
         "--metrics-url",
         "--report-dir",
-        "--revision",
         "--wait-close",
         "--senders",
         "--qualify",
@@ -61,11 +60,7 @@ fn help_preserves_commands_and_options() {
 
 fn command(report_dir: &Path) -> Command {
     let mut command = Command::new(BINARY);
-    command
-        .arg("--report-dir")
-        .arg(report_dir)
-        .env_remove("SALTATION_VERIFY_PROJECT")
-        .env_remove("SALTATION_VERIFY_REVISION");
+    command.arg("--report-dir").arg(report_dir);
     command
 }
 
@@ -86,21 +81,4 @@ fn rejects_incomplete_qualification_before_contacting_bank() {
         assert_eq!(summary["passed"], false);
         assert!(!summary["errors"].as_array().unwrap().is_empty());
     }
-}
-
-#[test]
-fn missing_host_evidence_cannot_qualify() {
-    let reports = Reports::new();
-    let output = command(&reports.0)
-        .args(["all", "--qualify", "--revision", &"a".repeat(40)])
-        .env(
-            "SALTATION_VERIFY_DOCKER_SOCKET",
-            reports.0.join("missing.sock"),
-        )
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let summary = reports.read_summary();
-    assert_eq!(summary["outcome"], "INCOMPLETE");
-    assert!(!summary["host"]["incomplete"].as_array().unwrap().is_empty());
 }

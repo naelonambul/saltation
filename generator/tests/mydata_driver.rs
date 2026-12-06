@@ -320,22 +320,6 @@ fn command_options() {
             matches!(command,Command::GeneratorMydata{run_id,normal_count,fraud_cycles,..} if run_id=="r1" && normal_count==n && fraud_cycles==f)
         );
     }
-    let command = parse_from(
-        [
-            "saltation-gen",
-            "generator-mydata",
-            "--run-id",
-            "r1",
-            "--recover-exited-owner",
-            "old-owner",
-        ]
-        .into_iter()
-        .map(str::to_owned),
-    )
-    .unwrap();
-    assert!(
-        matches!(command,Command::GeneratorMydata{recover_exited_owner:Some(owner),..} if owner=="old-owner")
-    );
 }
 
 use mongodb::bson::{Document, doc};
@@ -347,73 +331,9 @@ use tokio::net::TcpStream;
 type Database = Arc<Mutex<BTreeMap<String, Vec<Document>>>>;
 
 fn matches_filter(row: &Document, filter: &Document) -> bool {
-    filter.iter().all(|(path, expected)| {
-        let mut parts = path.split('.');
-        let mut value = row.get(parts.next().unwrap());
-        for key in parts {
-            value = value.and_then(|v| v.as_document()?.get(key));
-        }
-        if let Some(op) = expected.as_document() {
-            if let Ok(exists) = op.get_bool("$exists") {
-                return value.is_some() == exists;
-            }
-            if let Ok(filter) = op.get_document("$elemMatch") {
-                return value
-                    .and_then(|value| value.as_array())
-                    .is_some_and(|values| {
-                        values.iter().any(|value| {
-                            value
-                                .as_document()
-                                .is_some_and(|row| matches_filter(row, filter))
-                        })
-                    });
-            }
-            if let Some(bound) = op.get("$lte") {
-                return value
-                    .and_then(|v| v.as_i64())
-                    .is_some_and(|v| v <= bound.as_i64().unwrap());
-            }
-            if let Some(eq) = op.get("$eq") {
-                return value == Some(eq);
-            }
-        }
-        value == Some(expected) || (value.is_none() && expected == &mongodb::bson::Bson::Null)
-    })
-}
-
-fn apply_update(row: &mut Document, update: &Document) {
-    if !update.keys().any(|key| key.starts_with('$')) {
-        *row = update.clone();
-        return;
-    }
-    if let Ok(fields) = update.get_document("$inc") {
-        for (key, value) in fields {
-            let amount = value
-                .as_i64()
-                .or_else(|| value.as_i32().map(i64::from))
-                .unwrap();
-            let previous = row.get_i64(key).unwrap_or(0);
-            row.insert(key, previous + amount);
-        }
-    }
-    if let Ok(fields) = update.get_document("$set") {
-        for (path, value) in fields {
-            let mut parent = &mut *row;
-            let mut parts = path.split('.').peekable();
-            while let Some(key) = parts.next() {
-                if parts.peek().is_none() {
-                    parent.insert(key, value.clone());
-                    break;
-                }
-                parent = parent.get_document_mut(key).unwrap();
-            }
-        }
-    }
-    if let Ok(fields) = update.get_document("$unset") {
-        for key in fields.keys() {
-            row.remove(key);
-        }
-    }
+    filter
+        .iter()
+        .all(|(key, value)| row.get(key) == Some(value))
 }
 
 fn mongo_reply(database: &Database, request: &Document) -> Document {
@@ -437,40 +357,11 @@ fn mongo_reply(database: &Database, request: &Document) -> Document {
                 .unwrap()
                 .get_document("$match")
                 .unwrap();
-            let mut batch = rows
+            let count = rows
                 .iter()
                 .filter(|row| matches_filter(row, filter))
-                .cloned()
-                .collect::<Vec<_>>();
-            if collection.starts_with("mydata_") {
-                batch.sort_by_key(|row| row.get_i64("sequence").unwrap());
-                let mut latest = BTreeMap::new();
-                for record in batch {
-                    latest.insert(record.get_str("key").unwrap().to_owned(), record);
-                }
-                batch = latest.into_values().collect();
-                if filter.contains_key("key") {
-                    batch = batch
-                        .into_iter()
-                        .map(|record| record.get_document("row").unwrap().clone())
-                        .collect();
-                } else {
-                    batch.sort_by_key(|record| {
-                        (
-                            record
-                                .get_document("row")
-                                .unwrap()
-                                .get_i64("ordinal")
-                                .unwrap_or(0),
-                            record.get_str("key").unwrap().to_owned(),
-                        )
-                    });
-                    batch = batch.into_iter().map(|record| doc! {"collection":record.get_str("collection").unwrap(),"key":record.get_str("key").unwrap(),"row":record.get_document("row").unwrap()}).collect();
-                }
-            } else {
-                batch = vec![doc! {"n":batch.len() as i64}];
-            }
-            doc! {"ok":1,"cursor":{"id":0_i64,"ns":format!("fixture.{collection}"),"firstBatch":batch}}
+                .count();
+            doc! {"ok":1,"cursor":{"id":0_i64,"ns":format!("fixture.{collection}"),"firstBatch":[{"n":count as i64}]}}
         }
         "find" => {
             let batch = rows
@@ -482,6 +373,14 @@ fn mongo_reply(database: &Database, request: &Document) -> Document {
         }
         "insert" => {
             let documents = request.get_array("documents").unwrap();
+            if collection == "runs"
+                && documents.iter().any(|doc| {
+                    rows.iter()
+                        .any(|row| row.get("_id") == doc.as_document().unwrap().get("_id"))
+                })
+            {
+                return doc! {"ok":1,"n":0,"writeErrors":[{"index":0,"code":11000,"errmsg":"duplicate run id"}]};
+            }
             rows.extend(documents.iter().map(|d| d.as_document().unwrap().clone()));
             doc! {"ok":1,"n":documents.len() as i32}
         }
@@ -492,41 +391,16 @@ fn mongo_reply(database: &Database, request: &Document) -> Document {
             let filter = update.get_document("q").unwrap();
             let change = update.get_document("u").unwrap();
             if let Some(row) = rows.iter_mut().find(|r| matches_filter(r, filter)) {
-                apply_update(row, change);
-            } else if update.get_bool("upsert") == Ok(true) {
-                let mut row = change
-                    .get_document("$setOnInsert")
-                    .cloned()
-                    .unwrap_or_else(|_| filter.clone());
-                apply_update(&mut row, change);
-                rows.push(row);
+                row.extend(change.get_document("$set").unwrap().clone());
             } else {
                 return doc! {"ok":1,"n":0,"nModified":0};
             }
             doc! {"ok":1,"n":1,"nModified":1}
         }
-        "findAndModify" => {
-            let value = rows
-                .iter_mut()
-                .find(|r| matches_filter(r, request.get_document("query").unwrap()))
-                .map(|r| {
-                    apply_update(r, request.get_document("update").unwrap());
-                    r.clone()
-                });
-            doc! {"ok":1,"value":value}
-        }
         _ => panic!("unexpected MongoDB command {command}"),
     }
 }
-const STEP: &str = "a2_1_insurance_enroll";
-type Gate = Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>;
-
-async fn mongo_connection(
-    mut stream: TcpStream,
-    database: Database,
-    mode: Option<&str>,
-    gate: Gate,
-) -> anyhow::Result<()> {
+async fn mongo_connection(mut stream: TcpStream, database: Database) -> anyhow::Result<()> {
     loop {
         let mut header = [0; 16];
         stream.read_exact(&mut header).await?;
@@ -559,47 +433,6 @@ async fn mongo_connection(
             request.insert(key, values);
             reader.set_position((end - start) as u64);
         }
-        let records = request.get_array("documents").ok();
-        let interrupt = records.is_some_and(|records| {
-            records.iter().any(|record| {
-                let record = record.as_document().unwrap();
-                let Ok(collection) = record.get_str("collection") else {
-                    return false;
-                };
-                let key = record.get_str("key").unwrap();
-                let row = record.get_document("row").unwrap();
-                match mode {
-                    Some("planned") => {
-                        collection == "mydata_operations"
-                            && key == STEP
-                            && row.get_str("state") == Ok("sent")
-                    }
-                    Some("sent") => {
-                        collection == "mydata_operations"
-                            && key == STEP
-                            && row.get_str("state") == Ok("done")
-                    }
-                    Some("login") => {
-                        collection == "mydata_attempts"
-                            && row
-                                .get_str("operation")
-                                .is_ok_and(|name| name.starts_with("a0_login_"))
-                            && row.get_str("state") == Ok("confirmed")
-                    }
-                    Some("initialization") => collection == "mydata_actors" && key == "1",
-                    _ => false,
-                }
-            })
-        });
-        if interrupt {
-            let sender = gate.lock().unwrap().take();
-            if let Some(sender) = sender {
-                sender.send(()).unwrap();
-                let mut byte = [0];
-                stream.read_exact(&mut byte).await?;
-                return Ok(());
-            }
-        }
         let reply = mongodb::bson::to_vec(&mongo_reply(&database, &request))?;
         let mut wire = Vec::new();
         let prefix: &[u8] = if opcode == 2013 {
@@ -619,30 +452,6 @@ async fn mongo_connection(
 
 #[tokio::test]
 async fn full_run_labels_each_request_before_dispatch() {
-    exercise_run(None).await;
-}
-
-#[tokio::test]
-async fn resume_at_label_before_send() {
-    exercise_run(Some("planned")).await;
-}
-
-#[tokio::test]
-async fn resume_at_response_before_progress() {
-    exercise_run(Some("sent")).await;
-}
-
-#[tokio::test]
-async fn resume_after_missing_opened_at() {
-    exercise_run(Some("malformed")).await;
-}
-
-#[tokio::test]
-async fn ambiguous_login_retains_uncertainty_and_uses_fresh_id() {
-    exercise_run(Some("login")).await;
-}
-
-async fn exercise_run(crash_state: Option<&'static str>) {
     use saltation_gen::{features::mydata, shared::truth::TruthStore};
     let db = Database::default();
     db.lock().unwrap().insert("roster".into(), ["2","1"].map(|id|doc!{"customer_no":format!("C{id}"),"account_no":id,"phone":format!("{PHONE_SENTINEL}-{id}"),"password":PASSWORD_SENTINEL}).to_vec());
@@ -652,54 +461,39 @@ async fn exercise_run(crash_state: Option<&'static str>) {
         listener.local_addr().unwrap()
     );
     let mongo = db.clone();
-    let (signal, interrupted) = tokio::sync::oneshot::channel();
-    let gate = Arc::new(Mutex::new(Some(signal)));
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
-            tokio::spawn(mongo_connection(
-                socket,
-                mongo.clone(),
-                crash_state,
-                gate.clone(),
-            ));
+            tokio::spawn(mongo_connection(socket, mongo.clone()));
         }
     });
     let truth = TruthStore::new(&uri).await.unwrap();
     let policies = Arc::new(Mutex::new(BTreeMap::new()));
     let committed = policies.clone();
-    let dispatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed_dispatches = dispatches.clone();
     let observed = db.clone();
     let login_ids = Arc::new(Mutex::new(BTreeSet::new()));
     let wire_login_ids = login_ids.clone();
     let active_tokens = Arc::new(Mutex::new(BTreeMap::new()));
-    let logical_labels = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
-    let wire_logical_labels = logical_labels.clone();
-    let extra = match crash_state {
-        None => 0,
-        Some("planned" | "login") => 1,
-        _ => 2,
-    };
-    let (bank,traffic)=fake(40 + extra,move |req|{
-        observed_dispatches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (bank,traffic)=fake(40,move |req|{
         let mongo=observed.lock().unwrap();
         let labels=&mongo["labels"];
+        let index = labels.len() - 1;
+        assert_eq!(mongo["runs"][0].get_bool("completed"), Ok(false));
         let matching = labels.iter().filter(|label| label.get_str("request_id")==Ok(&req.headers["x-request-id"])).collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "every dispatch must have exactly one preexisting label");
         let label = matching[0];
         let login = req.target == "/v2.0/ext/auth/login";
-        let identity = if login {
-            format!("{}:{}:{}", label.get_str("label").unwrap(), label.get_str("subject_id").unwrap(), label.get_str("scenario_instance_id").unwrap_or(""))
-        } else {
-            req.headers["x-request-id"].clone()
-        };
-        let mut logical = wire_logical_labels.lock().unwrap();
-        let index = logical.iter().position(|(key, _)| key == &identity).unwrap_or_else(|| {
-            let index = logical.len();
-            logical.push((identity, req.headers["x-request-id"].clone()));
-            index
-        });
+        let starts = [0, 20, 24, 27, 30, 33];
+        let actor = starts.partition_point(|&start| start <= index) - 1;
+        let key = label.get_document("_id").unwrap();
+        assert_eq!(key.get_str("run_id"), Ok("r1"));
+        assert_eq!(key.get_i64("actor"), Ok(actor as i64));
+        assert_eq!(key.get_i64("sequence"), Ok((index - starts[actor]) as i64));
+        let method = key.get_str("method").unwrap();
+        assert_eq!(method == "login", login);
+        if matches!(index, 22 | 23 | 26 | 29) {
+            assert_eq!(method, "insurance_claim");
+        }
         let (scenario,account)=match index {
             0..20=>("normal","1"),20..24=>("M1","2"),24..27=>("M2","1"),27..30=>("M2","2"),30..33=>("M3","1"),33..40=>("M4","2"),_=>unreachable!()
         };
@@ -737,182 +531,18 @@ async fn exercise_run(crash_state: Option<&'static str>) {
         if req.target == "/insurance/v1/policies" {
             let mut policies = committed.lock().unwrap();
             let key = req.json()["idempotency_key"].as_str().unwrap().to_owned();
-            let first = !policies.contains_key(&key);
             let policy = policies.entry(key).or_insert_with(|| format!("policy-{index}"));
             response["policy_no"] = json!(policy);
-            if crash_state == Some("malformed") && index == 3 && first {
-                response.as_object_mut().unwrap().remove("opened_at");
-            }
         }
         response
     }).await;
-    let first_bank = bank.clone();
-    let first_truth = truth.clone();
-    let mut driver = tokio::spawn(async move {
-        mydata::run_with_recovery(
-            &first_bank,
-            &first_truth,
-            "r1",
-            1,
-            1,
-            Some("old-owner"),
-            None,
-        )
-        .await
-    });
-    let mut original = None;
-    let summary = if let Some(mode) = crash_state {
-        let malformed = mode == "malformed";
-        if malformed {
-            assert!(
-                driver
-                    .await
-                    .unwrap()
-                    .unwrap_err()
-                    .to_string()
-                    .contains("opened_at")
-            );
-        } else {
-            tokio::select! {
-                result = &mut driver => panic!("driver exited before interruption: {result:?}"),
-                result = tokio::time::timeout(Duration::from_secs(10), interrupted) => result.unwrap().unwrap(),
-            }
-            driver.abort();
-            assert!(driver.await.unwrap_err().is_cancelled());
-        }
-        {
-            let expected_dispatches = match mode {
-                "login" => 1,
-                "planned" => 25,
-                "sent" => 26,
-                _ => 4,
-            };
-            assert_eq!(
-                dispatches.load(std::sync::atomic::Ordering::SeqCst),
-                expected_dispatches
-            );
-            let db = db.lock().unwrap();
-            let manifest = &db["runs"][0];
-            if malformed {
-                assert!(!manifest.contains_key("owner"));
-            } else {
-                assert_eq!(manifest.get_str("owner"), Ok("old-owner"));
-            }
-            if mode == "login" {
-                assert_eq!(published_rows(&db, "r1", "mydata_attempts").len(), 1);
-                assert_eq!(
-                    published_rows(&db, "r1", "mydata_attempts")[0].get_str("state"),
-                    Ok("uncertain")
-                );
-            } else {
-                let step = if malformed {
-                    "a0_3_insurance_enroll"
-                } else {
-                    STEP
-                };
-                let operations = published_rows(&db, "r1", "mydata_operations");
-                let op = operations
-                    .iter()
-                    .find(|op| op.get_str("fixture_key") == Ok(step))
-                    .unwrap();
-                let id = op.get_str("request_id").unwrap();
-                let key = op.get_str("idempotency_key").unwrap();
-                assert_eq!(
-                    op.get_str("state"),
-                    Ok(if mode == "planned" { "planned" } else { "sent" })
-                );
-                assert!(!op.contains_key("handles"));
-                assert_eq!(db["labels"].last().unwrap().get_str("request_id"), Ok(id));
-                assert_eq!(
-                    policies.lock().unwrap().contains_key(key),
-                    mode != "planned"
-                );
-                original = Some((id.to_owned(), key.to_owned()));
-            }
-        }
-        if !malformed {
-            assert!(mydata::run(&bank, &truth, "r1", 1, 1).await.is_err());
-            for (normal, cycles) in [(2, 1), (1, 2)] {
-                assert!(
-                    mydata::run_with_recovery(
-                        &bank,
-                        &truth,
-                        "r1",
-                        normal,
-                        cycles,
-                        None,
-                        Some("old-owner")
-                    )
-                    .await
-                    .is_err()
-                );
-            }
-        }
-        mydata::run_with_recovery(
-            &bank,
-            &truth,
-            "r1",
-            1,
-            1,
-            None,
-            (!malformed).then_some("old-owner"),
-        )
-        .await
-        .unwrap()
-    } else {
-        driver.await.unwrap().unwrap()
-    };
+    let summary = mydata::run(&bank, &truth, "r1", 1, 1).await.unwrap();
     assert_eq!(
         summary,
-        json!({"run_id":"r1","normal_customers":1,"fraud_instances":{"M1":1,"M2":1,"M3":1,"M4":1},"operations_completed":34,"attempts_confirmed":40 + usize::from(crash_state.is_some() && crash_state != Some("login")),"attempts_uncertain":usize::from(matches!(crash_state, Some("sent" | "malformed" | "login"))),"labels_written":40 + usize::from(crash_state.is_some())})
+        json!({"run_id":"r1","normal_customers":1,"fraud_instances":{"M1":1,"M2":1,"M3":1,"M4":1},"operations_completed":34,"attempts_confirmed":40,"attempts_uncertain":0,"labels_written":40})
     );
     let requests = traffic.await.unwrap();
-    assert_eq!(requests.len(), 40 + extra);
-    if let Some((id, key)) = original {
-        let index = if crash_state == Some("malformed") {
-            3
-        } else {
-            25
-        };
-        let replay = index + extra;
-        assert_eq!(requests[replay].headers["x-request-id"], id);
-        assert_eq!(requests[replay].json()["idempotency_key"], key);
-        assert_eq!(
-            requests[replay - 1].json()["phone"],
-            format!("{PHONE_SENTINEL}-1")
-        );
-        if extra == 2 {
-            assert_eq!(requests[index].method, requests[replay].method);
-            assert_eq!(requests[index].target, requests[replay].target);
-            assert_eq!(requests[index].body, requests[replay].body);
-            for header in ["x-request-id", "x-sim-ip", "x-sim-region", "x-sim-device"] {
-                assert_eq!(
-                    requests[index].headers[header],
-                    requests[replay].headers[header]
-                );
-            }
-            assert_ne!(
-                requests[index].headers["authorization"],
-                requests[replay].headers["authorization"]
-            );
-        }
-    }
-    let mut seen = BTreeMap::<&str, &Captured>::new();
-    for request in &requests {
-        let id = request.headers["x-request-id"].as_str();
-        if let Some(prior) = seen.insert(id, request) {
-            assert_ne!(request.target, "/v2.0/ext/auth/login");
-            assert_eq!(request.method, prior.method);
-            assert_eq!(request.target, prior.target);
-            assert_eq!(request.body, prior.body);
-        }
-    }
-    let logical = logical_labels.lock().unwrap().clone();
-    assert_eq!(logical.len(), 40);
-    let requests = logical
-        .iter()
-        .map(|(_, id)| seen[id.as_str()])
-        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 40);
     assert_eq!(
         requests[26].target,
         "/insurance/v1/policies/policy-25/claims"
@@ -947,15 +577,16 @@ async fn exercise_run(crash_state: Option<&'static str>) {
     assert_eq!(requests[36].json()["side"], "SELL");
     assert_eq!(requests[37].json()["amount"], 200_000);
     assert_eq!(requests[39].json()["tx_type"], "WITHDRAWAL");
-    assert_eq!(
-        mydata::run(&bank, &truth, "r1", 1, 1).await.unwrap(),
-        summary
+    assert!(mydata::run(&bank, &truth, "r1", 1, 1).await.is_err());
+    assert!(
+        mydata::run(&bank, &truth, "short-roster", 3, 0)
+            .await
+            .is_err()
     );
     let database = db.lock().unwrap();
-    assert_eq!(
-        database["labels"].len(),
-        40 + usize::from(crash_state.is_some())
-    );
+    assert_eq!(database["runs"][1].get_bool("completed"), Ok(false));
+    assert_eq!(database["labels"].len(), 40);
+    assert_eq!(database["runs"][0].get_bool("completed"), Ok(true));
     for (collection, documents) in database
         .iter()
         .filter(|(name, _)| name.as_str() != "roster")
@@ -971,244 +602,4 @@ async fn exercise_run(crash_state: Option<&'static str>) {
         }
     }
     server.abort();
-}
-
-async fn journal_fixture() -> (
-    Database,
-    saltation_gen::shared::truth::TruthStore,
-    JoinHandle<()>,
-) {
-    let database = Database::default();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let uri = format!(
-        "mongodb://{}/fixture?directConnection=true&serverSelectionTimeoutMS=2000",
-        listener.local_addr().unwrap()
-    );
-    let observed = database.clone();
-    let server = tokio::spawn(async move {
-        loop {
-            let (socket, _) = listener.accept().await.unwrap();
-            tokio::spawn(mongo_connection(
-                socket,
-                observed.clone(),
-                None,
-                Arc::new(Mutex::new(None)),
-            ));
-        }
-    });
-    let truth = saltation_gen::shared::truth::TruthStore::new(&uri)
-        .await
-        .unwrap();
-    (database, truth, server)
-}
-
-#[tokio::test]
-async fn normalized_journal_rejects_legacy_identity_mismatch_and_stale_writers() {
-    use saltation_gen::shared::truth::MyDataJournal;
-    let (database, truth, server) = journal_fixture().await;
-    let identity = doc! {"build":"build-a", "workload":"mydata-v1", "inputs":{"normal_count":20_000_i64,"fraud_cycles":1_i64}, "actor_plan_digest":"ordered-actors-a", "operation_plan_digest":"operations-a"};
-    let (old, _) = MyDataJournal::claim(&truth, "fenced", "old".into(), identity.clone(), None)
-        .await
-        .unwrap();
-    old.put(
-        "mydata_actors",
-        "0",
-        doc! {"customer_no":"C1", "account_no":"1"},
-    )
-    .await
-    .unwrap();
-    let (current, _) = MyDataJournal::claim(
-        &truth,
-        "fenced",
-        "new".into(),
-        identity.clone(),
-        Some("old"),
-    )
-    .await
-    .unwrap();
-    let before = database.lock().unwrap().clone();
-    assert!(
-        old.put("mydata_actors", "0", doc! {"customer_no":"stale"})
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("stale")
-    );
-    assert!(old.manifest(doc! {"completed":true}).await.is_err());
-    assert!(old.release().await.is_err());
-    assert_eq!(*database.lock().unwrap(), before);
-    current
-        .manifest(doc! {"completed":true,"summary":{"operations_completed":0}})
-        .await
-        .unwrap();
-    current.release().await.unwrap();
-    for key in [
-        "build",
-        "workload",
-        "inputs",
-        "actor_plan_digest",
-        "operation_plan_digest",
-    ] {
-        let mut incompatible = identity.clone();
-        incompatible.insert(key, "changed");
-        let result = MyDataJournal::claim(&truth, "fenced", "bad".into(), incompatible, None).await;
-        assert!(result.is_err(), "accepted changed {key} on completed run");
-    }
-    database.lock().unwrap().get_mut("runs").unwrap().push(
-        doc! {"_id":"legacy", "kind":"generator-mydata", "operations":{},"progress":{"actors":[]}},
-    );
-    let error = MyDataJournal::claim(&truth, "legacy", "owner".into(), identity, None)
-        .await
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("legacy"));
-    server.abort();
-}
-
-#[tokio::test]
-async fn normalized_journal_rejects_nested_secret_fields() {
-    use saltation_gen::shared::truth::MyDataJournal;
-    let (database, truth, server) = journal_fixture().await;
-    let (journal, _) = MyDataJournal::claim(
-        &truth,
-        "secret-free",
-        "owner".into(),
-        doc! {"build":"test"},
-        None,
-    )
-    .await
-    .unwrap();
-    for key in ["password", "phone", "access_token"] {
-        let mut secret = Document::new();
-        secret.insert(key, PASSWORD_SENTINEL);
-        let row = doc! {"nested":[{"deeper":secret}]};
-        assert!(
-            journal
-                .put("mydata_actors", "secret", row.clone())
-                .await
-                .is_err(),
-            "accepted {key}"
-        );
-        assert!(
-            journal.manifest(row).await.is_err(),
-            "accepted manifest {key}"
-        );
-    }
-    assert!(
-        !serde_json::to_string(&*database.lock().unwrap())
-            .unwrap()
-            .contains(PASSWORD_SENTINEL)
-    );
-    server.abort();
-}
-
-#[tokio::test]
-async fn interrupted_actor_initialization_rejects_changed_plan_before_http() {
-    use saltation_gen::{features::mydata, shared::truth::TruthStore};
-    let database = Database::default();
-    database.lock().unwrap().insert("roster".into(), ["1", "2"].map(|id| doc! {"customer_no":format!("C{id}"),"account_no":id,"phone":format!("{PHONE_SENTINEL}-{id}"),"password":PASSWORD_SENTINEL}).to_vec());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let uri = format!(
-        "mongodb://{}/fixture?directConnection=true&serverSelectionTimeoutMS=2000",
-        listener.local_addr().unwrap()
-    );
-    let observed = database.clone();
-    let (signal, interrupted) = tokio::sync::oneshot::channel();
-    let gate = Arc::new(Mutex::new(Some(signal)));
-    let server = tokio::spawn(async move {
-        loop {
-            let (socket, _) = listener.accept().await.unwrap();
-            tokio::spawn(mongo_connection(
-                socket,
-                observed.clone(),
-                Some("initialization"),
-                gate.clone(),
-            ));
-        }
-    });
-    let truth = TruthStore::new(&uri).await.unwrap();
-    let dispatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed = dispatches.clone();
-    let (bank, traffic) = fake(40, move |_| {
-        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        json!({"access_token":TOKEN,"institution_code":"998","contract_no":"contract","policy_no":"policy","opened_at":"2026-01-01T12:00:00+09:00","plan_no":"plan","inv_account_no":"investment","pension_no":"pension"})
-    }).await;
-    let first_bank = bank.clone();
-    let first_truth = truth.clone();
-    let mut driver = tokio::spawn(async move {
-        mydata::run_with_recovery(
-            &first_bank,
-            &first_truth,
-            "initializing",
-            1,
-            1,
-            Some("old"),
-            None,
-        )
-        .await
-    });
-    tokio::select! {
-        result = &mut driver => panic!("driver exited before initialization interruption: {result:?}"),
-        result = tokio::time::timeout(Duration::from_secs(10), interrupted) => result.unwrap().unwrap(),
-    }
-    driver.abort();
-    assert!(driver.await.unwrap_err().is_cancelled());
-    assert_eq!(dispatches.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(
-        published_rows(&database.lock().unwrap(), "initializing", "mydata_actors").len(),
-        1
-    );
-    database.lock().unwrap().get_mut("roster").unwrap()[0].insert("account_no", "changed");
-    let error = mydata::run_with_recovery(&bank, &truth, "initializing", 1, 1, None, Some("old"))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("compatibility"));
-    assert_eq!(dispatches.load(std::sync::atomic::Ordering::SeqCst), 0);
-    database.lock().unwrap().get_mut("roster").unwrap()[0].insert("account_no", "1");
-    let summary = mydata::run_with_recovery(&bank, &truth, "initializing", 1, 1, None, Some("old"))
-        .await
-        .unwrap();
-    assert_eq!(summary["operations_completed"], 34);
-    assert_eq!(traffic.await.unwrap().len(), 40);
-    assert_eq!(
-        published_rows(&database.lock().unwrap(), "initializing", "mydata_actors").len(),
-        6
-    );
-    database.lock().unwrap().get_mut("roster").unwrap()[0].insert("account_no", "changed-again");
-    assert!(
-        mydata::run(&bank, &truth, "initializing", 1, 1)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("compatibility")
-    );
-    assert_eq!(dispatches.load(std::sync::atomic::Ordering::SeqCst), 40);
-    server.abort();
-}
-
-fn published_rows(
-    database: &BTreeMap<String, Vec<Document>>,
-    run_id: &str,
-    collection: &str,
-) -> Vec<Document> {
-    let manifest = database["runs"]
-        .iter()
-        .find(|row| row.get_str("_id") == Ok(run_id))
-        .unwrap();
-    let generation = manifest.get_i64("generation").unwrap();
-    let published = manifest.get_i64("published").unwrap();
-    let mut latest = BTreeMap::new();
-    for record in database.get(collection).into_iter().flatten() {
-        if record.get_str("run_id") != Ok(run_id)
-            || record.get_i64("generation") != Ok(generation)
-            || record.get_i64("sequence").unwrap() > published
-        {
-            continue;
-        }
-        let key = record.get_str("key").unwrap();
-        let mut row = record.get_document("row").unwrap().clone();
-        row.insert("fixture_key", key);
-        latest.insert(key.to_owned(), row);
-    }
-    latest.into_values().collect()
 }

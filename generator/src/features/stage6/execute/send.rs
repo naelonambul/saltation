@@ -6,7 +6,7 @@ use ulid::Ulid;
 
 use crate::shared::{
     bank::{BankResponse, Context},
-    planning::{Episode, Instant, Step},
+    planning::{Instant, Step},
     seed::{BANK_CODE, CARD_CLIENT_ID, OOB_CLIENT_ID},
 };
 
@@ -18,7 +18,6 @@ use super::{
 impl Stage6Executor<'_> {
     pub(super) async fn send(
         &self,
-        episode: &Episode,
         step: &Step,
         now: Instant,
         context: &Context,
@@ -78,14 +77,6 @@ impl Stage6Executor<'_> {
                     .context("no simulated reset code")?;
                 let code = value_str(&sms, "code")?;
                 ensure!(!code.is_empty(), "no simulated reset code");
-                let updated = self.truth.roster.update_one(
-                    doc! { "customer_no": &step.actor, "protected": true },
-                    doc! { "$set": { "stage6_reset": { "run_id": &self.journal.run_id, "episode_id": &episode.id, "code": code } } },
-                ).await?;
-                ensure!(
-                    updated.matched_count == 1,
-                    "reserved SMS code could not be saved for recovery"
-                );
                 self.credentials()
                     .sms_codes
                     .insert(step.actor.clone(), code.to_owned());
@@ -250,10 +241,14 @@ impl Stage6Executor<'_> {
                 .password_reset_confirm(rid, row.get_str("phone")?, &code, &password, context)
                 .await?,
         )?;
-        let changed = self.truth.roster.update_one(
-            doc! { "customer_no": &step.actor, "password": row.get_str("password")? },
-            doc! { "$set": { "password": &password, "credential_version": rid }, "$unset": { "stage6_reset": "" } },
-        ).await?;
+        let changed = self
+            .truth
+            .roster
+            .update_one(
+                doc! { "customer_no": &step.actor, "password": row.get_str("password")? },
+                doc! { "$set": { "password": &password, "credential_version": rid } },
+            )
+            .await?;
         ensure!(
             changed.matched_count == 1,
             "confirmed reset could not update protected roster"

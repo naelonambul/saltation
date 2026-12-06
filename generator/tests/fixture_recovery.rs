@@ -8,10 +8,7 @@ use std::{
 use mongodb::bson::{Bson, Document, doc};
 use saltation_gen::{
     features::{bc, behavior, cards},
-    shared::{
-        bank::BankClient,
-        truth::{RecoveryJournal, TruthStore},
-    },
+    shared::{bank::BankClient, truth::TruthStore},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -107,6 +104,11 @@ fn mongo_reply(database: &Database, request: &Document) -> Document {
                 Ok(true)
             );
             let documents = request.get_array("documents").unwrap();
+            if documents.iter().filter_map(Bson::as_document).any(|doc| {
+                doc.contains_key("_id") && rows.iter().any(|row| row.get("_id") == doc.get("_id"))
+            }) {
+                return doc! {"ok": 1.0, "n": 0, "writeErrors": [{"index":0, "code":11000, "errmsg":"duplicate key"}]};
+            }
             rows.extend(
                 documents
                     .iter()
@@ -418,51 +420,31 @@ async fn truth(start: u32, count: u32) -> anyhow::Result<(TruthStore, Database, 
 }
 
 #[tokio::test]
-async fn bc_requires_exact_exited_owner_and_replays_the_lost_transfer() -> anyhow::Result<()> {
+async fn interrupted_bc_run_remains_incomplete_and_rejects_reuse() -> anyhow::Result<()> {
     let (truth, database, mongo) = truth(1, 2).await?;
     let (bank, requests, transfer_seen, server) =
         bank(database.clone(), "2026-11-01T12:00:00+09:00", true, None).await?;
-    let run = |amount, owner, exited| {
+    let run = || {
         bc::run(
             &bank,
             &truth,
             "bc",
             "99800000001",
             "99800000002",
-            amount,
+            50_000,
             10_000,
-            owner,
-            exited,
         )
     };
-    let mut first = Box::pin(run(50_000, Some("exited"), None));
+    let mut first = Box::pin(run());
     tokio::select! {
         result = &mut first => panic!("first transfer unexpectedly returned: {result:?}"),
         result = tokio::time::timeout(Duration::from_secs(5), transfer_seen.notified()) => result?,
     }
     drop(first);
-    for (amount, exited) in [
-        (0, None),
-        (50_001, Some("exited")),
-        (50_000, None),
-        (50_000, Some("wrong")),
-    ] {
-        assert!(run(amount, Some("replacement"), exited).await.is_err());
-    }
+    assert!(run().await.is_err());
     assert_eq!(requests.lock().unwrap().len(), 2);
-    let result = run(50_000, Some("replacement"), Some("exited")).await?;
-    assert_eq!(run(50_000, None, None).await?, result);
-    let exited = RecoveryJournal::new(&truth, "bc", "exited");
-    assert!(exited.release().await.is_err());
-    let requests = requests.lock().unwrap();
-    let paths: Vec<_> = requests
-        .iter()
-        .map(|request| request.path.as_str())
-        .collect();
-    assert_eq!(paths, [LOGIN, TRANSFER, LOGIN, TRANSFER, START, WITHDRAW]);
-    assert_eq!(requests[1], requests[3]);
-    assert_ne!(requests[0].id, requests[2].id);
     let runs = &database.lock().unwrap()["runs"];
+    assert!(!runs[0].get_bool("completed")?);
     let saved = format!("{runs:?}");
     assert!(
         !saved.contains("roster-password")
@@ -475,12 +457,12 @@ async fn bc_requires_exact_exited_owner_and_replays_the_lost_transfer() -> anyho
 }
 
 #[tokio::test]
-async fn cards_preserves_expected_decline_and_completed_read() -> anyhow::Result<()> {
+async fn cards_preserves_expected_decline() -> anyhow::Result<()> {
     let (truth, database, mongo) = truth(97_100_000, 4).await?;
     let (bank, requests, _, server) =
         bank(database, "2026-11-01T08:59:00+09:00", false, None).await?;
     let day = "2026-11-01".parse()?;
-    let result = cards::run(&bank, &truth, "cards", 7, day, None).await?;
+    let result = cards::run(&bank, &truth, "cards", 7, day).await?;
     assert_eq!(
         result.get_document("attempts")?,
         &doc! { "attempted": 10, "completed": 9, "declined": 1, "unresolved": 0 }
@@ -489,10 +471,7 @@ async fn cards_preserves_expected_decline_and_completed_read() -> anyhow::Result
         result.get_document("instances")?,
         &doc! { "G": 1, "lookalike": 2, "normal": 1 }
     );
-    assert_eq!(
-        cards::run(&bank, &truth, "cards", 7, day, None).await?,
-        result
-    );
+    assert!(cards::run(&bank, &truth, "cards", 7, day).await.is_err());
     assert_eq!(requests.lock().unwrap().len(), 10);
     mongo.abort();
     server.abort();
@@ -500,7 +479,7 @@ async fn cards_preserves_expected_decline_and_completed_read() -> anyhow::Result
 }
 
 #[tokio::test]
-async fn behavior_leaves_lost_transfer_unconfirmed_and_stops_resume() -> anyhow::Result<()> {
+async fn behavior_leaves_lost_transfer_incomplete() -> anyhow::Result<()> {
     let (truth, database, mongo) = truth(97_200_000, 8).await?;
     let (bank, requests, _, server) = bank(
         database.clone(),
@@ -510,7 +489,7 @@ async fn behavior_leaves_lost_transfer_unconfirmed_and_stops_resume() -> anyhow:
     )
     .await?;
     let day = "2026-11-01".parse()?;
-    let run = || behavior::run(&bank, &truth, "behavior", 7, day, None);
+    let run = || behavior::run(&bank, &truth, "behavior", 7, day);
     assert!(
         run()
             .await
@@ -518,13 +497,7 @@ async fn behavior_leaves_lost_transfer_unconfirmed_and_stops_resume() -> anyhow:
             .to_string()
             .contains("outcome for e_baseline_transfer is unconfirmed")
     );
-    assert!(
-        run()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("unconfirmed behavior operation requires diagnosis")
-    );
+    assert!(run().await.is_err());
     assert_eq!(requests.lock().unwrap().len(), 2);
     let database = database.lock().unwrap();
     let progress = database["runs"][0].get_document("progress")?;
@@ -539,14 +512,14 @@ async fn behavior_leaves_lost_transfer_unconfirmed_and_stops_resume() -> anyhow:
 }
 
 #[tokio::test]
-async fn behavior_completes_all_motifs_and_reads_the_saved_summary() -> anyhow::Result<()> {
+async fn behavior_completes_all_motifs() -> anyhow::Result<()> {
     let (truth, database, mongo) = truth(97_200_000, 8).await?;
     let (bank, requests, _, server) =
         bank(database, "2026-11-01T09:58:00+09:00", false, None).await?;
     let day = "2026-11-01".parse()?;
-    let run = || behavior::run(&bank, &truth, "behavior", 7, day, None);
+    let run = || behavior::run(&bank, &truth, "behavior", 7, day);
     let summary = run().await?;
-    assert_eq!(run().await?, summary);
+    assert!(run().await.is_err());
     assert_eq!(summary.get_i32("attempted")?, 18);
     assert_eq!(summary.get_i32("completed")?, 18);
     assert_eq!(summary.get_i32("recovery_logins")?, 0);

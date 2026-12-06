@@ -9,7 +9,7 @@ use mongodb::bson::{Bson, Document, doc, to_document};
 use serde_json::Value;
 
 use crate::shared::{
-    bank::{BankClient, BankError, Context, atm_idempotency_key, bank_tran_id, new_ulid},
+    bank::{BankClient, Context, atm_idempotency_key, bank_tran_id, new_ulid},
     persona::home_context,
     planning::{Episode, Instant, Step},
     seed::{TerminalSeed, make_terminals},
@@ -66,7 +66,7 @@ impl<'a> Stage6Executor<'a> {
             journal,
             profiles,
             home_contexts,
-            labels: RecoveryJournal::new(truth, &journal.run_id, &journal.owner),
+            labels: RecoveryJournal::new(truth, &journal.run_id),
             credentials: Mutex::new(Credentials {
                 people: people.into_iter().collect(),
                 ..Credentials::default()
@@ -97,18 +97,6 @@ impl<'a> Stage6Executor<'a> {
         step: &Step,
         mut now: Instant,
     ) -> Result<()> {
-        if let Some(previous) = self.journal.get_operation(&episode.id, &step.name).await? {
-            let state = previous.get_str("state")?;
-            if matches!(state, "succeeded" | "declined") {
-                return validate_outcome(episode, step, state);
-            }
-            ensure!(
-                state == "prepared",
-                "unresolved stage 6 operation {}/{}",
-                episode.id,
-                step.name
-            );
-        }
         let product = self.product(episode, step).await?;
         let context = self.context(step);
         if is_authenticated(&step.op) && self.customer_token(&step.actor, now, &context).is_none() {
@@ -119,24 +107,6 @@ impl<'a> Stage6Executor<'a> {
             if self.atm_token(&step.actor, now, 0).is_none() {
                 self.refresh(episode, step, now, "atm_start").await?;
             }
-        }
-        if step.op == "reset_confirm" && !self.credentials().sms_codes.contains_key(&step.actor) {
-            let row = self
-                .truth
-                .roster
-                .find_one(doc! { "customer_no": &step.actor, "protected": true })
-                .projection(doc! { "stage6_reset": 1 })
-                .await?
-                .context("confirmed SMS code is missing from protected recovery state")?;
-            let saved = row.get_document("stage6_reset")?;
-            ensure!(
-                saved.get_str("run_id")? == self.journal.run_id
-                    && saved.get_str("episode_id")? == episode.id,
-                "confirmed SMS code is missing from protected recovery state"
-            );
-            self.credentials()
-                .sms_codes
-                .insert(step.actor.clone(), saved.get_str("code")?.to_owned());
         }
         self.dispatch(episode, step, now, &context, product.as_ref())
             .await
@@ -382,47 +352,14 @@ impl<'a> Stage6Executor<'a> {
         context: &Context,
         product: Option<&Document>,
     ) -> Result<()> {
-        let mut record = match self.journal.get_operation(&episode.id, &step.name).await? {
-            Some(record) => record,
-            None => {
-                self.journal
-                    .prepare(
-                        &episode.id,
-                        &step.name,
-                        self.record(episode, step, now, context, product)?,
-                    )
-                    .await?
-            }
-        };
-        self.validate_prepared(episode, step, context, product, &record)?;
-        let effective = parse_instant(record.get_str("business_time")?)?;
-        if effective != now
-            && matches!(
-                step.op.as_str(),
-                "transfer" | "term_open" | "term_close" | "inbound" | "balance"
+        let record = self
+            .journal
+            .prepare(
+                &episode.id,
+                &step.name,
+                self.record(episode, step, now, context, product)?,
             )
-        {
-            let observed = self.bank.clock().await?;
-            let actual = parse_instant(value_str(&observed, "business_time")?)?;
-            ensure!(
-                observed["mode"] == "LIVE"
-                    && episode.window == "live"
-                    && actual.date_naive() == effective.date_naive(),
-                "prepared operation business time changed for {}/{}",
-                episode.id,
-                step.name
-            );
-            let stamp = timestamp(actual);
-            self.journal
-                .retime(
-                    &episode.id,
-                    &step.name,
-                    record.get_str("request_id")?,
-                    &stamp,
-                )
-                .await?;
-            record.insert("business_time", stamp);
-        }
+            .await?;
         self.labels
             .ensure_labels(record.get_str("request_id")?, &record_labels(&record)?)
             .await?;
@@ -437,25 +374,18 @@ impl<'a> Stage6Executor<'a> {
                 );
             }
         }
-        self.journal
-            .transition(&episode.id, &step.name, "prepared", "unconfirmed", None)
-            .await?;
-        let result = match self
-            .send(episode, step, now, context, &record, product)
+        let result = self
+            .send(step, now, context, &record, product)
             .await
-        {
-            Ok(result) => result,
-            Err(error) => return Err(self.send_error(episode, step, error).await?),
-        };
+            .map_err(|error| unconfirmed(error, episode, step))?;
         let terminal = terminal_state(&result);
         self.journal
-            .transition(
-                &episode.id,
-                &step.name,
-                "unconfirmed",
-                terminal,
-                Some(result),
-            )
+            .complete_wave(&[(
+                episode.id.clone(),
+                step.name.clone(),
+                terminal.to_owned(),
+                result,
+            )])
             .await?;
         validate_outcome(episode, step, terminal)
     }
@@ -484,7 +414,6 @@ impl<'a> Stage6Executor<'a> {
 
     pub(super) async fn execute_wave(&self, items: &[Item], prepared: &Prepared) -> Result<()> {
         let mut dispatch = Vec::new();
-        let mut rows = Vec::new();
         for (episode, step, now) in items {
             let key = (episode.id.clone(), step.name.clone());
             let record = prepared
@@ -508,22 +437,21 @@ impl<'a> Stage6Executor<'a> {
                 );
             }
             dispatch.push((episode, step, *now, context, record));
-            rows.push(record.clone());
         }
-        if rows.is_empty() {
+        if dispatch.is_empty() {
             return Ok(());
         }
-        self.journal.mark_unconfirmed_wave(&rows).await?;
         let outcomes = {
             let owned = self.owns_backfill_clock.swap(true, Ordering::Relaxed);
             let guard = ClockOwnership {
                 flag: &self.owns_backfill_clock,
                 previous: owned,
             };
-            let results = join_all(dispatch.iter().map(|(episode, step, at, context, record)| {
-                self.send(episode, step, *at, context, record, None)
-            }))
-            .await;
+            let results =
+                join_all(dispatch.iter().map(|(_, step, at, context, record)| {
+                    self.send(step, *at, context, record, None)
+                }))
+                .await;
             drop(guard);
             results
         };
@@ -538,9 +466,7 @@ impl<'a> Stage6Executor<'a> {
                     result,
                 )),
                 Err(error) => {
-                    let error = match self.send_error(episode, step, error).await {
-                        Ok(error) | Err(error) => error,
-                    };
+                    let error = unconfirmed(error, episode, step);
                     first_error.get_or_insert(error);
                 }
             }
@@ -552,27 +478,6 @@ impl<'a> Stage6Executor<'a> {
             return Err(error);
         }
         Ok(())
-    }
-
-    async fn send_error(
-        &self,
-        episode: &Episode,
-        step: &Step,
-        error: anyhow::Error,
-    ) -> Result<anyhow::Error> {
-        if error
-            .downcast_ref::<BankError>()
-            .is_some_and(BankError::maintenance_rejected)
-        {
-            self.journal
-                .retry_after_maintenance(&episode.id, &step.name)
-                .await?;
-            return Ok(blocked(format!(
-                "bank maintenance deferred {}/{}; resume after settlement",
-                episode.id, step.name
-            )));
-        }
-        Ok(unconfirmed(error, episode, step))
     }
 
     async fn cash_time(&self, expected: Instant) -> Result<Instant> {

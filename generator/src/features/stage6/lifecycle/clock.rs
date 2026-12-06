@@ -11,11 +11,7 @@ use crate::shared::bank::BankClient;
 use crate::shared::planning::{Instant, KST};
 use crate::shared::truth::Stage6Journal;
 
-use super::timing::{
-    CutoverAction, checked_live_time, checkpoint_time, conflict, cutover_action, enabled, iso,
-    live_anchor, pause_for_backlog, timestamp, validate_backfill_observation,
-    validate_clock_target,
-};
+use super::timing::{checkpoint_time, conflict, iso, live_anchor, pause_for_backlog, timestamp};
 
 pub(super) struct Stop(pub watch::Receiver<bool>);
 
@@ -84,17 +80,10 @@ impl<'a> BackfillClock<'a> {
         if stop.requested() {
             return Ok(false);
         }
-        if enabled(&self.progress, "observing_backlog") {
-            self.save(json!({"paused": true, "observing_backlog": false}))
-                .await?;
-        }
         loop {
             let paused = self.progress["paused"]
                 .as_bool()
                 .ok_or_else(|| conflict("recorded backlog pause is malformed"))?;
-            if !paused {
-                self.save(json!({"observing_backlog": true})).await?;
-            }
             let backlog = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Ok(false),
@@ -106,8 +95,7 @@ impl<'a> BackfillClock<'a> {
                 return Ok(!stop.requested());
             }
             if !paused {
-                self.save(json!({"paused": pause, "observing_backlog": false}))
-                    .await?;
+                self.save(json!({"paused": pause})).await?;
                 if !pause {
                     return Ok(!stop.requested());
                 }
@@ -137,83 +125,53 @@ impl<'a> BackfillClock<'a> {
 
     async fn advance(&mut self, target: Instant, fast: bool) -> Result<()> {
         let current = checkpoint_time(&self.progress, "current")?;
-        let intended = (!self.progress["intended"].is_null())
-            .then(|| checkpoint_time(&self.progress, "intended"))
-            .transpose()?;
-        validate_clock_target(current, intended, target)?;
-        let observed = if fast && intended.is_none() && self.confirmed == Some(current) {
+        if target < current {
+            return Err(conflict("backfill clock cannot move backward").into());
+        }
+        let observed = if fast && self.confirmed == Some(current) {
             current
         } else {
             self.backfill_time().await?
         };
-        validate_backfill_observation(current, intended, target, observed)?;
+        if observed != current {
+            return Err(conflict("bank clock changed outside the fixture").into());
+        }
         if target != current {
             let time = iso(target);
-            if intended.is_none() {
-                self.save(json!({"intended": time})).await?;
+            let state = self.bank.clock_set(&time).await?;
+            let confirmed =
+                state["mode"] == "BACKFILL" && timestamp(&state["business_time"]) == Some(target);
+            if !confirmed && self.backfill_time().await? != target {
+                return Err(
+                    conflict("bank clock advance does not match the intended instant").into(),
+                );
             }
-            if observed != target {
-                let state = self.bank.clock_set(&time).await?;
-                let confirmed = state["mode"] == "BACKFILL"
-                    && timestamp(&state["business_time"]) == Some(target);
-                if !confirmed && self.backfill_time().await? != target {
-                    return Err(
-                        conflict("bank clock advance does not match the intended instant").into(),
-                    );
-                }
-            }
-            self.save(json!({"current": time, "intended": null}))
-                .await?;
+            self.save(json!({"current": time})).await?;
         }
         self.confirmed = Some(target);
         Ok(())
     }
 
     pub async fn begin_live(&mut self, planned: Instant, stop: &mut Stop) -> Result<bool> {
-        let mut observed = self.bank.clock().await?;
-        let mut action = cutover_action(&observed, &self.progress)?;
-        if action == CutoverAction::VerifyCheckpoint {
-            checked_live_time(&observed, checkpoint_time(&self.progress, "live_started")?)?;
-            return Ok(true);
-        }
-        if action == CutoverAction::AwaitOriginal {
-            let deadline = Monotonic::now() + Duration::from_secs(30);
-            while action == CutoverAction::AwaitOriginal {
-                let remaining = deadline.saturating_duration_since(Monotonic::now());
-                if remaining.is_zero() {
-                    return Err(conflict(
-                        "original mode switch remains unconfirmed; no new switch was sent",
-                    )
-                    .into());
+        self.backfill_time().await?;
+        loop {
+            let now = Utc::now().with_timezone(&KST);
+            if now >= planned {
+                if now.date_naive() != planned.date_naive() {
+                    return Err(
+                        conflict("live cutover missed its planned KST business date").into(),
+                    );
                 }
-                if !stop.wait(remaining.min(Duration::from_secs(1))).await {
-                    return Ok(false);
-                }
-                observed = self.bank.clock().await?;
-                action = cutover_action(&observed, &self.progress)?;
+                break;
             }
-        }
-        if action == CutoverAction::SendSwitch {
-            loop {
-                let now = Utc::now().with_timezone(&KST);
-                if now >= planned {
-                    if now.date_naive() != planned.date_naive() {
-                        return Err(
-                            conflict("live cutover missed its planned KST business date").into(),
-                        );
-                    }
-                    break;
-                }
-                if !stop.wait_until(planned, now).await {
-                    return Ok(false);
-                }
-            }
-            if !self.gate(stop).await? {
+            if !stop.wait_until(planned, now).await {
                 return Ok(false);
             }
-            self.save(json!({"live_intended": true})).await?;
-            observed = self.bank.go_live().await?;
         }
+        if !self.gate(stop).await? {
+            return Ok(false);
+        }
+        let observed = self.bank.go_live().await?;
         let started = live_anchor(&observed, planned)?;
         self.save(json!({
             "live_started": iso(started),

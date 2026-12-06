@@ -3,13 +3,10 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, NaiveDate, TimeDelta};
 use saltation_gen::features::stage6::RunConfig;
 use saltation_gen::features::stage6::lifecycle::timing::{
-    CutoverAction, LiveAdmission, checked_live_time, checkpoint_offset, cutover_action,
-    live_admission, partition_waves, pause_for_backlog, validate_backfill_observation,
-    validate_clock_target,
+    LiveAdmission, checked_live_time, live_admission, partition_waves, pause_for_backlog,
 };
 use saltation_gen::shared::planning::{
-    Due, Episode, Instant, ScheduleConfig, Step, Wave, checkpoint_digest, day_buckets, plan_stage6,
-    validate_timing,
+    Due, Episode, Instant, ScheduleConfig, Step, Wave, day_buckets, plan_stage6, validate_timing,
 };
 use serde_json::json;
 
@@ -41,35 +38,6 @@ fn due(id: &str, kind: &str, operation: &str, actor: &str, peer: Option<&str>, a
         },
         final_step: true,
     }
-}
-
-#[test]
-fn lost_cutover_acknowledgement_recovers_the_committed_anchor() {
-    let planned = at("2026-01-04T10:00:00+09:00");
-    let started = at("2026-01-04T10:00:03+09:00");
-    let now = at("2026-01-04T10:00:10+09:00");
-    let backfill = json!({"mode": "BACKFILL"});
-    let live = json!({"mode": "LIVE", "live_started_at": started, "business_time": now});
-    let intent = json!({"live_intended": true});
-    assert_eq!(
-        cutover_action(&backfill, &json!({})).unwrap(),
-        CutoverAction::SendSwitch
-    );
-    assert_eq!(
-        cutover_action(&backfill, &intent).unwrap(),
-        CutoverAction::AwaitOriginal
-    );
-    assert!(cutover_action(&live, &json!({})).is_err());
-    assert_eq!(
-        cutover_action(&live, &intent).unwrap(),
-        CutoverAction::AdoptCommitted
-    );
-    assert_eq!(checked_live_time(&live, started).unwrap(), now);
-    assert!(checked_live_time(&live, planned).is_err());
-    assert_eq!(
-        cutover_action(&live, &json!({"live_started": null, "live_intended": true})).unwrap(),
-        CutoverAction::VerifyCheckpoint,
-    );
 }
 
 #[test]
@@ -174,29 +142,6 @@ fn normal_chunks_are_bounded_and_split_at_scenario_waves() {
 }
 
 #[test]
-fn checkpoints_reject_changed_normal_work_and_invalid_offsets() {
-    let at = at("2026-01-04T10:00:00+09:00");
-    let key = "backfill:2026-01-04";
-    let mut item = due("n", "normal_card", "card", "a", None, at);
-    item.step.args.insert("amount".into(), json!(100));
-    let digest = checkpoint_digest(&day_buckets(&[item.clone()], 8, 60));
-    let mut progress = json!({"wave_date": key, "wave_offset": 1, "wave_day_digest": digest});
-    assert_eq!(checkpoint_offset(&progress, key, 1, &digest).unwrap(), 1);
-    assert_eq!(
-        checkpoint_offset(&progress, "live:2026-01-04", 0, "").unwrap(),
-        0
-    );
-    item.step.args.insert("amount".into(), json!(101));
-    let changed = checkpoint_digest(&day_buckets(&[item], 8, 60));
-    assert!(checkpoint_offset(&progress, key, 1, &changed).is_err());
-    assert!(checkpoint_offset(&progress, key, 0, &digest).is_err());
-    for invalid in [json!(-1), json!(1.5), json!(true), json!(null)] {
-        progress["wave_offset"] = invalid;
-        assert!(checkpoint_offset(&progress, key, 1, &digest).is_err());
-    }
-}
-
-#[test]
 fn live_only_steps_must_fit_the_measurement_window() {
     let first = NaiveDate::from_ymd_opt(2026, 1, 4).unwrap();
     let mut run = RunConfig {
@@ -215,20 +160,6 @@ fn live_only_steps_must_fit_the_measurement_window() {
     let (_, schedule, _) = plan_stage6(&config, &run, 7_i128).unwrap();
     run.live_seconds = 1;
     assert!(validate_timing(&schedule, &run).is_err());
-}
-
-#[test]
-fn backfill_recovers_only_the_durably_intended_move() {
-    let current = at("2026-01-04T10:00:00+09:00");
-    let target = current + TimeDelta::minutes(1);
-    let overshoot = target + TimeDelta::seconds(1);
-    assert!(validate_clock_target(current, Some(target), target).is_ok());
-    assert!(validate_clock_target(current, Some(target), overshoot).is_err());
-    assert!(validate_clock_target(target, None, current).is_err());
-    assert!(validate_backfill_observation(current, Some(target), target, current).is_ok());
-    assert!(validate_backfill_observation(current, Some(target), target, target).is_ok());
-    assert!(validate_backfill_observation(current, Some(target), target, overshoot).is_err());
-    assert!(validate_backfill_observation(current, None, target, target).is_err());
 }
 
 #[test]

@@ -5,12 +5,12 @@ use chrono::{Days, NaiveDate};
 use serde_json::Value;
 
 use crate::shared::planning::{
-    Due, Episode, Instant, Schedule, ScheduleConfig, Wave, checkpoint_digest, day_buckets,
-    index_scenarios, plan_stage6, work_for_day,
+    Due, Episode, Instant, Schedule, ScheduleConfig, Wave, day_buckets, index_scenarios,
+    plan_stage6, work_for_day,
 };
 
 use super::RunConfig;
-use super::timing::{checkpoint_offset, is_normal, midnight};
+use super::timing::{is_normal, midnight};
 
 pub(super) struct Workload<'a> {
     pub run: &'a RunConfig,
@@ -82,39 +82,14 @@ impl<'a> Workload<'a> {
     }
 }
 
-pub(super) struct DayWaves {
-    pub key: String,
-    pub digest: String,
-    pub offset: usize,
-    pub buckets: Vec<Vec<Wave>>,
-}
-
-impl DayWaves {
-    pub fn new(
-        workload: &Workload<'_>,
-        progress: &Value,
-        day: NaiveDate,
-        live_end: Option<Instant>,
-    ) -> Result<Self> {
-        let phase = if live_end.is_some() {
-            "live"
-        } else {
-            "backfill"
-        };
-        let key = format!("{phase}:{day}");
-        let buckets = day_buckets(
-            &workload.day(day, live_end),
-            workload.run.workers,
-            workload.run.bucket_seconds,
-        );
-        let digest = checkpoint_digest(&buckets);
-        let offset =
-            checkpoint_offset(progress, &key, buckets.iter().map(Vec::len).sum(), &digest)?;
-        Ok(Self {
-            key,
-            digest,
-            offset,
-            buckets,
-        })
-    }
+pub(super) fn day_waves(
+    workload: &Workload<'_>,
+    day: NaiveDate,
+    live_end: Option<Instant>,
+) -> Vec<Vec<Wave>> {
+    day_buckets(
+        &workload.day(day, live_end),
+        workload.run.workers,
+        workload.run.bucket_seconds,
+    )
 }

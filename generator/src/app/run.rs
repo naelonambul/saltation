@@ -89,18 +89,8 @@ async fn run_command(
             run_id,
             normal_count,
             fraud_cycles,
-            recover_exited_owner,
         } => {
-            crate::features::mydata::run_with_recovery(
-                bank,
-                store()?,
-                &run_id,
-                normal_count,
-                fraud_cycles,
-                None,
-                recover_exited_owner.as_deref(),
-            )
-            .await
+            crate::features::mydata::run(bank, store()?, &run_id, normal_count, fraud_cycles).await
         }
         Command::GeneratorBc {
             run_id,
@@ -108,7 +98,6 @@ async fn run_command(
             receiver_account,
             transfer_amount,
             withdraw_amount,
-            recover_exited_owner,
         } => Ok(from_document(
             bc::run(
                 bank,
@@ -118,32 +107,14 @@ async fn run_command(
                 &receiver_account,
                 transfer_amount,
                 withdraw_amount,
-                None,
-                recover_exited_owner.as_deref(),
             )
             .await?,
         )?),
         Command::GeneratorCards(options) => Ok(from_document(
-            cards::run(
-                bank,
-                store()?,
-                &options.run_id,
-                seed_value,
-                options.date,
-                options.recover_exited_owner.as_deref(),
-            )
-            .await?,
+            cards::run(bank, store()?, &options.run_id, seed_value, options.date).await?,
         )?),
         Command::GeneratorBehavior(options) => Ok(from_document(
-            behavior::run(
-                bank,
-                store()?,
-                &options.run_id,
-                seed_value,
-                options.date,
-                options.recover_exited_owner.as_deref(),
-            )
-            .await?,
+            behavior::run(bank, store()?, &options.run_id, seed_value, options.date).await?,
         )?),
         Command::RunBackfill(options) => {
             drive(bank, store()?, seed_value, options, stage6::Phase::Backfill).await
@@ -238,8 +209,6 @@ async fn drive(
         &run,
         phase,
         stopped,
-        options.resume,
-        options.recover_exited_owner.as_deref(),
     )
     .await;
     signal.abort();

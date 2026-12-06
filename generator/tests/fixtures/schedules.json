@@ -1,0 +1,112 @@
+[
+  {
+    "seed": 62,
+    "days": 365,
+    "first": "2024-01-01",
+    "cutover": "2024-12-31T00:00:00+09:00",
+    "config": {
+      "population": 20000,
+      "amplification": 20,
+      "annual": null,
+      "live": null,
+      "normal": true
+    },
+    "episodes_digest": "sha256:eb47399e96bb4cb033c62dc2c7cb50cc73f81ab1c60ae472386f4f36601c66f8",
+    "count": 3219,
+    "first_episodes": [
+      {
+        "id": "annual-G-1064",
+        "kind": "G",
+        "start": "2024-01-01T10:00:00+09:00",
+        "roles": {
+          "actor": "customer-7333"
+        },
+        "window": "annual",
+        "carry_in": false
+      },
+      {
+        "id": "annual-G-1137",
+        "kind": "G",
+        "start": "2024-01-01T10:00:00+09:00",
+        "roles": {
+          "actor": "customer-1159"
+        },
+        "window": "annual",
+        "carry_in": false
+      },
+      {
+        "id": "annual-household-2333",
+        "kind": "household",
+        "start": "2024-01-01T10:00:00+09:00",
+        "roles": {
+          "actor": "customer-16096",
+          "second": "customer-16193"
+        },
+        "window": "annual",
+        "carry_in": false
+      }
+    ]
+  },
+  {
+    "seed": 7,
+    "days": 3,
+    "first": "2024-01-01",
+    "cutover": "2024-01-04T00:00:00+09:00",
+    "config": {
+      "population": 32,
+      "amplification": 20,
+      "annual": {
+        "A": 1,
+        "B": 2,
+        "C": 1,
+        "D": 1,
+        "G": 1,
+        "lookalike": 3
+      },
+      "live": {
+        "E": 1,
+        "F": 1,
+        "lookalike": 1
+      },
+      "normal": true
+    },
+    "episodes_digest": "sha256:e4f1e8bbf2f08759cbb8d52b425722746b658e7ce3bc7e9b33e81971a84f39f4",
+    "count": 10,
+    "first_episodes": [
+      {
+        "id": "annual-BC-0",
+        "kind": "BC",
+        "start": "2024-01-01T10:00:00+09:00",
+        "roles": {
+          "victim_1": "customer-18",
+          "mule": "customer-6",
+          "victim_2": "customer-29"
+        },
+        "window": "annual",
+        "carry_in": false
+      },
+      {
+        "id": "annual-D-2",
+        "kind": "D",
+        "start": "2024-01-01T10:00:00+09:00",
+        "roles": {
+          "actor": "customer-7",
+          "second": "customer-13"
+        },
+        "window": "annual",
+        "carry_in": false
+      },
+      {
+        "id": "annual-A-1",
+        "kind": "A",
+        "start": "2024-01-02T10:00:00+09:00",
+        "roles": {
+          "actor": "customer-17",
+          "receiver": "customer-26"
+        },
+        "window": "annual",
+        "carry_in": false
+      }
+    ]
+  }
+]

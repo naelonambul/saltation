@@ -26,64 +26,78 @@ pub async fn run(
     run_id: &str,
     seed: i64,
     day: NaiveDate,
-    exited_owner: Option<&str>,
 ) -> Result<Document> {
     let plan = fixture_plan(day, seed);
     let start = iso(instant(day, 8, 59, 0));
-    let journal = RecoveryJournal::with_kind(truth, run_id, new_ulid(), "generator-cards");
-    let manifest = journal
-        .claim(
-            doc! {
-                "seed": seed, "version": VERSION, "day": day.to_string(),
-                "normal_card_annual_cap": NORMAL_CARD_ANNUAL_CAP as i32,
-                "holder_activity_window_hours": HOLDER_ACTIVITY_WINDOW_HOURS,
-                "plan": plan.iter().map(Action::document).collect::<Vec<_>>(),
-            },
-            exited_owner,
-        )
+    let journal = RecoveryJournal::with_kind(truth, run_id, "generator-cards");
+    journal
+        .start(doc! {
+            "seed": seed, "version": VERSION, "day": day.to_string(),
+            "normal_card_annual_cap": NORMAL_CARD_ANNUAL_CAP as i32,
+            "holder_activity_window_hours": HOLDER_ACTIVITY_WINDOW_HOURS,
+            "plan": plan.iter().map(Action::document).collect::<Vec<_>>(),
+        })
         .await?;
-    let result = async {
-        if manifest.get_bool("completed").unwrap_or(false) {
-            return Ok(manifest.get_document("summary")?.clone());
+    let people = fixture_roster(
+        truth,
+        &SUBJECTS,
+        CARD_FIXTURE_START,
+        "the reserved card fixture roster is incomplete",
+    )
+    .await?;
+    ensure!(
+        people
+            .values()
+            .all(|row| row.get_str("card_no").is_ok_and(|card| !card.is_empty())),
+        "the fixture requires a seeded card for every account"
+    );
+    let mut normal_counts = BTreeMap::new();
+    for action in &plan {
+        if action.kind == Kind::Card && action.label() == "normal" {
+            let key = (
+                people[action.subject].get_str("customer_no")?,
+                action.at.year(),
+            );
+            *normal_counts.entry(key).or_insert(0) += 1;
         }
-        let people = fixture_roster(truth, &SUBJECTS, CARD_FIXTURE_START, "the reserved card fixture roster is incomplete").await?;
-        ensure!(people.values().all(|row| row.get_str("card_no").is_ok_and(|card| !card.is_empty())),
-            "the fixture requires a seeded card for every account");
-        let mut normal_counts = BTreeMap::new();
-        for action in &plan {
-            if action.kind == Kind::Card && action.label() == "normal" {
-                let key = (people[action.subject].get_str("customer_no")?, action.at.year());
-                *normal_counts.entry(key).or_insert(0) += 1;
-            }
-        }
-        ensure!(normal_counts.values().all(|&count| count <= NORMAL_CARD_ANNUAL_CAP),
-            "normal card actions exceed the annual cap");
-        let binding = roster_binding(&people, &["customer_no", "account_no", "card_no", "phone"])?;
-        let progress = manifest.get_document("progress").cloned().unwrap_or_default();
-        ensure!(progress.is_empty() || progress.get_str("roster_binding")? == binding,
-            "the reserved synthetic card mapping changed");
-        let mut proof = CardRun {
-            clock: FixtureClock { bank, journal: &journal, progress },
-            ops: Operations { journal: &journal, records: manifest.get_document("operations")?.clone() },
-            truth, people, atm_token: None, card_token: None,
-        };
-        if proof.clock.progress.is_empty() {
-            proof.clock.save(doc! {
-                "current": &start, "business_start": &start, "intended": Bson::Null, "paused": false,
-                "roster_binding": binding, "seed": seed, "started_at": iso(Utc::now()),
-            }).await?;
-        }
-        if let Err(error) = proof.execute(&plan).await {
-            let summary = proof.summary(&plan, false)?;
-            proof.clock.save(doc! { "last_summary": summary }).await?;
-            return Err(error);
-        }
-        let summary = proof.summary(&plan, true)?;
-        journal.finish(Some(summary.clone())).await?;
-        Ok(summary)
-    }.await;
-    journal.release().await?;
-    result
+    }
+    ensure!(
+        normal_counts
+            .values()
+            .all(|&count| count <= NORMAL_CARD_ANNUAL_CAP),
+        "normal card actions exceed the annual cap"
+    );
+    let binding = roster_binding(&people, &["customer_no", "account_no", "card_no", "phone"])?;
+    let mut proof = CardRun {
+        clock: FixtureClock {
+            bank,
+            journal: &journal,
+            progress: doc! {},
+        },
+        ops: Operations {
+            journal: &journal,
+            records: doc! {},
+        },
+        truth,
+        people,
+        atm_token: None,
+        card_token: None,
+    };
+    proof
+        .clock
+        .save(doc! {
+            "current": &start, "business_start": &start, "intended": Bson::Null, "paused": false,
+            "roster_binding": binding, "seed": seed, "started_at": iso(Utc::now()),
+        })
+        .await?;
+    if let Err(error) = proof.execute(&plan).await {
+        let summary = proof.summary(&plan, false)?;
+        proof.clock.save(doc! { "last_summary": summary }).await?;
+        return Err(error);
+    }
+    let summary = proof.summary(&plan, true)?;
+    journal.finish(Some(summary.clone())).await?;
+    Ok(summary)
 }
 
 struct CardRun<'a> {
