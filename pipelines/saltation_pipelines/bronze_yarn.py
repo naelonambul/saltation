@@ -7,9 +7,10 @@ import os
 import posixpath
 import re
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -429,19 +430,39 @@ def hdfs_path(value: str) -> str:
     return value
 
 
+def utc_minute(value: str) -> datetime:
+    try:
+        instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if instant.utcoffset() != timezone.utc.utcoffset(None) or instant.second or instant.microsecond:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a UTC minute boundary with Z or +00:00") from None
+    return instant
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Ingest Bronze Kafka events or export one Iceberg snapshot.")
-    parser.add_argument("--mode", choices=("bank", "security"), default="bank")
+    parser.add_argument("--mode", choices=("bank", "security", "silver-security"), default="bank")
     parser.add_argument("--bootstrap-servers")
     parser.add_argument("--topic", help="single Kafka topic")
     parser.add_argument("--checkpoint", type=hdfs_path, help="durable HDFS streaming checkpoint")
-    parser.add_argument("--snapshot-id", type=int, help="Iceberg snapshot ID to export")
+    parser.add_argument("--snapshot-id", type=int, help="Iceberg snapshot ID for export or Silver input")
     parser.add_argument("--output", type=hdfs_path, help="new HDFS directory for snapshot JSON Lines")
+    parser.add_argument("--start-time", type=utc_minute)
+    parser.add_argument("--end-time", type=utc_minute)
     args = parser.parse_args(argv)
     ingest_args = (args.bootstrap_servers, args.topic, args.checkpoint)
+    if args.snapshot_id is not None and not 0 < args.snapshot_id < 2**63:
+        parser.error("--snapshot-id must be a positive signed 64-bit integer")
+    if args.mode == "silver-security":
+        if any(value is not None for value in (*ingest_args, args.output)):
+            parser.error("Silver accepts only snapshot and time bounds")
+        if args.start_time and args.end_time and args.start_time >= args.end_time:
+            parser.error("--start-time must precede --end-time")
+        return args
+    if args.start_time or args.end_time:
+        parser.error("time bounds require --mode silver-security")
     if args.snapshot_id is not None:
-        if not 0 < args.snapshot_id < 2**63:
-            parser.error("--snapshot-id must be a positive signed 64-bit integer")
         if args.mode != "bank" or args.output is None or any(arg is not None for arg in ingest_args):
             parser.error("snapshot export requires --output and accepts no ingestion flags")
     elif not all(ingest_args) or args.output is not None:
@@ -478,13 +499,164 @@ def writer_lock(spark: SparkSession) -> Iterator[None]:
             raise RuntimeError(f"could not remove Bronze writer lock at {lock_path}")
 
 
+def publish_security(spark: SparkSession, args: argparse.Namespace) -> None:
+    from pyspark.sql import functions as F
+
+    if __package__:
+        from .silver_security import features_1m, normalized_frames
+    else:
+        from silver_security import features_1m, normalized_frames
+
+    spark.conf.set("spark.sql.session.timeZone", "UTC")
+    spark.conf.set("spark.sql.ansi.enabled", "true")
+    context = spark.sparkContext
+    path = context._jvm.org.apache.hadoop.fs.Path
+    warehouse = spark.conf.get("spark.sql.catalog.lake.warehouse").rstrip("/")
+    directory = path(f"{warehouse}/metadata/security-silver")
+    fs = directory.getFileSystem(context._jsc.hadoopConfiguration())
+    fs.mkdirs(directory)
+
+    def write_json(name, data):
+        temporary = path(directory, f".{uuid4()}.tmp")
+        stream = fs.create(temporary, False)
+        try:
+            stream.writeBytes(json.dumps(data, sort_keys=True) + "\n")
+        finally:
+            stream.close()
+        if not fs.rename(temporary, path(directory, name)):
+            raise RuntimeError(f"could not publish {name}")
+
+    def read_json(name):
+        stream = fs.open(path(directory, name))
+        try:
+            return json.loads(stream.readLine())
+        finally:
+            stream.close()
+
+    publications = sorted(
+        entry.getPath().getName()
+        for entry in fs.listStatus(directory)
+        if re.fullmatch(r"[0-9]{20}\.json", entry.getPath().getName())
+    )
+    previous = read_json(publications[-1]) if publications else None
+    pending_path = path(directory, "pending.json")
+    pending = read_json("pending.json") if fs.exists(pending_path) else None
+    if pending and previous and previous["publication"] == pending["publication"]:
+        if not fs.delete(pending_path, False):
+            raise RuntimeError("could not clear completed Silver publication")
+        pending = None
+
+    table_loader = context._jvm.org.apache.iceberg.spark.Spark3Util
+    bronze_table = table_loader.loadIcebergTable(spark._jsparkSession, SECURITY_TABLE)
+    snapshot_id = args.snapshot_id or (pending and pending["bronze_snapshot_id"])
+    snapshot = bronze_table.snapshot(snapshot_id) if snapshot_id else bronze_table.currentSnapshot()
+    if snapshot is None:
+        raise ValueError(f"Bronze snapshot unavailable: {snapshot_id or 'main'}")
+    snapshot_id = snapshot.snapshotId()
+    sequence = snapshot.sequenceNumber()
+    if previous and sequence < previous["bronze_sequence"]:
+        raise ValueError("Silver publication would regress the Bronze snapshot")
+
+    bronze = spark.sql(f"SELECT * FROM {SECURITY_TABLE} VERSION AS OF {snapshot_id}")
+    invalid = bronze.where("ingest_ts IS NULL").select("content_id").first()
+    if invalid:
+        raise ValueError(f"{invalid.content_id}: invalid ingest_ts")
+    start_time, end_time = args.start_time, args.end_time
+    if pending:
+        start_time = start_time or datetime.fromisoformat(pending["start_time"])
+        end_time = end_time or datetime.fromisoformat(pending["end_time"])
+    selected = F.lit(True)
+    if start_time:
+        selected = selected & (F.col("ingest_ts") >= F.lit(start_time))
+    if end_time:
+        selected = selected & (F.col("ingest_ts") < F.lit(end_time))
+    if previous and sequence > previous["bronze_sequence"] and (start_time or end_time):
+        prior = spark.sql(f"SELECT * FROM {SECURITY_TABLE} VERSION AS OF {int(previous['bronze_snapshot_id'])}")
+        outside = bronze.where(~selected).select("content_id")
+        if outside.join(prior.select("content_id"), "content_id", "left_anti").take(1):
+            raise ValueError("bounds omit minutes touched since the last publication")
+    bronze = bronze.where(selected)
+    bounds = bronze.selectExpr(
+        "unix_seconds(date_trunc('minute', min(ingest_ts))) AS start",
+        "unix_seconds(date_trunc('minute', max(ingest_ts))) + 60 AS end",
+    ).first()
+    if bounds.start is None and (start_time is None or end_time is None):
+        if pending:
+            raise ValueError(f"retry the pending Silver publication: {pending}")
+        print("No observations in the selected Bronze interval", flush=True)
+        return
+    start = int(start_time.timestamp()) if start_time else bounds.start
+    end = int(end_time.timestamp()) if end_time else bounds.end
+    publication = previous["publication"] + 1 if previous else 1
+    manifest = {
+        "publication": publication,
+        "bronze_snapshot_id": snapshot_id,
+        "bronze_sequence": sequence,
+        "start_time": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+        "end_time": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+    }
+    if pending and pending != manifest:
+        raise ValueError(f"retry the pending Silver publication: {pending}")
+
+    alerts, connections = normalized_frames(bronze)
+    features = features_1m(alerts, connections).persist()
+    try:
+        features.count()
+        if not pending:
+            write_json("pending.json", manifest)
+        spark.sql("CREATE NAMESPACE IF NOT EXISTS lake.silver")
+        outputs = {}
+        for name, frame, keys, time_column in (
+            ("security_alerts", alerts, ("content_id",), "observed_time"),
+            ("security_connections", connections, ("content_id",), "observed_time"),
+            ("security_features_1m", features, ("sensor", "source_host", "window_start"), "window_start"),
+        ):
+            table = f"lake.silver.{name}"
+            frame.createOrReplaceTempView("silver_source")
+            spark.sql(
+                f"CREATE TABLE IF NOT EXISTS {table} USING iceberg AS SELECT * FROM silver_source LIMIT 0"
+            )
+            matches = " AND ".join(f"t.{key} = s.{key}" for key in keys)
+            changed = " AND ".join(f"t.{c} <=> s.{c}" for c in frame.columns if c not in keys)
+            spark.sql(f"""
+                MERGE INTO {table} t USING silver_source s ON {matches}
+                WHEN MATCHED AND NOT ({changed}) THEN UPDATE SET *
+                WHEN NOT MATCHED THEN INSERT *
+            """).collect()
+            target = table_loader.loadIcebergTable(spark._jsparkSession, table)
+            if target.currentSnapshot() is None:
+                target.newAppend().commit()
+                target.refresh()
+            outputs[table] = target.currentSnapshot().snapshotId()
+            actual = spark.sql(f"""
+                SELECT * FROM {table} VERSION AS OF {outputs[table]}
+                WHERE {time_column} >= timestamp_seconds({start}) AND {time_column} < timestamp_seconds({end})
+            """).select(*frame.columns)
+            if frame.exceptAll(actual).take(1) or actual.exceptAll(frame).take(1):
+                raise RuntimeError(f"Silver reconciliation failed for {table}")
+
+        manifest["silver_snapshots"] = outputs
+        write_json(f"{publication:020d}.json", manifest)
+        if not fs.delete(pending_path, False):
+            raise RuntimeError("could not clear completed Silver publication")
+        print(json.dumps(manifest, sort_keys=True), flush=True)
+    finally:
+        spark.catalog.dropTempView("silver_source")
+        features.unpersist()
+        connections.unpersist()
+        alerts.unpersist()
+
+
 def main() -> None:
     args = parse_args()
     from pyspark.sql import SparkSession
 
     spark = SparkSession.builder.appName("saltation-bronze-yarn").getOrCreate()
     try:
-        if args.snapshot_id is None:
+        if args.mode == "silver-security":
+            with writer_lock(spark):
+                publish_security(spark, args)
+        elif args.snapshot_id is None:
             with writer_lock(spark):
                 current = ingest(spark, args.bootstrap_servers, args.topic, args.checkpoint, args.mode)
             print(f"BRONZE_SNAPSHOT_ID={json.dumps(current)}", flush=True)

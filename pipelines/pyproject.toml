@@ -21,6 +21,7 @@ target-version = "py314"
 
 [tool.ruff.per-file-target-version]
 "saltation_pipelines/bronze_yarn.py" = "py310"
+"saltation_pipelines/silver_security.py" = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC"]

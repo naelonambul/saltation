@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "security-silver-features",
+  "kind": "architecture",
+  "title": "Build Silver security events and 1-minute feature aggregations from Bronze",
+  "base": {
+    "ref": "main",
+    "commit": "cca2d4c482d2dcaa29acc1d958bcb101b429c7bd"
+  },
+  "baseline": {
+    "intent.md": "sha256:2c6da03b985a96034a39aa34af4574b76257392ba9e4e8af7359b5ae0b194039",
+    "spec.md": "sha256:377b2a6eaebcb5907abcf8dccd27c89a61fa8b9026dccdf5e6e8d0123cad9a09"
+  },
+  "write_scope": [
+    "pipelines/**",
+    "infra/hadoop/**",
+    "infra/compose/**",
+    "scripts/ops/**"
+  ],
+  "approvals": [
+    {
+      "artifact": "plan.md",
+      "sha256": "sha256:45d5fcd9bee928f7498bd726d65bf82ad2c89ffa3ea146492a145186bd373d97",
+      "by": "ckh",
+      "at": "2026-12-06T00:53:41Z",
+      "write_scope_sha256": "sha256:7d1f902fb0549dbd09e8bb17026e812cee0395c138aecf03dd7f34bfb3dfbb52",
+      "note": "Owner approved in chat"
+    }
+  ]
+}
