@@ -113,7 +113,7 @@ flowchart LR
 
 ### 리스너 및 네트워크 경계
 
-은행 클라이언트와 생성기는 단일 통합 `bank` 프로세스(`:8080`)를 공유합니다. `bank-service`는 내부 HTTP 홉 없이 타입드 `CoreOps` 트레이트(`LocalCoreOps`)로 `bank-core`를 인프로세스 호출하면서 컴파일 타임 크레이트 경계를 유지합니다. Compose에서는 `SALTATION_CORE_PRODUCT_SIGNING_KEY`가 `:?` 보간으로 필수 지정되며, `/healthz`는 프로세스 생존성(`200`), `/readyz`는 Oracle 연결(`SELECT 1 FROM DUAL`)과 서명 키 유효성을 검사해 실패 시 `503`으로 Fail-Closed 응답합니다.
+은행 클라이언트와 생성기는 단일 통합 `bank` 프로세스(`:8080`)를 공유합니다. `bank-service`는 내부 HTTP 홉 없이 타입드 `CoreOps` 트레이트(`LocalCoreOps`)로 `bank-core`를 인프로세스 호출하면서 컴파일 타임 크레이트 경계를 유지합니다. `/healthz`는 프로세스 생존성(`200`)을 나타냅니다. `/readyz`는 Oracle 연결만 확인(`SELECT 1 FROM DUAL`)하며 검사 실패 시 `503`을 반환합니다.
 
 | 리스너 | 포트 / 호출 용도 네트워크 | 라우트 | 컨텍스트 처리 |
 |---|---|---|---|
@@ -126,7 +126,7 @@ flowchart LR
 
 ### 1. 단일 원화(KRW) 원장 및 잠금 순서
 
-계좌 잔액, `ACCOUNT_TRANSACTION` 행, `TRANSFER` 레코드, `DAILY_ACCOUNT_TOTAL` 행은 공유 원장 모듈([`bank/crates/core/src/shared/ledger/`](bank/crates/core/src/shared/ledger))만 수정합니다. 모든 원장 금액은 정수 원화(`NUMBER(15,0)`, 1원 ~ 999,999,999,999원)입니다.
+계좌 잔액, `ACCOUNT_TRANSACTION` 행, `TRANSFER` 레코드, `DAILY_ACCOUNT_TOTAL` 행은 공유 원장 모듈([`bank/crates/core/src/shared/ledger/`](bank/crates/core/src/shared/ledger))만 수정합니다. 불변 계좌 이동 원장(이체 쌍 균형 및 N-5 원장 정합성 불변식)을 사용합니다. 모든 원장 금액은 정수 원화(`NUMBER(15,0)`, 1원 ~ 999,999,999,999원)입니다.
 
 ```mermaid
 sequenceDiagram
@@ -304,7 +304,7 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 
 | 서비스 | 호스트 루프백 주소 | 비고 |
 |---|---|---|
-| **모바일 웹 앱** | `http://localhost:8088` | 고객용 모바일 웹 SPA |
+| **모바일 웹 앱** | `http://localhost:8088` | 경량 고객용 SPA(`web/apps/mobile`). Stage 7 어드민 SPA(`web/apps/admin`)는 미구현 상태입니다. |
 | **은행 서비스 리스너** | `http://127.0.0.1:8080/healthz` | 오픈뱅킹(`/v2.0/**`) 및 어드민(`/admin/v1/**`) API |
 | **은행 서비스 메트릭** | `http://127.0.0.1:9100/metrics` | `BANK_METRICS_PUBLISH`로 설정 (기본값 `127.0.0.1:9100`) |
 | **Grafana** | `http://127.0.0.1:3000` | `Saltation bank`·`Saltation security` 대시보드, Loki, Prometheus |

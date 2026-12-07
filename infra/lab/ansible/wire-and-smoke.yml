@@ -18,75 +18,37 @@
         file: "{{ saltation_secrets_file }}"
       no_log: true
 
-    - name: Create bank log directories
+    - name: Create bank log directory
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: /var/log/saltation
         state: directory
         owner: lab
         group: lab
         mode: "0755"
-      loop:
-        - /var/log/saltation
-        - /var/log/saltation-core
 
-    - name: Write core environment file (mode 0600)
-      ansible.builtin.copy:
-        dest: /etc/saltation-bank-core.env
-        owner: lab
-        group: lab
-        mode: "0600"
-        content: |
-          ORA_SDTZ=+09:00
-          GLIBC_TUNABLES=glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=131072
-          SALTATION_ROLE=core
-          SALTATION_CORE_RPC_ADDR=127.0.0.1:8082
-          SALTATION_CORE_RPC_TOKEN={{ core_rpc_token }}
-          SALTATION_CORE_PRODUCT_SIGNING_KEY={{ core_product_signing_key | default('') }}
-          SALTATION_METRICS_ADDR=127.0.0.1:9101
-          SALTATION_DB_USER=saltation
-          SALTATION_DB_PASSWORD={{ oracle_db_password }}
-          SALTATION_DB_CONNECT={{ effective_oracle_ip }}:1521/ORCLPDB1
-          MONGO_HOST={{ effective_mongo_ip }}:27017
-          MONGO_USER=bank
-          MONGO_PASSWORD={{ mongo_bank_password }}
-          MONGO_DB=bank_logs
-          SALTATION_TRANSFER_DAILY_LIMIT=50000000
-          SALTATION_ATM_WITHDRAW_LIMIT=1000000
-          SALTATION_ATM_WITHDRAW_DAILY_LIMIT=6000000
-          SALTATION_LOG_DIR=/var/log/saltation-core
-          RUST_LOG=info
-      no_log: true
-
-    - name: Install saltation-bank-core systemd unit
-      ansible.builtin.copy:
-        dest: /etc/systemd/system/saltation-bank-core.service
-        mode: "0644"
-        content: |
-          [Unit]
-          Description=Saltation Banking Core (x86_64 native)
-          After=network-online.target
-          Wants=network-online.target
-
-          [Service]
-          Type=simple
-          User=lab
-          Group=lab
-          EnvironmentFile=/etc/saltation-bank-core.env
-          ExecStart=/usr/local/bin/bank
-          Restart=on-failure
-          RestartSec=3
-
-          [Install]
-          WantedBy=multi-user.target
-
-    - name: Discover existing bank service before handing relay ownership to core
+    - name: Discover legacy bank unit
       ansible.builtin.service_facts:
 
-    - name: Stop existing bank process before handing relay ownership to core
+    - name: Stop and disable the legacy bank unit
       ansible.builtin.systemd:
-        name: saltation-bank.service
+        name: saltation-bank-core.service
         state: stopped
-      when: "'saltation-bank.service' in ansible_facts.services"
+        enabled: false
+      when: ansible_facts.services.get('saltation-bank-core.service', {}).get('status', 'not-found') != 'not-found'
+
+    - name: Remove legacy bank deployment files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/saltation-bank-core.service
+        - /etc/saltation-bank-core.env
+      register: legacy_bank_files
+
+    - name: Reload systemd after removing legacy deployment files
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: legacy_bank_files.changed
 
     - name: Write bank environment file (mode 0600)
       ansible.builtin.copy:
@@ -97,16 +59,20 @@
         content: |
           ORA_SDTZ=+09:00
           GLIBC_TUNABLES=glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=131072
-          SALTATION_ROLE=service
           SALTATION_SIM_TOKEN={{ sim_token }}
           SALTATION_INTERNAL_TOKEN={{ internal_token }}
-          SALTATION_CORE_RPC_URL=http://127.0.0.1:8082
-          SALTATION_CORE_RPC_TOKEN={{ core_rpc_token }}
-          SALTATION_CORE_PRODUCT_SIGNING_KEY={{ core_product_signing_key | default('') }}
+          SALTATION_PUBLIC_ADDR=0.0.0.0:8080
           SALTATION_METRICS_ADDR=0.0.0.0:9100
           SALTATION_DB_USER=saltation
           SALTATION_DB_PASSWORD={{ oracle_db_password }}
           SALTATION_DB_CONNECT={{ effective_oracle_ip }}:1521/ORCLPDB1
+          MONGO_HOST={{ effective_mongo_ip }}:27017
+          MONGO_USER=bank
+          MONGO_PASSWORD={{ mongo_bank_password }}
+          MONGO_DB=bank_logs
+          {% if kafka_brokers is defined or KAFKA_BROKERS is defined %}
+          KAFKA_BROKERS={{ kafka_brokers | default(KAFKA_BROKERS) }}
+          {% endif %}
           SALTATION_TRANSFER_DAILY_LIMIT=50000000
           SALTATION_ATM_WITHDRAW_LIMIT=1000000
           SALTATION_ATM_WITHDRAW_DAILY_LIMIT=6000000
@@ -122,8 +88,8 @@
         content: |
           [Unit]
           Description=Saltation Banking API Server (x86_64 native)
-          After=network-online.target saltation-bank-core.service
-          Wants=network-online.target saltation-bank-core.service
+          After=network-online.target
+          Wants=network-online.target
 
           [Service]
           Type=simple
@@ -137,47 +103,34 @@
           [Install]
           WantedBy=multi-user.target
 
-    - name: Reload systemd and start saltation-bank-core
+    - name: Reload systemd and restart saltation-bank
       ansible.builtin.systemd:
-        name: saltation-bank-core
+        name: saltation-bank.service
         daemon_reload: true
         state: restarted
         enabled: true
 
-    - name: Wait for authenticated core health check
+    - name: Wait for bank liveness and Oracle readiness on :8080
       ansible.builtin.uri:
-        url: http://127.0.0.1:8082/core/v1/healthz
-        headers:
-          X-Core-Token: "{{ core_rpc_token }}"
+        url: "http://127.0.0.1:8080/{{ item }}"
         status_code: 200
-      register: core_health
-      retries: 20
-      delay: 3
-      until: core_health.status == 200
-      no_log: true
-
-    - name: Start saltation-bank after core is healthy
-      ansible.builtin.systemd:
-        name: saltation-bank
-        state: restarted
-        enabled: true
-
-    - name: Wait for bank public listener :8080 to be healthy
-      ansible.builtin.uri:
-        url: http://127.0.0.1:8080/readyz
-        status_code: 200
+      loop:
+        - healthz
+        - readyz
       register: bank_health
       retries: 20
       delay: 3
       until: bank_health.status == 200
 
-    - name: Verify service and core metrics listeners
+    - name: Verify bank metrics on :9100
       ansible.builtin.uri:
-        url: "http://127.0.0.1:{{ item }}/metrics"
+        url: http://127.0.0.1:9100/metrics
         status_code: 200
-      loop:
-        - 9100
-        - 9101
+
+    - name: Verify the retired Core health route returns 404
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/core/v1/healthz
+        status_code: 404
 
     - name: Verify saltation-web nginx listener :8088 is reachable over LAN
       ansible.builtin.uri:
@@ -198,17 +151,6 @@
       ansible.builtin.include_vars:
         file: "{{ saltation_secrets_file }}"
       no_log: true
-
-    - name: Verify core RPC and metrics refuse LAN connections before seeding
-      ansible.builtin.uri:
-        url: "http://{{ effective_bank_ip }}:{{ item }}"
-        use_proxy: false
-        timeout: 3
-      loop:
-        - "8082/core/v1/healthz"
-        - "9101/metrics"
-      register: core_lan
-      failed_when: core_lan.status != -1 or 'Connection refused' not in core_lan.msg
 
     - name: Seed 20 customers, 5 counterparties, switch clock to live, and run transfers
       ansible.builtin.shell: |
