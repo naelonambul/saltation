@@ -1,0 +1,31 @@
+---
+- name: Validate the Classic topology and resolve service addresses
+  hosts: classic_kafka:classic_data:bank
+  gather_facts: true
+  tasks:
+    - name: Require three Kafka nodes, three data nodes, one primary and one Bank
+      ansible.builtin.assert:
+        that:
+          - groups.get('classic_kafka', []) | length == 3
+          - groups.get('classic_data', []) | length == 3
+          - groups.get('classic_primary', []) | length == 1
+          - groups.get('bank', []) | length == 1
+          - groups.classic_primary | difference(groups.classic_data) | length == 0
+          - groups.classic_kafka | intersect(groups.classic_data + groups.bank) | length == 0
+          - groups.classic_data | intersect(groups.bank) | length == 0
+      run_once: true
+
+    - name: Select the host's service interface
+      ansible.builtin.set_fact:
+        classic_service_ipv4: >-
+          {{ (bank_lan_ip if 'bank' in group_names else classic_lan_ip) |
+          default(ansible_facts.lan0.ipv4.address | default(ansible_host)) }}
+
+    - name: Require a locally assigned service address
+      ansible.builtin.assert:
+        that: classic_service_ipv4 in ansible_facts.all_ipv4_addresses
+
+    - name: Publish the cluster endpoints
+      ansible.builtin.set_fact:
+        classic_primary_ipv4: "{{ hostvars[groups.classic_primary[0]].classic_service_ipv4 }}"
+        classic_kafka_bootstrap: "{{ groups.classic_kafka | sort | map('extract', hostvars, 'classic_service_ipv4') | map('regex_replace', '$', ':9092') | join(',') }}"

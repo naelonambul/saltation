@@ -1,0 +1,19 @@
+process.roles=broker,controller
+node.id={{ classic_kafka_node_id }}
+listeners=PLAINTEXT://{{ classic_address }}:9092,CONTROLLER://{{ classic_address }}:9093
+advertised.listeners=PLAINTEXT://{{ classic_address }}:9092
+controller.quorum.voters={% for address in classic_kafka_addresses %}{{ loop.index }}@{{ address }}:9093{{ "," if not loop.last else "" }}{% endfor %}{{ "
+" }}
+controller.listener.names=CONTROLLER
+listener.security.protocol.map=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+inter.broker.listener.name=PLAINTEXT
+log.dirs={{ classic_state }}/kafka
+auto.create.topics.enable=false
+num.partitions=1
+default.replication.factor=3
+offsets.topic.replication.factor=3
+transaction.state.log.replication.factor=3
+transaction.state.log.min.isr=2
+share.coordinator.state.topic.replication.factor=3
+share.coordinator.state.topic.min.isr=2
+min.insync.replicas=2

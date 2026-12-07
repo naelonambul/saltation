@@ -1,0 +1,193 @@
+---
+- ansible.builtin.import_playbook: classic-service-facts.yml
+
+- name: Prove Bronze checkpoint recovery and reconcile all three sinks
+  hosts: classic_primary
+  become: true
+  vars:
+    classic_evidence: "/var/lib/saltation-classic/spark/proof/{{ classic_run_id }}"
+    classic_hdfs_uri: "hdfs://{{ classic_primary_ipv4 }}:8020"
+    classic_spark_proof: |
+      set -euo pipefail
+      set -a
+      source /etc/saltation-classic/runtime.env
+      set +a
+      saltation-verify-bronze "$PHASE" "$EVIDENCE" ${EVENT_ID:+"$EVENT_ID"}
+    classic_spark_environment:
+      EVIDENCE: "{{ classic_evidence }}"
+      KAFKA_BOOTSTRAP_SERVERS: "{{ classic_kafka_bootstrap }}"
+      ICEBERG_WAREHOUSE: "{{ classic_hdfs_uri }}/saltation/warehouse"
+      BRONZE_CHECKPOINT: "{{ classic_hdfs_uri }}/saltation/checkpoints/bronze"
+      BRONZE_EXPORT_ROOT: "{{ classic_hdfs_uri }}/saltation/proof"
+    classic_oracle_environment:
+      ORACLE_HOME: /opt/oracle/product/19c/dbhome_1
+      ORACLE_SID: ORCLCDB
+  tasks:
+    - name: Validate the proof stage and its single-host dependencies
+      ansible.builtin.assert:
+        that:
+          - (classic_run_id | default('')) is match('^[a-z0-9][a-z0-9._-]{1,63}$')
+          - classic_bronze_phase in ['ingest', 'resume', 'replay', 'export', 'reconcile']
+          - groups.get('oracle', []) | length == 1
+          - groups.get('mongo', []) | length == 1
+
+    - name: Create a private directory for lab proof
+      ansible.builtin.file:
+        path: "{{ classic_evidence }}"
+        owner: saltation-classic
+        group: saltation-classic
+        mode: "0700"
+        state: directory
+
+    - name: Wait for Oracle's Bank outbox to drain before capturing source boundaries
+      delegate_to: "{{ groups.oracle[0] }}"
+      become_user: oracle
+      ansible.builtin.shell: |
+        set -o pipefail
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba <<'SQL' | awk 'NF {print $1}'
+        WHENEVER SQLERROR EXIT FAILURE
+        SET PAGESIZE 0 FEEDBACK OFF HEADING OFF
+        ALTER SESSION SET CONTAINER=ORCLPDB1;
+        SELECT COUNT(*) FROM saltation.outbox;
+        EXIT
+        SQL
+      args:
+        executable: /bin/bash
+      environment: "{{ classic_oracle_environment }}"
+      register: classic_outbox_status
+      changed_when: false
+      retries: 60
+      delay: 2
+      until: classic_outbox_status.rc == 0 and classic_outbox_status.stdout == '0'
+
+    - name: Verify one known outbox event survives a Kafka restart
+      when: classic_bronze_phase == 'resume'
+      block:
+        - name: Require a successful baseline before the restart
+          ansible.builtin.stat:
+            path: "{{ classic_evidence }}/ingest.ok"
+          register: classic_ingest_evidence
+          failed_when: not classic_ingest_evidence.stat.exists
+
+        - name: Stop the three native lab Kafka brokers
+          ansible.builtin.systemd_service:
+            name: saltation-kafka
+            state: stopped
+          delegate_to: "{{ item }}"
+          loop: "{{ groups.classic_kafka }}"
+
+        - name: Record a rejected synthetic login while Kafka is offline
+          delegate_to: "{{ groups.bank[0] }}"
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8080/v2.0/ext/auth/login
+            method: POST
+            body_format: json
+            body: {phone: "01800000000", password: "{{ classic_run_id }}"}
+            status_code: [401]
+            use_proxy: false
+            follow_redirects: none
+          register: classic_restart_probe
+          no_log: true
+
+        - name: Validate the request ID for the Oracle query
+          ansible.builtin.assert:
+            that: classic_restart_probe.json.request_id is match('^[0-7][0-9A-HJKMNP-TV-Z]{25}$')
+          no_log: true
+
+        - name: Read the corresponding event still pending in Oracle
+          delegate_to: "{{ groups.oracle[0] }}"
+          become_user: oracle
+          ansible.builtin.shell: |
+            set -o pipefail
+            "$ORACLE_HOME/bin/sqlplus" -s / as sysdba <<SQL | awk 'NF {print $1}'
+            WHENEVER SQLERROR EXIT FAILURE
+            SET PAGESIZE 0 FEEDBACK OFF HEADING OFF
+            ALTER SESSION SET CONTAINER=ORCLPDB1;
+            SELECT event_id FROM saltation.outbox
+              WHERE JSON_VALUE(event_json, '\$.request_id') = '$REQUEST_ID'
+                AND JSON_VALUE(event_json, '\$.event_type') = 'login.failed';
+            EXIT
+            SQL
+          args:
+            executable: /bin/bash
+          environment: "{{ classic_oracle_environment | combine({'REQUEST_ID': classic_restart_probe.json.request_id}) }}"
+          register: classic_recovery_event
+          changed_when: false
+          failed_when: >-
+            classic_recovery_event.rc != 0 or
+            not (classic_recovery_event.stdout is match('^[0-7][0-9A-HJKMNP-TV-Z]{25}$'))
+          no_log: true
+      always:
+        - name: Restore the Kafka brokers
+          ansible.builtin.systemd_service:
+            name: saltation-kafka
+            state: started
+          delegate_to: "{{ item }}"
+          loop: "{{ groups.classic_kafka }}"
+
+    - name: Wait for Oracle's outbox to drain after restarting Kafka
+      when: classic_bronze_phase == 'resume'
+      delegate_to: "{{ groups.oracle[0] }}"
+      become_user: oracle
+      ansible.builtin.shell: |
+        set -o pipefail
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba <<'SQL' | awk 'NF {print $1}'
+        WHENEVER SQLERROR EXIT FAILURE
+        SET PAGESIZE 0 FEEDBACK OFF HEADING OFF
+        ALTER SESSION SET CONTAINER=ORCLPDB1;
+        SELECT COUNT(*) FROM saltation.outbox;
+        EXIT
+        SQL
+      args:
+        executable: /bin/bash
+      environment: "{{ classic_oracle_environment }}"
+      register: classic_resumed_outbox
+      changed_when: false
+      retries: 90
+      delay: 2
+      until: classic_resumed_outbox.rc == 0 and classic_resumed_outbox.stdout == '0'
+
+    - name: Capture the complete MongoDB projection for the shared reconciler
+      when: classic_bronze_phase == 'reconcile'
+      block:
+        - name: Load the private lab credential file
+          ansible.builtin.include_vars:
+            file: "{{ lookup('env', 'HOME') }}/.config/saltation-lab/secrets.yml"
+          no_log: true
+
+        - name: Read all delivered events from the MongoDB guest
+          delegate_to: "{{ groups.mongo[0] }}"
+          ansible.builtin.command:
+            argv:
+              - mongosh
+              - --quiet
+              - --nodb
+              - --eval
+              - >-
+                const conn = new Mongo('mongodb://bank:' + encodeURIComponent(process.env.BANK_PASSWORD)
+                + '@127.0.0.1:27017/bank_logs?authSource=bank_logs');
+                conn.getDB('bank_logs').events.find().forEach(row => print(EJSON.stringify(row, {relaxed: true})));
+          environment:
+            BANK_PASSWORD: "{{ mongo_bank_password }}"
+          register: classic_mongo_capture
+          changed_when: false
+          no_log: true
+
+        - name: Write the MongoDB evidence to the private reconciliation directory
+          ansible.builtin.copy:
+            content: "{{ classic_mongo_capture.stdout ~ '\n' }}"
+            dest: "{{ classic_evidence }}/mongo.jsonl"
+            owner: saltation-classic
+            group: saltation-classic
+            mode: "0600"
+          no_log: true
+
+    - name: Run the verified Spark and Iceberg proof phase
+      become_user: saltation-classic
+      ansible.builtin.shell: "{{ classic_spark_proof }}"
+      args:
+        executable: /bin/bash
+        chdir: "{{ classic_evidence }}"
+      environment: >-
+        {{ classic_spark_environment | combine({'PHASE': classic_bronze_phase,
+          'EVENT_ID': classic_recovery_event.stdout | default('')}) }}

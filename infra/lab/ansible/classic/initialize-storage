@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+component=${1:?component}
+state=${2:?state directory}
+config=${3:?configuration directory}
+
+require_empty() {
+    local contents
+    contents=$(find "$1" -mindepth 1 -maxdepth 1 -print -quit)
+    if [[ -n $contents ]]; then
+        printf 'Refusing to format storage: %s contains data.\n' "$1" >&2
+        exit 1
+    fi
+}
+
+case "$component" in
+    kafka)
+        cluster_id=${CLASSIC_KAFKA_CLUSTER_ID:?shared Kafka cluster ID}
+        if [[ -s $state/kafka/meta.properties ]]; then
+            grep -Fxq "cluster.id=$cluster_id" "$state/kafka/meta.properties"
+            grep -Fxq "$(grep '^node.id=' "$config/kafka.properties")" "$state/kafka/meta.properties"
+            exit 0
+        fi
+        require_empty "$state/kafka"
+        exec /opt/kafka/bin/kafka-storage.sh format --cluster-id "$cluster_id" --config "$config/kafka.properties"
+        ;;
+    namenode)
+        [[ ! -s $state/namenode/current/VERSION ]] || exit 0
+        require_empty "$state/namenode"
+        require_empty "$state/datanode"
+        exec /opt/hadoop/bin/hdfs namenode -format -nonInteractive
+        ;;
+    *)
+        printf 'Unknown storage component: %s\n' "$component" >&2
+        exit 2
+        ;;
+esac

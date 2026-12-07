@@ -22,7 +22,7 @@ Every VM attaches a Bridged NIC on `VMnet0` with a non-overlapping static LAN IP
 2. The owner-downloaded Oracle 19c EE RPM (`oracle-database-ee-19c-1.0-1.x86_64.rpm`) under the OTN developer license. Keep it untracked.
 3. On `lab-controller`, as the `lab` user, create `~/.config/saltation-lab/secrets.yml` with mode `600` and the keys from [secrets.yml.example](secrets.yml.example). Use distinct quoted random hex strings for `sim_token` and `internal_token` to authenticate Bank and generator smoke requests on port 8080.
 
-Use `vms.tfvars.example.json` for VMware. The HCL example is archival.
+Use [vms.tfvars.example.json](vms.tfvars.example.json) for the 5-VM core profile, or [vms-classic.tfvars.example.json](vms-classic.tfvars.example.json) for the 11-VM Classic profile (5 core + 3 Kafka KRaft + 3 HDFS/YARN data VMs, `24,576 MB` / 24.0 GiB total configured RAM for a 32 GB Windows host). The HCL example is archival.
 
 ## Step 1: Provision and Boot All 5 VMs (`win-vmware-lab`)
 
@@ -96,13 +96,34 @@ Stop application/driver VMs before stateful database VMs. Never use `--hard` on 
 # .\lab.cmd destroy --confirm=saltation-bank,saltation-gen,saltation-mongo,saltation-oracle,saltation-web --dry-run
 ```
 
-## Classic deployment and shutdown
+## Classic 3-Node Deployment and Verification (`vms-classic.tfvars.example.json`)
 
-Stage `classic-service-facts.yml` and `classic/` with the entry playbook. Keep a reachable Bank guest in inventory for Kafka's source allowlist. Its service can stay stopped for a storage-only check.
+The 11-VM Classic profile adjusts the 5 core VMs to fit a 32 GB Windows host without memory overcommit (`saltation-oracle` 6 GB, `saltation-mongo` 2 GB, `saltation-bank` 2 GB, `saltation-web` 1 GB, `saltation-gen` 1.5 GB) and adds six `ubuntu-24.04` guests (`24,576 MB` total configured RAM):
 
-Check a replicated Kafka produce/consume round trip, a file with three live HDFS replicas, and stable Kafka and HDFS IDs across reapply. Verify a Spark job on YARN reaches completion with an application ID and registered executors. Hadoop MapReduce remains unverified after an ApplicationMaster startup failure.
+| VM | vCPU / RAM / Disk | Ansible Groups | Services |
+|---|---:|---|---|
+| `saltation-kafka-1..3` | 2 vCPU / 1.5 GB / 30 GB each | `classic_kafka` | Apache Kafka KRaft quorum (3 brokers/controllers, replication factor 3) |
+| `saltation-data-1` | 2 vCPU / 3 GB / 40 GB | `classic_data`, `classic_primary` | HDFS NameNode, YARN ResourceManager, DataNode, NodeManager, Spark Bronze submitter |
+| `saltation-data-2..3` | 2 vCPU / 2 GB / 40 GB each | `classic_data` | HDFS DataNode, YARN NodeManager (3-replica HDFS storage & YARN executors) |
 
-Stop writers and compute jobs before Kafka. Check `Result`, `ExecMainStatus`, and the journal on each broker even if VMware reports power off. The rebuild saw two broker exit-code failures and one stop timeout. On restart, check the existing cluster ID, quorum, in-sync replicas, and produce/consume before admitting writers.
+Run the Classic playbooks after Steps 1–4 with one shared 22-character Kafka cluster ID (`^[A-Za-z0-9_-]{22}$`, such as `kafka-storage.sh random-uuid`) for all three brokers. Keep a reachable `saltation-bank` guest in inventory for Kafka's source allowlist (its service may remain stopped during a storage-only check):
+
+```powershell
+.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\classic.yml -e classic_kafka_cluster_id=<22-char-id>
+.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\classic-bank.yml
+.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\classic-bronze.yml --context <path-to-saltation>
+.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\classic-check-storage.yml -e classic_run_id=<run-id> -e classic_storage_phase=before
+# Restart Kafka/HDFS guests, then verify persistence:
+.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\classic-check-storage.yml -e classic_run_id=<run-id> -e classic_storage_phase=after
+.\lab.cmd configure <path-to-saltation>\infra\lab\ansible\classic-check-bronze.yml -e classic_run_id=<run-id> -e classic_bronze_phase=ingest
+```
+
+- `classic.yml` installs and starts the three Kafka KRaft brokers (`bank_events` topic) and three HDFS/YARN data nodes, validating existing DataNode storage before NameNode formatting.
+- `classic-bank.yml` sets `KAFKA_BOOTSTRAP_SERVERS` in `/etc/saltation-bank.env` and restarts the single `saltation-bank.service` when the environment changes (otherwise ensures it is started).
+- `classic-bronze.yml` installs the shared Spark/Iceberg Bronze runner (`pipelines/saltation_pipelines/bronze_yarn.py` and `infra/hadoop/ivy.xml`) on `classic_primary`.
+- `classic-check-storage.yml` writes Kafka/HDFS markers in `before` and reads them back in `after` with the same `classic_run_id`; `classic-check-bronze.yml` runs Bronze checkpoint/reconciliation phases (`ingest`, `resume`, `replay`, `export`, `reconcile`) across MongoDB, Kafka, and Iceberg.
+
+Stop writers and Spark/YARN compute jobs before shutting down Kafka (`saltation-data-2/3` → `saltation-data-1` → `saltation-kafka-1..3`). Check `Result`, `ExecMainStatus`, and the journal on each broker even if VMware reports power off. On restart, verify the existing cluster ID, quorum, in-sync replicas, and produce/consume before admitting writers.
 
 ## Native x86 CPU and Stack Calibration
 

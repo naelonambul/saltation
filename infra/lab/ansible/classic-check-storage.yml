@@ -1,0 +1,93 @@
+---
+- ansible.builtin.import_playbook: classic-service-facts.yml
+
+- name: Prove native Kafka and HDFS storage persistence
+  hosts: classic_kafka:classic_data
+  become: true
+  tasks:
+    - name: Require an evidence identifier and proof phase
+      ansible.builtin.assert:
+        that:
+          - (classic_run_id | default('')) is match('^[a-z0-9][a-z0-9._-]{1,63}$')
+          - classic_storage_phase in ['before', 'after']
+
+    - name: Capture initialized Kafka and HDFS cluster IDs
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077
+        directory="/var/lib/saltation-classic/proof/$RUN_ID"
+        mkdir -p "$directory"
+        if [[ "$PHASE" == before ]]; then
+          set -o noclobber
+        fi
+        {
+          case "$ROLE" in
+            kafka)
+              grep -E '^(cluster[.]id|node[.]id|directory[.]id)=' kafka/meta.properties | sort
+              ;;
+            primary)
+              grep '^clusterID=' namenode/current/VERSION
+              grep '^datanodeUuid=' datanode/current/VERSION
+              ;;
+            worker)
+              grep -E '^(clusterID|datanodeUuid)=' datanode/current/VERSION | sort
+              ;;
+          esac
+        } > "$directory/$PHASE.storage-ids"
+        if [[ "$PHASE" == after ]]; then
+          cmp "$directory/before.storage-ids" "$directory/after.storage-ids"
+        fi
+      args:
+        executable: /bin/bash
+        chdir: /var/lib/saltation-classic
+      environment:
+        RUN_ID: "{{ classic_run_id }}"
+        PHASE: "{{ classic_storage_phase }}"
+        ROLE: "{{ 'kafka' if 'classic_kafka' in group_names else ('primary' if 'classic_primary' in group_names else 'worker') }}"
+      changed_when: false
+
+    - name: Write the Kafka marker before restart and read it in both phases
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077
+        kafka=/opt/kafka/bin
+        topic="saltation-probe-$RUN_ID"
+        evidence="/var/lib/saltation-classic/proof/$RUN_ID"
+        if [[ "$PHASE" == before ]]; then
+          "$kafka/kafka-topics.sh" --bootstrap-server "$BOOTSTRAP" --create --topic "$topic" \
+            --partitions 1 --replication-factor 3 --config retention.ms=86400000
+          printf '%s\n' "$RUN_ID" | timeout 45s "$kafka/kafka-console-producer.sh" \
+            --bootstrap-server "$BOOTSTRAP" --topic "$topic" --producer-property acks=all
+        fi
+        timeout 45s "$kafka/kafka-console-consumer.sh" --bootstrap-server "$BOOTSTRAP" \
+          --topic "$topic" --partition 0 --offset 0 --max-messages 1 --timeout-ms 30000 \
+          >"$evidence/kafka-probe.txt"
+        printf '%s\n' "$RUN_ID" | cmp - "$evidence/kafka-probe.txt"
+      args:
+        executable: /bin/bash
+      environment:
+        RUN_ID: "{{ classic_run_id }}"
+        PHASE: "{{ classic_storage_phase }}"
+        BOOTSTRAP: "{{ classic_kafka_bootstrap }}"
+        KAFKA_HEAP_OPTS: -Xms64m -Xmx256m
+      when: inventory_hostname == (groups.classic_kafka | sort | first)
+
+    - name: Write the HDFS marker before restart and read it in both phases
+      become_user: saltation-classic
+      ansible.builtin.shell: |
+        set -euo pipefail
+        path="/saltation/proof/storage-$RUN_ID"
+        hdfs=/opt/hadoop/bin/hdfs
+        if [[ "$PHASE" == before ]]; then
+          "$hdfs" dfs -mkdir -p /saltation/proof
+          printf '%s\n' "$RUN_ID" | "$hdfs" dfs -put - "$path"
+        fi
+        "$hdfs" dfs -cat "$path" | cmp - <(printf '%s\n' "$RUN_ID")
+      args:
+        executable: /bin/bash
+      environment:
+        RUN_ID: "{{ classic_run_id }}"
+        PHASE: "{{ classic_storage_phase }}"
+        JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        HADOOP_CONF_DIR: /etc/saltation-classic/hadoop
+      when: "'classic_primary' in group_names"

@@ -1,0 +1,35 @@
+---
+- ansible.builtin.import_playbook: classic-service-facts.yml
+
+- name: Connect the native Bank publisher to the Classic Kafka cluster
+  hosts: bank
+  become: true
+  tasks:
+    - name: Check each Kafka listener from Bank
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[item].classic_service_ipv4 }}"
+        port: 9092
+        timeout: 60
+      loop: "{{ groups.classic_kafka }}"
+
+    - name: Configure the Kafka bootstrap servers in the Bank environment
+      ansible.builtin.lineinfile:
+        path: /etc/saltation-bank.env
+        regexp: '^KAFKA_BOOTSTRAP_SERVERS='
+        line: "KAFKA_BOOTSTRAP_SERVERS={{ classic_kafka_bootstrap }}"
+      register: classic_bank_environment
+      no_log: true
+
+    - name: Apply the Kafka publisher configuration
+      ansible.builtin.systemd_service:
+        name: saltation-bank.service
+        state: "{{ 'restarted' if classic_bank_environment.changed else 'started' }}"
+
+    - name: Wait for Bank readiness
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/readyz
+        use_proxy: false
+      register: classic_bank_ready
+      retries: 20
+      delay: 3
+      until: classic_bank_ready.status == 200

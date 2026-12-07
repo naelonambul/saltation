@@ -1,0 +1,13 @@
+[Unit]
+Description=Saltation Classic firewall
+After=nftables.service
+PartOf=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f {{ classic_config }}/kafka.nft
+ExecReload=/usr/sbin/nft -f {{ classic_config }}/kafka.nft
+
+[Install]
+WantedBy=multi-user.target

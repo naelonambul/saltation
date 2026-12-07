@@ -1,0 +1,48 @@
+---
+- name: Install the shared Bronze application on the native Spark guest
+  hosts: classic_primary
+  become: true
+  vars:
+    classic_bronze_home: /opt/saltation-bronze
+    classic_shared_assets:
+      - pipelines/saltation_pipelines/bronze_yarn.py
+      - infra/hadoop/ivy.xml
+      - scripts/dev/reconcile-bronze.py
+  tasks:
+    - name: Install ACL support for the unprivileged Spark proof
+      ansible.builtin.apt:
+        name: acl
+        state: present
+
+    - name: Prepare the Bronze application directory
+      ansible.builtin.file:
+        path: "{{ classic_bronze_home }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the Bronze application, resolver and reconciler
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../{{ item }}"
+        dest: "{{ classic_bronze_home }}/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ classic_shared_assets }}"
+
+    - name: Install the native Bronze submitter
+      ansible.builtin.copy:
+        src: classic-bronze.sh
+        dest: /usr/local/bin/saltation-bronze
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the native Bronze proof command
+      ansible.builtin.copy:
+        src: classic-verify-bronze.sh
+        dest: /usr/local/bin/saltation-verify-bronze
+        owner: root
+        group: root
+        mode: "0755"

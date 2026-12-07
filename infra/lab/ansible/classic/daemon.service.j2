@@ -1,0 +1,33 @@
+[Unit]
+Description=Saltation classic {{ item.name }}
+Wants=network-online.target
+After=network-online.target
+{% if item.firewall is defined %}
+BindsTo={{ item.firewall }}
+PartOf={{ item.firewall }}
+After={{ item.firewall }}
+{% endif %}
+{% if item.dependencies is defined %}
+Wants={{ item.dependencies }}
+After={{ item.dependencies }}
+{% endif %}
+
+[Service]
+Type=exec
+User={{ item.user }}
+Group={{ item.user }}
+EnvironmentFile={{ classic_config }}/runtime.env
+{% if item.heap is defined %}
+Environment="{{ item.heap }}"
+Environment=LOG_DIR={{ classic_state }}/kafka-logs
+{% endif %}
+{% if item.marker is defined %}
+ExecStartPre=/usr/bin/test -s {{ item.marker }}
+{% endif %}
+ExecStart={{ item.command }}
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=multi-user.target
