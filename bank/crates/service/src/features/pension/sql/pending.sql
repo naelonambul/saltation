@@ -1,1 +1,3 @@
-SELECT operation_key FROM pension_operation WHERE pension_lock=:1
+SELECT   operation_key
+FROM     pension_operation
+WHERE    pension_lock=:1
