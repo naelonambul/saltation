@@ -8,7 +8,7 @@ Deploy Saltation without Docker on bridged Windows VMware Workstation guests wit
 |---|---|---:|---|---|
 | `saltation-oracle` | `oraclelinux-8` | 4 vCPU / 8 GB / 45 GB | `db`, `oracle` | Oracle Database 19c EE (`:1521/ORCLPDB1`), `SALTATION_DATA`, 4 GB-capped `OUTBOX_TS` |
 | `saltation-mongo` | `ubuntu-24.04` | 2 vCPU / 4 GB / 30 GB | `db`, `mongo` | MongoDB 8.0 (`:27017`, WiredTiger 1.5 GB, `bank_logs` + `truth` user isolation) |
-| `saltation-bank` | `ubuntu-24.04` | 4 vCPU / 4 GB / 30 GB | `app`, `bank` | Rust 1.99.1 `bank` in two systemd units: `saltation-bank.service` (`:8080`, `:9100`) and `saltation-bank-core.service` (RPC `127.0.0.1:8082`, metrics `127.0.0.1:9101`) |
+| `saltation-bank` | `ubuntu-24.04` | 4 vCPU / 4 GB / 30 GB | `app`, `bank` | Rust 1.99.1 `bank` in a single systemd unit, `saltation-bank.service` (`:8080`, `:9100`) |
 | `saltation-web` | `ubuntu-24.04` | 2 vCPU / 2 GB / 30 GB | `web` | `nginx` Mobile SPA static server (`:8088`, pointing at `saltation-bank:8080`) |
 | `saltation-gen` | `ubuntu-24.04` | 2 vCPU / 2 GB / 30 GB | `gen`, `generator` | Rust (`saltation-gen`) `/usr/local/bin/saltation-gen` |
 
@@ -20,7 +20,7 @@ Every VM attaches a Bridged NIC on `VMnet0` with a non-overlapping static LAN IP
 
 1. A Windows x86-64 host with `win-vmware-lab`, prepared `ubuntu-24.04` and `oraclelinux-8` bases (`lab.cmd setup --image <image>`), and a running `lab-controller`. The preflight below must pass.
 2. The owner-downloaded Oracle 19c EE RPM (`oracle-database-ee-19c-1.0-1.x86_64.rpm`) under the OTN developer license. Keep it untracked.
-3. On `lab-controller`, as the `lab` user, create `~/.config/saltation-lab/secrets.yml` with mode `600` and the keys from [secrets.yml.example](secrets.yml.example). Use distinct quoted random hex strings for `sim_token`, `internal_token`, `core_rpc_token`, and `core_product_signing_key`. The first two authenticate Bank and generator smoke requests on port 8080. The Bank units use the other two for loopback RPC authentication and signing product movements. Keep the signing key stable on redeploy.
+3. On `lab-controller`, as the `lab` user, create `~/.config/saltation-lab/secrets.yml` with mode `600` and the keys from [secrets.yml.example](secrets.yml.example). Use distinct quoted random hex strings for `sim_token` and `internal_token` to authenticate Bank and generator smoke requests on port 8080.
 
 Use `vms.tfvars.example.json` for VMware. The HCL example is archival.
 
@@ -77,14 +77,13 @@ scp -B -i "$pdir\id_ed25519" `
 .\lab.cmd configure <path-to-saltation>\infra\lab\ansible\wire-and-smoke.yml
 ```
 
-`wire-and-smoke.yml` discovers bridged IPs from facts, falls back to `ansible_host`, and accepts `oracle_lan_ip`, `mongo_lan_ip`, `bank_lan_ip`, and `web_lan_ip` overrides. Both units run `/usr/local/bin/bank`.
+`wire-and-smoke.yml` discovers bridged IPs from facts, falls back to `ansible_host`, and accepts `oracle_lan_ip`, `mongo_lan_ip`, `bank_lan_ip`, and `web_lan_ip` overrides. The bank unit runs `/usr/local/bin/bank`.
 
-- `saltation-bank-core.service` (`SALTATION_ROLE=core`) handles Oracle migrations, rollover, and the sole MongoDB outbox relay. Logs are in `/var/log/saltation-core`; metrics listen on `127.0.0.1:9101`.
-- `saltation-bank.service` (`SALTATION_ROLE=service`) depends on Core, calls it via loopback, and sets `SALTATION_CORS_ORIGINS` for the web VM. Logs are in `/var/log/saltation`; metrics listen on `:9100`. Compose telemetry uses jobs `bank` and `bank-core`.
+The single `saltation-bank.service` listens on `:8080` and serves metrics on `:9100`. It connects to Oracle and MongoDB and runs the outbox relay. CORS allows the web VM origin, and logs are in `/var/log/saltation`. Set `kafka_brokers` in lab variables to configure optional Kafka brokers.
 
-HTTP 503 from Core health or Service readiness on a fresh install can mean `SALTATION_CORE_PRODUCT_SIGNING_KEY` is blank. Check that the protected `core_product_signing_key` is set without printing it. Supply it and rerun the playbook. Verify `127.0.0.1:8082/core/v1/healthz` with `X-Core-Token`, `:8080/readyz`, both metrics endpoints, and `saltation-web:8088/healthz`. The playbook also checks that the generator cannot reach Core RPC or metrics on the Bank LAN address, seeds 20 customers and 5 counterparties, switches the clock to `live`, drives transfers, and verifies MongoDB `bank_logs.events` and `truth.labels` counts.
+On upgrade, the playbook stops and disables the legacy `saltation-bank-core.service` if present, removes its unit and environment files, and reloads systemd after removal before restarting the combined service. This prevents two outbox relays from running together.
 
-To roll an upgraded `saltation-bank` VM back to single-service `SALTATION_ROLE=all`, stop and disable `saltation-bank-core.service`, remove `/etc/systemd/system/saltation-bank-core.service` and `/etc/saltation-bank-core.env`, and run `systemctl daemon-reload` before reapplying the previous playbook so two outbox relays cannot run together.
+The playbook verifies `:8080/healthz`, Oracle readiness at `:8080/readyz`, `:9100/metrics`, HTTP 404 on `:8080/core/v1/healthz`, and `saltation-web:8088/healthz`. It then seeds 20 customers and 5 counterparties, switches the clock to `live`, drives transfers, and verifies MongoDB `bank_logs.events` and `truth.labels` counts.
 
 ## Step 5: Graceful Shutdown and Cleanup
 

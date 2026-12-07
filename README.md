@@ -28,7 +28,7 @@
 - [Overview](#overview)
 - [System Architecture](#system-architecture)
 - [Engineering Design](#engineering-design)
-  - [1. Single-Entry KRW Ledger & Lock Ordering](#1-single-entry-krw-ledger--lock-ordering)
+  - [1. Immutable KRW Account-Movement Ledger & Lock Ordering](#1-immutable-krw-account-movement-ledger--lock-ordering)
   - [2. Plain Oracle SQL & Pure-Rust `oracledb` Session Pool](#2-plain-oracle-sql--pure-rust-oracledb-session-pool)
   - [3. Transactional Outbox & Backpressure](#3-transactional-outbox--backpressure)
   - [4. Simulated Business Clock & Day Rollover](#4-simulated-business-clock--day-rollover)
@@ -113,7 +113,7 @@ flowchart LR
 
 ### Listeners & Network Boundaries
 
-Business clients and generators share one combined `bank` process (`:8080`). `bank-service` invokes `bank-core` in-process through the typed `CoreOps` trait (`LocalCoreOps`), preserving compile-time crate isolation without an internal HTTP hop. In Compose, `SALTATION_CORE_PRODUCT_SIGNING_KEY` is required via `:?` interpolation; `/healthz` reports process liveness (`200`) and `/readyz` checks database readiness (`SELECT 1 FROM DUAL`) and fails closed (`503`) if the signing key or Oracle connection is unavailable.
+Business clients and generators share one combined `bank` process (`:8080`). `bank-service` invokes `bank-core` in-process through the typed `CoreOps` trait (`LocalCoreOps`), preserving compile-time crate isolation without an internal HTTP hop. `/healthz` reports process liveness (`200`). `/readyz` checks Oracle alone (`SELECT 1 FROM DUAL`) and returns `503` if the check fails.
 
 | Listener | Port / Intended caller network | Routes | Context Handling |
 |---|---|---|---|
@@ -124,9 +124,9 @@ Business clients and generators share one combined `bank` process (`:8080`). `ba
 
 ## Engineering Design
 
-### 1. Single-Entry KRW Ledger & Lock Ordering
+### 1. Immutable KRW Account-Movement Ledger & Lock Ordering
 
-[`bank/crates/core/src/shared/ledger/`](bank/crates/core/src/shared/ledger) is the only component that writes account balances, `ACCOUNT_TRANSACTION` rows, `TRANSFER` records, and `DAILY_ACCOUNT_TOTAL` rows. Ledger amounts are integers in Korean won (`NUMBER(15,0)`, 1 to 999,999,999,999 KRW).
+[`bank/crates/core/src/shared/ledger/`](bank/crates/core/src/shared/ledger) is the only component that writes account balances, `ACCOUNT_TRANSACTION` rows, `TRANSFER` records, and `DAILY_ACCOUNT_TOTAL` rows. The immutable account-movement ledger records balanced transfer pairs and follows the N-5 reconciliation invariants. Ledger amounts are integers in Korean won (`NUMBER(15,0)`, 1 to 999,999,999,999 KRW).
 
 ```mermaid
 sequenceDiagram
@@ -177,7 +177,7 @@ sequenceDiagram
   - Wraps the driver in an adapter-owned session pool that sets every session to `+09:00` (KST), assigns sessions to waiting requests in FIFO arrival order, and enforces bounded acquisition timeouts (returning a retryable `503` response when saturated).
 - **Typed MyData Read Model & Snapshot Isolation** ([`bank/crates/service/src/features/mydata/`](bank/crates/service/src/features/mydata)):
   - `GET /mydata/v1/accounts` projects typed `Serialize` structs across all six product collections inside an Oracle `SET TRANSACTION READ ONLY` snapshot with guaranteed rollback cleanup and bounded async retry on `ORA-01466` after releasing the pooled session.
-  - `READ ONLY` provides a consistent database snapshot, while split-role Core and Service writes settle in separate transactions. MyData is eventually consistent across those writes: a committed Core movement can appear while the corresponding product intent is still pending. Retry or operator reconciliation settles that product state.
+  - `READ ONLY` provides a consistent database snapshot, while Core movements and Service product finalization use separate transactions. MyData is eventually consistent across those writes: a committed Core movement can appear while the corresponding product intent is still pending. Retry or operator reconciliation settles that product state.
   - `GET /internal/v1/product-operations/pending` requires `X-Internal-Token` and lists redacted references, domain, age, and decision time. `POST /internal/v1/product-operations/reconcile` uses the same protection and accepts only `{"domain":"pension","reference":"<redacted reference>"}` to reconcile persisted intent against Core movement status. Unknown Core outcomes remain pending; legacy insurance intents stored only as hashes require a matching client retry. They never accept replacement accounts or amounts and never delete an operation merely because it is old. Domain-only pending-count and maximum-age metrics trigger a warning at five minutes.
 - **SQL & Index Tuning** ([`scripts/dev/oracle-tune/`](scripts/dev/oracle-tune)):
   - Evaluated against a 20,000-customer, 3-simulated-year schema (`SALTATION_TUNE`) using Active Session History (ASH), session counters, and `ALLSTATS LAST` cursor plans.
@@ -306,7 +306,7 @@ Default host loopback bindings in [`infra/compose/compose.yml`](infra/compose/co
 
 | Service | Host Loopback Address | Notes |
 |---|---|---|
-| **Mobile Web App** | `http://localhost:8088` | Customer mobile web SPA |
+| **Mobile Web App** | `http://localhost:8088` | Thin customer SPA (`web/apps/mobile`); the Stage 7 Admin SPA (`web/apps/admin`) is unbuilt |
 | **Bank Service Listener** | `http://127.0.0.1:8080/healthz` | Open Banking (`/v2.0/**`) & Admin (`/admin/v1/**`) API |
 | **Bank Service Metrics** | `http://127.0.0.1:9100/metrics` | Configured via `BANK_METRICS_PUBLISH` (default `127.0.0.1:9100`) |
 | **Grafana** | `http://127.0.0.1:3000` | `Saltation bank` & `Saltation security` dashboards, Loki, Prometheus |
