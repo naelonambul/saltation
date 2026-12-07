@@ -1,0 +1,15 @@
+destroy table inet saltation_classic
+table inet saltation_classic {
+  chain input {
+    type filter hook input priority -10; policy accept;
+{% if 'classic_kafka' in group_names %}
+    ip saddr { {{ (classic_bank_addresses + classic_data_addresses + classic_kafka_addresses) | unique | join(', ') }} } ip daddr {{ classic_address }} tcp dport 9092 accept
+    ip saddr { {{ classic_kafka_addresses | join(', ') }} } ip daddr {{ classic_address }} tcp dport 9093 accept
+    tcp dport { 9092, 9093 } drop
+{% else %}
+    iifname "lo" accept
+    ip saddr { {{ classic_data_addresses | join(', ') }} } accept
+    tcp dport { 8020, 8030-8042, 8088, 9864-9870 } drop
+{% endif %}
+  }
+}

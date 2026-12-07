@@ -1,0 +1,163 @@
+{
+  "vms": {
+    "saltation-oracle": {
+      "image": "oraclelinux-8",
+      "processors": 4,
+      "memory_mb": 6144,
+      "disk_gb": 45,
+      "groups": [
+        "db",
+        "oracle"
+      ],
+      "ip": "192.0.2.171/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-mongo": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 2048,
+      "disk_gb": 30,
+      "groups": [
+        "db",
+        "mongo"
+      ],
+      "ip": "192.0.2.172/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-bank": {
+      "image": "ubuntu-24.04",
+      "processors": 4,
+      "memory_mb": 2048,
+      "disk_gb": 30,
+      "groups": [
+        "app",
+        "bank"
+      ],
+      "ip": "192.0.2.173/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-web": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 1024,
+      "disk_gb": 30,
+      "groups": [
+        "web"
+      ],
+      "ip": "192.0.2.174/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-gen": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 1536,
+      "disk_gb": 30,
+      "groups": [
+        "gen",
+        "generator"
+      ],
+      "ip": "192.0.2.175/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-kafka-1": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 1536,
+      "disk_gb": 30,
+      "groups": [
+        "classic_kafka"
+      ],
+      "ip": "192.0.2.176/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-kafka-2": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 1536,
+      "disk_gb": 30,
+      "groups": [
+        "classic_kafka"
+      ],
+      "ip": "192.0.2.177/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-kafka-3": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 1536,
+      "disk_gb": 30,
+      "groups": [
+        "classic_kafka"
+      ],
+      "ip": "192.0.2.178/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-data-1": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 3072,
+      "disk_gb": 40,
+      "groups": [
+        "classic_data",
+        "classic_primary"
+      ],
+      "ip": "192.0.2.179/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-data-2": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 2048,
+      "disk_gb": 40,
+      "groups": [
+        "classic_data"
+      ],
+      "ip": "192.0.2.180/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    },
+    "saltation-data-3": {
+      "image": "ubuntu-24.04",
+      "processors": 2,
+      "memory_mb": 2048,
+      "disk_gb": 40,
+      "groups": [
+        "classic_data"
+      ],
+      "ip": "192.0.2.181/24",
+      "gateway": "192.0.2.1",
+      "dns": [
+        "192.0.2.53"
+      ]
+    }
+  }
+}

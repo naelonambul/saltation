@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bootstrap=${1:?Kafka bootstrap servers}
+topics=(/opt/kafka/bin/kafka-topics.sh --bootstrap-server "$bootstrap")
+"${topics[@]}" --create --if-not-exists --topic bank_events --partitions 1 --replication-factor 3 \
+    --config min.insync.replicas=2 --config retention.ms=604800000 --config retention.bytes=2147483648
+description=$("${topics[@]}" --describe --topic bank_events)
+printf '%s\n' "$description"
+grep -Eq 'PartitionCount:[[:space:]]+1[[:space:]]+ReplicationFactor:[[:space:]]+3([[:space:]]|$)' <<<"$description"
+grep -Eq 'Partition:[[:space:]]+0[[:space:]]+Leader:[[:space:]]+[1-3]([[:space:]]|$)' <<<"$description"
+grep -Eq 'Isr:[[:space:]]+[1-3],[1-3],[1-3]([[:space:]]|$)' <<<"$description"
+for config in min.insync.replicas=2 retention.ms=604800000 retention.bytes=2147483648; do
+    grep -Fq "$config" <<<"$description"
+done
