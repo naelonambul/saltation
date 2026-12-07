@@ -1,1 +1,2 @@
-SELECT COUNT(*) FROM driver_parity_t
+SELECT   COUNT(*)
+FROM     driver_parity_t
