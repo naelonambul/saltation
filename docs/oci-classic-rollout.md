@@ -31,11 +31,18 @@ Run batch jobs during the maintenance window or while the load driver is idle. B
 "${dc[@]}" --profile bronze run --rm -T bronze --mode silver-security
 ```
 
-Bronze writes to Iceberg's Hadoop catalog (`lake`) and reports `BRONZE_SNAPSHOT_ID` in the YARN driver log (`SUCCEEDED`). Default checkpoints are `/saltation/checkpoints/bronze` (bank) and `/saltation/checkpoints/bronze_security` (security). Stop Hadoop/YARN before running Classic one-off `ml` (`0.40 vCPU / 1g`, `fds-baseline` or `ids-baseline` on exported Parquet; see `docs/dev-host.md`). Inspect a bank snapshot by substituting its numeric ID:
+Bronze writes to Iceberg's Hadoop catalog (`lake`) and reports `BRONZE_SNAPSHOT_ID` in the YARN driver log (`SUCCEEDED`). Default checkpoints are `/saltation/checkpoints/bronze` (bank) and `/saltation/checkpoints/bronze_security` (security). `--mode silver-security` merges into `lake.silver.security_alerts`, `lake.silver.security_connections`, and `lake.silver.security_features_1m`, printing a JSON publication manifest with `silver_snapshots["lake.silver.security_features_1m"]`.
+
+Inspect a **bank** Bronze snapshot (JSON Lines readback) by substituting its numeric ID:
 
 ```bash
 "${dc[@]}" --profile bronze run --rm -T bronze --snapshot-id "$snapshot" \
     --output "hdfs://namenode:8020/saltation/readback/$snapshot"
+```
+
+For `ids-baseline` training (which expects a local Security Silver Parquet directory rather than bank JSON Lines), record the `lake.silver.security_features_1m` snapshot ID from the `--mode silver-security` manifest, export `SELECT * FROM lake.silver.security_features_1m VERSION AS OF <snapshot_id>` as Parquet to HDFS and copy it locally (`hdfs dfs -get`) into `${INPUT}/ids`, and stage the matching labels JSON at `${INPUT}/labels.json`. Then stop Hadoop/YARN before running Classic one-off `ml` (`0.40 vCPU / 1g`: `ids-baseline --snapshot-id <snapshot_id>` or `fds-baseline`, which reads its snapshot ID from the bank export `manifest.json`; see [docs/dev-host.md](dev-host.md#classic-ml-baselines)):
+
+```bash
 "${dc[@]}" stop nodemanager resourcemanager datanode namenode
 ```
 
@@ -46,7 +53,7 @@ Iceberg handles byte-identical repeated events by ID. If malformed bytes halt in
 - `SALTATION_CLASSIC_PROJECT=saltation-classic-topology-01 scripts/dev/it-classic-topology.sh` starts a dedicated three-node profile. It checks Kafka KRaft replication, HDFS block replication, YARN registration, and recovery after one instance of each worker service stops. Reserve a new project name for each proof.
 - `SALTATION_IT_PROJECT=saltation-it-classic-proof-01 scripts/dev/it-oracle.sh classic-e2e` runs the isolated synthetic ledger fixture, Kafka outage, checkpoint resume, replay and exact snapshot comparison. The proof requires empty Kafka and HDFS volumes. Data and logs are separate from regular services.
 - Run `generator/tests/oci-default-qualification.sh preflight --classic PROJECT IMAGE@sha256:DIGEST FIRST_DATE EVIDENCE_DIR CONNECTOR` on the OCI host to check the pinned Rust generator image and private Classic Compose configuration. Use a fresh project named `saltation-rust-qualification-<suffix>`. Use `qualify --classic` with a new evidence directory for the 20,000-customer, nine-day run. It provisions the dedicated Kafka topic, audits effective resource limits, runs the generator acceptance checks, and reconciles Kafka and MongoDB event IDs. Use `verify EVIDENCE_DIR` to replay the evidence checks.
-- Run `scripts/dev/it-classic-transfer.sh PROJECT CONNECTOR BANK_REVISION DRIVER FIRST_DATE EVIDENCE_DIR` on the OCI host for the private Rust transfer qualification. Use a fresh `saltation-classic-transfer-<suffix>` project with the nine Classic services and no host port publications. The operator runs the fixed workload under its own effective quota, advances the isolated clock through daily close and captures ledger and Docker lifecycle evidence. See [the transfer driver instructions](../loadtest/README.md#private-oci-classic-qualification).
+- Run `scripts/dev/it-classic-transfer.sh PROJECT CONNECTOR BANK_REVISION DRIVER FIRST_DATE EVIDENCE_DIR` on the OCI host for the private Rust transfer qualification. Use a fresh `saltation-classic-transfer-<suffix>` project with the nine Classic services and no host port publications. The operator runs the fixed workload under its own effective quota, advances the isolated clock through daily close and captures ledger and Docker lifecycle evidence. See [the transfer driver instructions](../loadtest/README.md#private-oci-classic-run).
 - `python3 scripts/ops/check_compose_budget.py static --classic` checks candidate ceilings for server, generator, loadtest and Bronze phases. Run `python3 scripts/ops/check_compose_budget.py runtime --classic --project <project> --external-connector <name> --effective` on OCI to confirm effective cgroups. Include `--plan-driver bronze` to check the prospective batch with the storage services active. Do not run the baseline and classic deployment together on this host.
 
 CPU and RAM in `classic-limits.yml` are candidate ceilings for the capped OCI repeat. The sizing run kept the existing core ceilings and measured the new services without Compose ceilings. YARN held the highest sustained batch CPU demand. Kafka, the DataNode and the Spark submit container needed more memory than the initial smoke estimates suggested. The candidate uses the measured memory peaks with headroom and moves some CPU budget from observability to the batch and delivery services. The load driver received more CPU for its repeat after it hit its original cgroup quota during the sizing run. The capped repeat determines whether the CPU allotments can sustain the required load and batch behavior.

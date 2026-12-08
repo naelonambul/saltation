@@ -39,7 +39,7 @@
 - [Quick Start](#quick-start)
 - [Verification & Checks](#verification--checks)
 - [Delivery Roadmap](#delivery-roadmap)
-- [SDLC Control Plane](#sdlc-control-plane)
+- [Development workflow](#development-workflow)
 
 ---
 
@@ -51,7 +51,7 @@ Saltation is a self-contained banking server and synthetic traffic generator bui
 
 1. **Banking Server (`bank/`)**: A Rust API server following the [KFTC Open Banking v3.3.6](spec.md) user-institution specification and the Korean financial MyData bank-sector logical data model in **Oracle Database 19c Enterprise Edition**. It provides demand deposit accounts, transfers, payees, zero-interest term deposits and loans, debit card payments, authentication, and device/session tracking across three channels (mobile web API, simulated ATM, simulated card network) plus a read-only analyst admin API.
 2. **Synthetic Activity Generator (`generator/`)**: Uses an internal seeding interface and a simulated business clock to backfill activity over HTTP before switching to live traffic. The default workload targets 20,000 customers and 365 business days. The full-scale run is part of Stage 8. Customer personas (office worker, student, self-employed, elderly) run alongside fraud scenarios **A–G** and benign lookalikes. Ground-truth labels are written to an isolated database (`truth`) that the bank cannot access.
-3. **Structured Ledger & Event Stream**: Relational state lives in Oracle Database; business events (`saltation.log/1`) are delivered to MongoDB (`bank_logs`) through a transactional outbox; operational JSON logs (`app.log`) and Prometheus metrics feed Loki and Grafana.
+3. **Structured Ledger, Event Stream & Passive IDS**: Relational state lives in Oracle Database; business events (`saltation.log/1`) leave Oracle via a transactional outbox to MongoDB (`bank_logs`) and Apache Kafka (`bank_events`) for Spark/YARN Iceberg Bronze ingestion. On OCI Compose (`infra/compose/security.yml`), Alloy forwards passive Snort 3 alerts to Loki and Kafka (`security_events`), and connection flows to Kafka only, feeding Security Silver (`lake.silver.security_features_1m`) for offline ONNX training (`ml/`); pure-Rust ONNX scoring and FDS-IDS correlation live in the CI-verified `saltation-ids` library. Operational JSON logs (`app.log`) and Prometheus metrics feed Loki and Grafana.
 
 ---
 
@@ -90,11 +90,20 @@ flowchart LR
     MongoTruth[("MongoDB: truth\n(Ground-Truth Labels & Manifests)")]:::duneSand
   end
 
-  subgraph Obs["Observability Stack"]
-    Alloy["Grafana Alloy\n(job=bank + Snort alert split)"]:::duneBlue
+  subgraph Obs["Observability & Passive IDS"]
+    Snort["Passive Snort 3\n(OCI security.yml)"]:::duneBlue
+    Alloy["Grafana Alloy\n(job=bank + Snort split)"]:::duneBlue
     Loki[("Loki")]:::duneBlue
     Prom[("Prometheus")]:::duneBlue
     Grafana["Grafana :3000"]:::duneBlue
+  end
+
+  subgraph Classic["Classic Streaming, Lakehouse & Offline ML"]
+    Kafka["Apache Kafka (KRaft)\n(bank_events, security_events)"]:::duneSpice
+    Spark["Spark on YARN\n(Bronze & Security Silver)"]:::duneSpice
+    Iceberg[("HDFS / Apache Iceberg\n(Bronze & Security Silver)")]:::duneSand
+    ML["Offline ML (ml/)\n(fds-baseline, ids-baseline ONNX)"]:::duneDark
+    Detect["Real-Time FDS (detect/)\n(Planned: Stage 12)"]:::dunePlanned
   end
 
   Browser -->|HTTP in local profile| Web
@@ -107,9 +116,17 @@ flowchart LR
   PubL --> Oracle
   Oracle -->|Batches of 500| Relay
   Relay -->|Batch insert| MongoLogs
-  Core -->|JSON lines| Alloy --> Loki --> Grafana
+  Relay -->|Dual-sink publish| Kafka
+  Snort -->|Spool| Alloy
+  Core -->|JSON lines| Alloy
+  Alloy -->|app.log & Snort alerts| Loki --> Grafana
+  Alloy -->|security_events| Kafka
+  Kafka --> Spark --> Iceberg --> ML
+  Kafka -.->|Stage 12| Detect
   MetL --> Prom --> Grafana
 ```
+
+For full OCI ARM64 and native VMware x86-64 Classic topologies, see [`docs/architecture/classic-deployment.md`](docs/architecture/classic-deployment.md). Pure-Rust ONNX scoring and advisory FDS-IDS correlation are implemented in `bank/crates/saltation-ids` as a standalone library verified in CI (not yet linked into `bank` or a live `detect/` Kafka consumer).
 
 ### Listeners & Network Boundaries
 
@@ -260,19 +277,23 @@ saltation/
 │   ├── src/                   # Single-process `bank` binary composing bank-service + bank-core
 │   └── tests/                 # Contract, pool, SQL access-plan, and Oracle integration tests
 ├── generator/                 # Rust synthetic traffic, fraud (A-G), and MyData (M1-M4) generator
+├── loadtest/                  # Rust transfer load driver (N-1..N-3) & Oracle N-5 ledger verifier
 ├── pipelines/                 # Classic Spark/YARN DataFrame Bronze & Silver jobs (bank + security)
 ├── ml/                        # Offline Parquet-to-ONNX RandomForest baselines (fds-baseline, ids-baseline)
 ├── web/                       # TypeScript + React workspace (pnpm: apps/mobile, packages/api-client)
 ├── infra/                     # Container and runtime configuration
-│   ├── compose/               # Compose stack (classic.yml + security.yml)
+│   ├── compose/               # Compose stack (classic.yml, classic-three.yml, security.yml)
+│   ├── kafka/                 # Kafka KRaft topic & broker scripts
+│   ├── hadoop/                # HDFS, YARN, Spark/Iceberg submit & Ivy config
+│   ├── cloudflare/            # Cloudflare Tunnel & Workers (`sal-api.js`)
 │   ├── security/              # Snort 3 passive NIDS config (`snort.lua`, `rules/local.rules`)
-│   ├── oracle/                # Oracle 19c EE (19.19) image build, setup SQL, smoke scripts
+│   ├── oracle/                # Oracle 19c EE (19.19) ARM64 image build, setup SQL, smoke scripts
 │   ├── mongo/                 # MongoDB init scripts (bank_logs and truth users)
 │   ├── nginx/                 # Static SPA server config
-│   ├── lab/                   # Native x86-64 VMware + Ansible playbooks
+│   ├── lab/                   # Native x86-64 VMware + Ansible playbooks (core + Classic 3-node)
 │   └── observability/         # Alloy v1.10.1 (bank + Snort split), Loki, Prometheus, Grafana dashboards
-├── scripts/                   # Repository policy, ops checks, CI runners
-├── docs/                      # Reference docs (dev-host.md, oci-classic-rollout.md, host-setup.md)
+├── scripts/                   # Repository policy, SQL formatter (`sql_fmt.py`), ops checks, CI runners
+├── docs/                      # Reference docs (architecture/classic-deployment.md, dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # Product baseline: problem, outcomes, constraints, success criteria
 ├── spec.md                    # Product baseline: functional & non-functional specification
 └── DECISIONS.md                # Material product and architecture decisions
@@ -337,7 +358,7 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 
 For an API-first walkthrough from a fresh clone, see the [agent testing guide](docs/agent-testing.md).
 
-Run the native commands listed in the [repository workflow](.github/workflows/repository.yml). When the trusted base classifies a change as documentation-only, CI omits the product checks and still runs text policy, the Python comment ratchet, repository tests, Rust boundary checks, and Oracle disclosure checks.
+Run the native commands listed in the [repository workflow](.github/workflows/repository.yml). When the trusted base (`scripts/oracle_pr_route.py`) classifies a change as documentation-only — limited to qualifying files under `docs/` (edits to root or component `README` files outside `docs/` still run the full route) — CI omits the product checks and still runs text policy, the Python comment ratchet, repository tests, Rust boundary checks, and Oracle disclosure checks.
 
 To run an individual integration suite against the reusable `saltation-it` test database:
 
@@ -365,7 +386,7 @@ Delivery follows the stages in [`spec.md` § Delivery](spec.md). **Stages 1–6 
 | **—** | **Driver & Oracle Tuning** | Pure-Rust `oracledb` driver & FIFO session pool (`#13`), KST browser dates (`#12`), test speedups (`#14`, `#21`), Oracle SQL/index tuning (`#15`, `#17`, `#22`) | **Merged** |
 | **—** | **MyData, IDS Pipeline & MLOps Simplification** | MyData Tier 1/2 domains & M1–M4 scenarios (`#110`–`#121`); Snort 3 passive IDS + Classic Spark/YARN Bronze/Silver + `saltation-ids` ONNX scorer (`#135`–`#136`); retired optional Rust platform, collapsed internal `bank-core` HTTP RPC into single-process modular monolith, and simplified `generator`/`loadtest` (`#137`–`#139`) | **Merged** |
 | **7** | **Web UI** | Remaining F-38 mobile screens (password reset, payees, recipient inquiry in transfer flow, products, term deposits, loans) and the F-39 analyst admin web app | **Up Next** |
-| **8** | **Operations** | Cloudflare Tunnel exposure & negative tests, Grafana dashboards, retention, N-1..N-3 load tests, 365-day backfill + 24-hour live run | **Planned** |
+| **8** | **Operations** | Tooling shipped: Cloudflare Workers (`infra/cloudflare/workers/`), negative-test & retention scripts, Grafana dashboards, Rust `loadtest` driver. Pending acceptance: production Tunnel deployment, capped N-1..N-3 qualification, 365-day backfill + 24-hour live run | **Tooling Merged; Acceptance Pending** |
 
 ---
 

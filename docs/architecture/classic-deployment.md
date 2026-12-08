@@ -9,12 +9,12 @@ flowchart LR
     relay --> mongo["MongoDB bank_logs"]
     relay --> kafka["Kafka bank_events"]
     kafka --> bronze["Bronze ingestion<br/>Spark on YARN"]
-    kafka --> detect["Real-time detection<br/>Rust consumer"]
+    kafka -. "planned (Stage 12)" .-> detect["Real-time detection<br/>Rust consumer (planned)"]
     bronze --> warehouse["HDFS<br/>Iceberg Bronze warehouse"]
     bronze --> checkpoint["HDFS<br/>Durable Kafka offset checkpoint"]
 ```
 
-The relay removes an outbox row after both sinks acknowledge delivery. Bronze resumes from its durable Kafka offsets and deduplicates replay by event ID. Real-time detection consumes the stream independently. [Product specification](../../spec.md#streaming-lakehouse-and-fdsmlops-architecture-stages-912)
+The relay removes an outbox row after both sinks acknowledge delivery. Bronze resumes from its durable Kafka offsets and deduplicates replay by event ID. Real-time streaming detection (`detect/`) is planned Stage 12 work; pure-Rust ONNX advisory scoring and FDS-IDS correlation currently ship as the CI-verified `saltation-ids` library. [Product specification](../../spec.md#streaming-lakehouse-and-fdsmlops-architecture-stages-912)
 
 ## ARM64 on OCI
 
@@ -23,9 +23,12 @@ flowchart TB
     subgraph oci["Single OCI ARM64 host"]
         subgraph network["Private Compose network"]
             bank["Rust Bank"] --> kafka["Single Kafka broker<br/>and KRaft controller"]
+            snort["Passive Snort 3<br/>(optional security.yml)"] --> alloy["Alloy v1.10.1"]
+            alloy -->|"alerts"| loki["Loki / Grafana"]
+            alloy -->|"security_events"| kafka
 
             subgraph batch["On-demand batch services"]
-                submit["Spark Bronze submitter"] --> rm["YARN ResourceManager"]
+                submit["Spark Bronze / Security Silver"] --> rm["YARN ResourceManager"]
                 rm --> nm["YARN NodeManager<br/>Spark containers"]
                 nm --> nn["HDFS NameNode"]
                 nm --> dn["HDFS DataNode"]
@@ -40,7 +43,7 @@ flowchart TB
     end
 ```
 
-Bank and Kafka serve the online workload. HDFS and YARN come up for batch processing and keep their state in named volumes across container restarts. The separate `classic-three.yml` overlay tests replication and service recovery on one host. [OCI Classic runbook](../oci-classic-rollout.md)
+Bank and Kafka serve the online workload. With the optional `infra/compose/security.yml` overlay, passive Snort 3 writes per-run spools that Alloy forwards to Loki (alerts) and Kafka `security_events` (alerts and `conn` flows), which Spark ingests into Bronze and Security Silver (`lake.silver.security_features_1m`) for offline `ml` ONNX training. HDFS and YARN come up for batch processing and keep their state in named volumes across container restarts. The separate `classic-three.yml` overlay tests replication and service recovery on one host. [OCI Classic runbook](../oci-classic-rollout.md)
 
 ## x86-64 on VMware
 
@@ -68,6 +71,6 @@ flowchart TB
     end
 ```
 
-The Bank VM and the six Classic VMs share the Windows host and physical SSD. The Classic tier comprises three Kafka VMs and three HDFS/YARN VMs. [Bank VM inventory](../../infra/lab/vms.tfvars.example.json)
+The Bank VM and the six Classic VMs share the Windows host and physical SSD. The Classic tier comprises three Kafka VMs and three HDFS/YARN VMs and currently covers the bank-event Bronze pipeline (`bank_events` → Iceberg); passive Snort/Alloy security ingestion and Security Silver run on OCI Compose. [Bank VM inventory](../../infra/lab/vms.tfvars.example.json)
 
 Each data VM pairs a DataNode with a YARN NodeManager so a Spark executor can read a replica from the same guest. `data-1` hosts both single-instance masters. The lab verified recovery from a broker or non-primary data VM outage and observed local HDFS reads during a Bronze snapshot scan.

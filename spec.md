@@ -212,7 +212,7 @@ Each feature folder holds its router/handlers or Core operations, rules, reposit
 
 - Inside each app: `app` → `features` → `shared`, one way only. A feature never imports another feature; shared needs move to `shared`. `shared` never imports `features`. Cross-feature effects go through `shared` (ledger, outbox, rollover registry).
 - `web` and `generator` use the bank only through `contracts/` interfaces. The generator reads and writes only the `truth` database; it never connects to Oracle or `bank_logs`. The bank never reads or writes `truth`.
-- **Where new features go:** a new banking capability belongs under `bank/crates/service/src/features/<capability>/` (public handlers), `bank/crates/core/src/features/<capability>/` (ledger/Core operations), and `bank/crates/common/` (shared wire contracts), with its interface first added to `contracts/`; a new screen is a new folder under the app's `src/features/`. Real-time detection is a top-level Rust module (`detect/`) consuming canonical `saltation.log/1` events from Apache Kafka (and read-only Oracle views where needed) without importing `bank` or ever reading `truth`. Offline medallion data modeling lives in a top-level module (`pipelines/`) running Spark on YARN against the Apache Iceberg lakehouse and reading operational/`truth` stores read-only, while offline ML training, ONNX export, and model archival live in a separate top-level module (`ml/`) consuming `ai_ready` Iceberg snapshots in its own container/environment.
+- **Where new features go:** a new banking capability belongs under `bank/crates/service/src/features/<capability>/` (public handlers), `bank/crates/core/src/features/<capability>/` (ledger/Core operations), and `bank/crates/common/` (shared wire contracts), with its interface first added to `contracts/`; a new screen is a new folder under the app's `src/features/`. Planned Stage 12 real-time detection will be a top-level Rust module (`detect/`) consuming canonical `saltation.log/1` events from Apache Kafka (and read-only Oracle views where needed) without importing `bank` or ever reading `truth`; advisory ONNX scoring and FDS-IDS correlation currently live in the standalone `bank/crates/saltation-ids` library. Offline medallion data modeling lives in a top-level module (`pipelines/`) running Spark on YARN against the Apache Iceberg lakehouse and reading operational/`truth` stores read-only, while offline ML training, ONNX export, and model archival live in a separate top-level module (`ml/`) consuming Iceberg snapshots in its own container/environment.
 
 ### Streaming, lakehouse, and FDS/MLOps architecture (Stages 9–12)
 
@@ -224,7 +224,8 @@ Both environments use the same streaming, lakehouse, and compute contracts. OCI 
 | Distributed storage | Apache Hadoop HDFS | Persists Iceberg files and ingestion checkpoints. Replication and placement follow the deployment topology. |
 | Lakehouse catalog | Apache Iceberg catalog for the HDFS warehouse | Commits snapshots atomically and exposes the same table identities and snapshots to ingestion, Spark, and ML. |
 | Distributed compute | Apache Spark on Hadoop YARN | Runs PySpark and Spark SQL using YARN ResourceManager and NodeManager. On-demand medallion jobs run during the F-27a maintenance window or while the load drivers are idle. |
-| Real-time FDS (`detect/`) | Rust Kafka consumer with `ort` (ONNX Runtime) | Reads the live stream asynchronously, performs rule and model inference, and writes alerts and Prometheus metrics. |
+| Passive IDS & advisory scoring | Snort 3 + Alloy (`security.yml`), Security Silver, `saltation-ids` crate | Captures passive network alerts/flows into Kafka `security_events`, aggregates 1-minute Silver features for offline `ids-baseline` ONNX training, and provides pure-Rust ONNX scoring and FDS-IDS correlation (CI-verified library). |
+| Real-time FDS (`detect/`, planned Stage 12) | Planned Rust Kafka consumer with ONNX inference | Will read the live stream asynchronously, perform rule and model inference, and write alerts and Prometheus metrics (not yet deployed). |
 | Auxiliary stores and archives | MongoDB for isolated truth and alerts, with OCI Autonomous JSON DB subject to compatibility verification. HDFS or local archive on x86-64 and optional OCI Object Storage on OCI. | Holds isolated operational data, versioned ONNX artifacts, and curated snapshot backups. |
 
 - **Database vs. columnar boundary:** The Oracle ledger, real-time alerts, and isolated ground truth stay in databases. Medallion tables, the Kimball star schema, and ML training datasets live in Iceberg on HDFS. Real-time inference consumes Kafka directly.
@@ -238,13 +239,14 @@ Both environments use the same streaming, lakehouse, and compute contracts. OCI 
 ### Runtime topology
 
 ```text
-browser ─HTTPS─▶ Cloudflare (TLS, Workers VPC) ─tunnel─▶ nginx: mobile web, admin web (static only)
+browser ─HTTPS─▶ Cloudflare (TLS, Workers VPC) ─tunnel─▶ nginx: mobile web (static; admin SPA deferred)
 business clients ─HTTPS─▶ Cloudflare ─tunnel─▶ bank:8080 (business routes; /internal/** denied)
 generator ─HTTP─▶ bank:8080 (business and protected control routes)
 bank (bank-service ─in-process CoreOps─▶ bank-core) ─▶ Oracle (structured data, outbox) ─ relay ─▶ MongoDB bank_logs
-                                                                                        └ relay ─▶ Kafka ─▶ Bronze ingestion ─▶ Iceberg on HDFS
-                                                                                                       └──▶ Rust detect/ (planned Stage 12)
-Spark on YARN ─▶ Iceberg medallion and AI-ready snapshots ─▶ ML/ONNX
+                                                                                        └ relay ─▶ Kafka (bank_events) ─▶ Bronze ingestion ─▶ Iceberg on HDFS
+                                                                                                                       └──▶ Rust detect/ (planned Stage 12)
+Snort 3 (OCI security.yml) ─▶ Alloy ─▶ Loki (alerts) & Kafka (security_events) ─▶ Spark Bronze/Silver ─▶ Iceberg ─▶ offline ml/ ONNX
+Spark on YARN ─▶ Iceberg medallion and AI-ready snapshots ─▶ ML/ONNX (scored offline / via saltation-ids library)
 bank ─ app.log ─▶ Alloy ─▶ Loki ─▶ Grafana;  bank:9100 ─▶ Prometheus ─▶ Grafana
 generator ─▶ MongoDB truth database (same instance, separate user)
 ```
@@ -423,7 +425,7 @@ No ObjectId, BSON Date or Decimal128 in the envelope or payload; `_id` equals `e
 
 ### Dependencies
 
-Rust (axum, tokio, Oracle's pure-Rust `oracledb` driver, which needs no Oracle Client libraries, the MongoDB Rust driver, an Argon2 library, a Prometheus exporter), Oracle Database 19c EE (owner-built image), MongoDB, Node.js and pnpm, React and TypeScript, Python 3 with httpx and asyncio, nginx, Cloudflare Tunnel with Cloudflare Workers VPC and Cloudflare Access, Grafana Alloy, Loki, Prometheus, Grafana, Apache Kafka, Apache Hadoop (HDFS and YARN), Apache Spark, and Apache Iceberg.
+Rust (axum, tokio, Oracle's pure-Rust `oracledb` driver, which needs no Oracle Client libraries, the MongoDB Rust driver, an Argon2 library, a Prometheus exporter), Oracle Database 19c EE (owner-built image), MongoDB, Node.js and pnpm, React and TypeScript, Python 3 (PySpark for `pipelines/`, scikit-learn/skl2onnx/pyarrow for offline `ml/`, and stdlib ops/policy/SQL scripts), nginx, Cloudflare Tunnel with Cloudflare Workers VPC and Cloudflare Access, Snort 3, Grafana Alloy, Loki, Prometheus, Grafana, Apache Kafka, Apache Hadoop (HDFS and YARN), Apache Spark, and Apache Iceberg.
 
 ## Security, privacy, and policy constraints
 
