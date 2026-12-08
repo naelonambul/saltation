@@ -6,7 +6,7 @@
 
 **실시간 이상거래 탐지(FDS) 및 MLOps 파이프라인을 위한 오픈뱅킹 규격 시뮬레이션 은행 서버 & 합성 사기 데이터 생성기**
 
-[English](README.md) | **한국어**
+[English](README.md) | **한국어** · [아키텍처 의사결정 기록](DECISIONS.ko.md)
 
 <br />
 
@@ -52,6 +52,8 @@ Saltation은 실시간 금융 이상거래 탐지(FDS) MLOps 파이프라인의 
 1. **은행 서버 (`bank/`)**: [금융결제원 오픈뱅킹공동업무 이용기관 API 명세서 v3.3.6](spec.md)과 금융 마이데이터(MyData) 은행권 논리 데이터 모델을 기반으로 **Oracle Database 19c Enterprise Edition**를 사용하는 Rust API 서버입니다. 입출금 계좌, 이체, 수취인, 무이자 정기예금 및 대출, 체크카드 결제, 인증, 기기/세션 추적을 3개 채널(모바일 웹 API, 시뮬레이션 ATM, 시뮬레이션 카드망)과 분석가용 읽기 전용 어드민 API로 제공합니다.
 2. **합성 활동 생성기 (`generator/`)**: 내부 시딩 인터페이스와 시뮬레이션 영업일 시계를 사용해 HTTP로 과거 이력(백필)을 생성한 뒤 실시간 모드로 전환합니다. 기본 목표는 고객 20,000명과 365영업일이며, 전체 규모의 실행 검증은 Stage 8에 포함됩니다. 일반 고객 페르소나(직장인, 학생, 자영업자, 고령층)와 사기 시나리오 **A~G**, 정상 유사 거래(Lookalikes)를 함께 구동하며, 정답 라벨은 은행 서버가 접근할 수 없는 별도 데이터베이스(`truth`)에 기록합니다.
 3. **정형 원장, 이벤트 스트림 및 패시브 IDS**: 관계형 원장 데이터는 Oracle Database에 저장하고, 비즈니스 이벤트(`saltation.log/1`)는 트랜잭셔널 아웃박스를 통해 MongoDB(`bank_logs`)와 Apache Kafka(`bank_events`)로 이중 전달해 Spark/YARN Iceberg Bronze로 적재합니다. OCI Compose(`infra/compose/security.yml`)에서는 Alloy가 패시브 Snort 3 경보를 Loki와 Kafka(`security_events`)로, 연결 흐름은 Kafka로만 전달해 Security Silver(`lake.silver.security_features_1m`)와 오프라인 ONNX 학습(`ml/`)에 연결하며, 순수 Rust ONNX 스코어러 및 FDS-IDS 상관분석은 CI로 검증되는 `saltation-ids` 라이브러리에 구현되어 있습니다. 운영 JSON 로그(`app.log`)와 Prometheus 메트릭은 Loki와 Grafana로 수집합니다.
+
+> 프로젝트 전반의 주요 아키텍처·드라이버·스트리밍/레이크하우스·IDS·운영 선택의 배경과 이력은 [아키텍처 의사결정 기록](DECISIONS.ko.md)([English](DECISIONS.md))에 정리되어 있습니다.
 
 ---
 
@@ -296,7 +298,8 @@ saltation/
 ├── docs/                      # 참고 문서 (architecture/classic-deployment.md, dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # 제품 베이스라인: 문제 정의, 목표, 제약 조건, 성공 기준
 ├── spec.md                    # 제품 베이스라인: 기능 및 비기능 요구사항 명세
-└── DECISIONS.md                # 주요 제품 및 아키텍처 결정
+├── DECISIONS.md               # 주요 제품 및 아키텍처 결정 (영문)
+└── DECISIONS.ko.md            # 주요 제품 및 아키텍처 결정 (국문)
 ```
 
 ---
@@ -392,7 +395,7 @@ scripts/dev/it-oracle.sh e2e
 
 ## 개발 워크플로우
 
-오너와 변경 범위 및 검증 계획을 합의합니다. 제품 요구사항이 바뀌면 루트의 [intent.md](intent.md)와 [spec.md](spec.md)를 갱신하고, 주요 결정은 [DECISIONS.md](DECISIONS.md)에 기록합니다. PR에 검증 근거와 롤백 절차를 남깁니다. CI의 `summary` 통과 후 오너가 검토하고 스쿼시 머지합니다. [작업 지침](AGENTS.md)과 [리뷰 정책](REVIEW.md)을 따릅니다.
+오너와 변경 범위 및 검증 계획을 합의합니다. 제품 요구사항이 바뀌면 루트의 [intent.md](intent.md)와 [spec.md](spec.md)를 갱신하고, 주요 결정은 [DECISIONS.md](DECISIONS.md)([한국어](DECISIONS.ko.md))에 기록합니다. PR에 검증 근거와 롤백 절차를 남깁니다. CI의 `summary` 통과 후 오너가 검토하고 스쿼시 머지합니다. [작업 지침](AGENTS.md)과 [리뷰 정책](REVIEW.md)을 따릅니다.
 
 ---
 

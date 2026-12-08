@@ -6,7 +6,7 @@
 
 **Simulated Korean Open-Banking server and synthetic fraud generator for real-time FDS & MLOps pipelines.**
 
-**English** | [한국어](README.ko.md)
+**English** | [한국어](README.ko.md) · [Architecture Decisions](DECISIONS.md)
 
 <br />
 
@@ -52,6 +52,8 @@ Saltation is a self-contained banking server and synthetic traffic generator bui
 1. **Banking Server (`bank/`)**: A Rust API server following the [KFTC Open Banking v3.3.6](spec.md) user-institution specification and the Korean financial MyData bank-sector logical data model in **Oracle Database 19c Enterprise Edition**. It provides demand deposit accounts, transfers, payees, zero-interest term deposits and loans, debit card payments, authentication, and device/session tracking across three channels (mobile web API, simulated ATM, simulated card network) plus a read-only analyst admin API.
 2. **Synthetic Activity Generator (`generator/`)**: Uses an internal seeding interface and a simulated business clock to backfill activity over HTTP before switching to live traffic. The default workload targets 20,000 customers and 365 business days. The full-scale run is part of Stage 8. Customer personas (office worker, student, self-employed, elderly) run alongside fraud scenarios **A–G** and benign lookalikes. Ground-truth labels are written to an isolated database (`truth`) that the bank cannot access.
 3. **Structured Ledger, Event Stream & Passive IDS**: Relational state lives in Oracle Database; business events (`saltation.log/1`) leave Oracle via a transactional outbox to MongoDB (`bank_logs`) and Apache Kafka (`bank_events`) for Spark/YARN Iceberg Bronze ingestion. On OCI Compose (`infra/compose/security.yml`), Alloy forwards passive Snort 3 alerts to Loki and Kafka (`security_events`), and connection flows to Kafka only, feeding Security Silver (`lake.silver.security_features_1m`) for offline ONNX training (`ml/`); pure-Rust ONNX scoring and FDS-IDS correlation live in the CI-verified `saltation-ids` library. Operational JSON logs (`app.log`) and Prometheus metrics feed Loki and Grafana.
+
+> For the rationale behind major architecture, driver, streaming/lakehouse, IDS, and operational choices across the project's history, see the [Decision Ledger](DECISIONS.md) ([한국어](DECISIONS.ko.md)).
 
 ---
 
@@ -296,7 +298,7 @@ saltation/
 ├── docs/                      # Reference docs (architecture/classic-deployment.md, dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # Product baseline: problem, outcomes, constraints, success criteria
 ├── spec.md                    # Product baseline: functional & non-functional specification
-└── DECISIONS.md                # Material product and architecture decisions
+└── DECISIONS.md               # Material product and architecture decisions (Korean: DECISIONS.ko.md)
 ```
 
 ---
