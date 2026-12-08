@@ -7,3 +7,20 @@ It is not the active SDLC authority.
 When documentation conflicts with the human owner's explicit decision, `AGENTS.md`, the root baseline, or an approved change packet, stop and surface the conflict rather than treating `docs/` as an override.
 
 Create subdirectories such as `architecture/`, `decisions/`, `research/`, or `history/` only when the project has real content for them.
+
+## Guides in `docs/`
+
+- [Classic deployment architecture](architecture/classic-deployment.md) — OCI ARM64 single-host and Windows VMware x86-64 Classic topologies
+- [Development host](dev-host.md) — local Mac/Colima application setup, Classic ML baselines, and CI check commands
+- [OCI Classic rollout](oci-classic-rollout.md) — OCI Compose overlays (`classic`, `security`), Spark/Iceberg batch phases, and qualification evidence
+- [Host setup](host-setup.md) — GitHub Actions self-hosted runner and OCI host provisioning
+- [Agent testing](agent-testing.md) — agent verification and test workflow guidance
+
+## Component & Infrastructure Runbooks
+
+- [Oracle 19c EE image](../infra/oracle/README.md) — ARM64 container build and DB setup
+- [VMware x86-64 lab](../infra/lab/README.md) — Terraform + Ansible native lab (including 3-node Kafka and HDFS/YARN)
+- [Cloudflare edge](../infra/cloudflare/README.md) — Tunnel and Workers configuration
+- [Synthetic generator](../generator/README.md) — customer seeding, simulation, and qualification
+- [Loadtest driver](../loadtest/README.md) — transfer load driver and OCI Classic run instructions
+- [Oracle tuning scripts](../scripts/dev/oracle-tune/README.md) — read-only SQL/index diagnostic toolkit

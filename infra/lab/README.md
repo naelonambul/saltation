@@ -120,8 +120,9 @@ Run the Classic playbooks after Steps 1–4 with one shared 22-character Kafka c
 
 - `classic.yml` installs and starts the three Kafka KRaft brokers (`bank_events` topic) and three HDFS/YARN data nodes, validating existing DataNode storage before NameNode formatting.
 - `classic-bank.yml` sets `KAFKA_BOOTSTRAP_SERVERS` in `/etc/saltation-bank.env` and restarts the single `saltation-bank.service` when the environment changes (otherwise ensures it is started).
-- `classic-bronze.yml` installs the shared Spark/Iceberg Bronze runner (`pipelines/saltation_pipelines/bronze_yarn.py` and `infra/hadoop/ivy.xml`) on `classic_primary`.
+- `classic-bronze.yml` installs the shared Spark/Iceberg bank-event Bronze runner (`pipelines/saltation_pipelines/bronze_yarn.py` and `infra/hadoop/ivy.xml`) on `classic_primary`.
 - `classic-check-storage.yml` writes Kafka/HDFS markers in `before` and reads them back in `after` with the same `classic_run_id`; `classic-check-bronze.yml` runs Bronze checkpoint/reconciliation phases (`ingest`, `resume`, `replay`, `export`, `reconcile`) across MongoDB, Kafka, and Iceberg.
+- Scope boundary: the native VMware Classic playbooks currently cover the bank-event Bronze pipeline (`bank_events` → Iceberg). The passive Snort 3 / Alloy security overlay (`infra/compose/security.yml`) and Security Silver publication (`silver_security.py`) are deployed on OCI Compose (see [docs/oci-classic-rollout.md](../../docs/oci-classic-rollout.md)).
 
 Stop writers and Spark/YARN compute jobs before shutting down Kafka (`saltation-data-2/3` → `saltation-data-1` → `saltation-kafka-1..3`). Check `Result`, `ExecMainStatus`, and the journal on each broker even if VMware reports power off. On restart, verify the existing cluster ID, quorum, in-sync replicas, and produce/consume before admitting writers.
 

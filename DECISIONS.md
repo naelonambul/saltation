@@ -6,7 +6,7 @@ Use Classic as the OCI ARM64 MLOps deployment so it has one supported pipeline a
 
 ## 2026-12-06 — Add passive IDS and ONNX scoring
 
-Use Snort 3 as a passive IDS and carry its events through the Classic Spark/YARN Bronze and Silver pipeline. Use the Rust `saltation-ids` ONNX scorer for decisions from the trained model. This gives the bank a security data path without putting the detector inline. [PR #135](https://github.com/naelonambul/saltation/pull/135), [PR #136](https://github.com/naelonambul/saltation/pull/136)
+Use Snort 3 as a passive IDS and carry its events through the Classic Spark/YARN Bronze and Silver pipeline. Use the Rust `saltation-ids` ONNX scorer for decisions from the trained model. This gives the bank a security data path without putting the detector inline. Status: Snort 3, Alloy, Security Silver, and offline `ids-baseline` training are wired for OCI Compose, and `saltation-ids` is delivered as a pure-Rust library verified in CI; live Kafka consumer integration (`detect/`) remains planned Stage 12 work. [PR #135](https://github.com/naelonambul/saltation/pull/135), [PR #136](https://github.com/naelonambul/saltation/pull/136)
 
 ## 2026-12-06 — Retire the optional Rust platform
 

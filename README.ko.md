@@ -39,7 +39,7 @@
 - [빠른 시작](#빠른-시작)
 - [검증 및 체크](#검증-및-체크)
 - [단계별 구현 로드맵](#단계별-구현-로드맵)
-- [SDLC 컨트롤 플레인](#sdlc-컨트롤-플레인)
+- [개발 워크플로우](#개발-워크플로우)
 
 ---
 
@@ -51,7 +51,7 @@ Saltation은 실시간 금융 이상거래 탐지(FDS) MLOps 파이프라인의 
 
 1. **은행 서버 (`bank/`)**: [금융결제원 오픈뱅킹공동업무 이용기관 API 명세서 v3.3.6](spec.md)과 금융 마이데이터(MyData) 은행권 논리 데이터 모델을 기반으로 **Oracle Database 19c Enterprise Edition**를 사용하는 Rust API 서버입니다. 입출금 계좌, 이체, 수취인, 무이자 정기예금 및 대출, 체크카드 결제, 인증, 기기/세션 추적을 3개 채널(모바일 웹 API, 시뮬레이션 ATM, 시뮬레이션 카드망)과 분석가용 읽기 전용 어드민 API로 제공합니다.
 2. **합성 활동 생성기 (`generator/`)**: 내부 시딩 인터페이스와 시뮬레이션 영업일 시계를 사용해 HTTP로 과거 이력(백필)을 생성한 뒤 실시간 모드로 전환합니다. 기본 목표는 고객 20,000명과 365영업일이며, 전체 규모의 실행 검증은 Stage 8에 포함됩니다. 일반 고객 페르소나(직장인, 학생, 자영업자, 고령층)와 사기 시나리오 **A~G**, 정상 유사 거래(Lookalikes)를 함께 구동하며, 정답 라벨은 은행 서버가 접근할 수 없는 별도 데이터베이스(`truth`)에 기록합니다.
-3. **정형 원장 및 비정형 이벤트 스트림**: 관계형 원장 데이터는 Oracle Database에 저장하고, 비즈니스 이벤트(`saltation.log/1`)는 트랜잭셔널 아웃박스를 통해 MongoDB(`bank_logs`)로 전달하며, 운영 JSON 로그(`app.log`)와 Prometheus 메트릭은 Loki와 Grafana로 수집합니다.
+3. **정형 원장, 이벤트 스트림 및 패시브 IDS**: 관계형 원장 데이터는 Oracle Database에 저장하고, 비즈니스 이벤트(`saltation.log/1`)는 트랜잭셔널 아웃박스를 통해 MongoDB(`bank_logs`)와 Apache Kafka(`bank_events`)로 이중 전달해 Spark/YARN Iceberg Bronze로 적재합니다. OCI Compose(`infra/compose/security.yml`)에서는 Alloy가 패시브 Snort 3 경보를 Loki와 Kafka(`security_events`)로, 연결 흐름은 Kafka로만 전달해 Security Silver(`lake.silver.security_features_1m`)와 오프라인 ONNX 학습(`ml/`)에 연결하며, 순수 Rust ONNX 스코어러 및 FDS-IDS 상관분석은 CI로 검증되는 `saltation-ids` 라이브러리에 구현되어 있습니다. 운영 JSON 로그(`app.log`)와 Prometheus 메트릭은 Loki와 Grafana로 수집합니다.
 
 ---
 
@@ -90,11 +90,20 @@ flowchart LR
     MongoTruth[("MongoDB: truth\n(정답 라벨 & 실행 매니페스트)")]:::duneSand
   end
 
-  subgraph Obs["관측 스택 (Observability)"]
-    Alloy["Grafana Alloy\n(job=bank + Snort 경보 분기)"]:::duneBlue
+  subgraph Obs["관측 스택 및 패시브 IDS"]
+    Snort["패시브 Snort 3\n(OCI security.yml)"]:::duneBlue
+    Alloy["Grafana Alloy\n(job=bank + Snort 분기)"]:::duneBlue
     Loki[("Loki")]:::duneBlue
     Prom[("Prometheus")]:::duneBlue
     Grafana["Grafana :3000"]:::duneBlue
+  end
+
+  subgraph Classic["Classic 스트리밍, 레이크하우스 및 오프라인 ML"]
+    Kafka["Apache Kafka (KRaft)\n(bank_events, security_events)"]:::duneSpice
+    Spark["Spark on YARN\n(Bronze & Security Silver)"]:::duneSpice
+    Iceberg[("HDFS / Apache Iceberg\n(Bronze & Security Silver)")]:::duneSand
+    ML["오프라인 ML (ml/)\n(fds-baseline, ids-baseline ONNX)"]:::duneDark
+    Detect["실시간 FDS (detect/)\n(예정: Stage 12)"]:::dunePlanned
   end
 
   Browser -->|local 프로파일 HTTP| Web
@@ -107,9 +116,17 @@ flowchart LR
   PubL --> Oracle
   Oracle -->|500건 단위 배치| Relay
   Relay -->|배치 삽입| MongoLogs
-  Core -->|JSON 라인 로그| Alloy --> Loki --> Grafana
+  Relay -->|이중 싱크 발행| Kafka
+  Snort -->|스풀| Alloy
+  Core -->|JSON 라인 로그| Alloy
+  Alloy -->|app.log 및 Snort 경보| Loki --> Grafana
+  Alloy -->|security_events| Kafka
+  Kafka --> Spark --> Iceberg --> ML
+  Kafka -.->|Stage 12| Detect
   MetL --> Prom --> Grafana
 ```
+
+OCI ARM64 및 네이티브 VMware x86-64 Classic 토폴로지 상세는 [`docs/architecture/classic-deployment.md`](docs/architecture/classic-deployment.md)를 참고하세요. 순수 Rust ONNX 스코어러와 권고형 FDS-IDS 상관분석은 CI로 검증되는 독립 라이브러리(`bank/crates/saltation-ids`)로 구현되어 있으며, 아직 `bank` 바이너리나 실시간 `detect/` Kafka 컨슈머에는 연결되지 않았습니다.
 
 ### 리스너 및 네트워크 경계
 
@@ -177,6 +194,8 @@ sequenceDiagram
   - 어댑터가 자체 세션 풀을 관리하여 각 세션을 `+09:00`(KST)으로 초기화하고, 대기 요청에 도착 순서(FIFO)대로 세션을 할당하며, 획득 타임아웃 초과 시 재시도 가능한 `503` 응답을 반환합니다.
 - **타입화된 MyData 읽기 모델 및 스냅샷 격리** ([`bank/crates/service/src/features/mydata/`](bank/crates/service/src/features/mydata)):
   - `GET /mydata/v1/accounts`는 6개 상품 컬렉션 조회를 Oracle `SET TRANSACTION READ ONLY` 스냅샷 내부에서 타입화된 `Serialize` 구조체로 프로젝션하며, 롤백 정리와 풀 세션 반환 후 제한된 비동기 `ORA-01466` 재시도를 보장합니다.
+  - `READ ONLY`는 일관된 DB 스냅샷을 제공하지만 Core 자금 이동과 Service 상품 최종화는 별도 트랜잭션으로 처리되므로, MyData는 두 쓰기 간 결과적 일관성(eventual consistency)을 가집니다. 커밋된 Core 이동이 보이더라도 해당 상품 의도(intent)가 아직 대기(pending) 상태일 수 있으며, 클라이언트 재시도나 운영 대사로 최종 정산됩니다.
+  - `GET /internal/v1/product-operations/pending`은 `X-Internal-Token` 인증을 요구하며 마스킹된 참조키, 도메인, 경과 시간, 결정 시각을 반환합니다. `POST /internal/v1/product-operations/reconcile` 역시 동일 인증을 사용하며 `{"domain":"pension","reference":"<redacted reference>"}`만 허용해 저장된 의도를 Core 이동 상태와 대사합니다. Core 결과가 미확정이면 대기 상태를 유지하고, 해시만 저장된 레거시 보험 의도는 일치하는 클라이언트 재시도가 필요합니다. 대체 계좌·금액을 받지 않으며 단순히 오래됐다는 이유로 작업을 삭제하지 않습니다. 도메인별 대기 건수와 최대 경과 시간 메트릭은 5분 경과 시 경고를 발생시킵니다.
 - **SQL 및 인덱스 튜닝** ([`scripts/dev/oracle-tune/`](scripts/dev/oracle-tune)):
   - 20,000명 고객 및 3년 분량 시뮬레이션 스키마(`SALTATION_TUNE`)에서 ASH(Active Session History), 세션 카운터, `ALLSTATS LAST` 실행 계획을 기반으로 측정했습니다.
   - 요청당 중복 왕복 쿼리를 줄이고, 거래 내역 페이지네이션과 일마감 쿼리에 맞춰 인덱스 컬럼 순서를 조정했으며, 미사용 인덱스를 제거하고 복원된 아웃박스 워크로드의 옵티마이저 통계를 검증했습니다.
@@ -258,19 +277,23 @@ saltation/
 │   ├── src/                   # 단일 프로세스 `bank` 조립 바이너리 (bank-service + bank-core)
 │   └── tests/                 # 계약, 세션 풀, SQL 실행 계획, Oracle 통합 테스트
 ├── generator/                 # Rust 합성 트래픽, 사기(A-G), MyData(M1-M4) 생성기
+├── loadtest/                  # Rust 이체 부하 드라이버(N-1..N-3) 및 Oracle N-5 원장 대사기
 ├── pipelines/                 # Classic Spark/YARN DataFrame Bronze·Silver 잡 (은행 + 보안)
 ├── ml/                        # 오프라인 Parquet→ONNX RandomForest 베이스라인 (fds-baseline, ids-baseline)
 ├── web/                       # TypeScript + React 워크스페이스 (pnpm: apps/mobile, packages/api-client)
 ├── infra/                     # 컨테이너 및 런타임 설정
-│   ├── compose/               # Compose 스택 (classic.yml + security.yml)
+│   ├── compose/               # Compose 스택 (classic.yml, classic-three.yml, security.yml)
+│   ├── kafka/                 # Kafka KRaft 토픽 및 브로커 스크립트
+│   ├── hadoop/                # HDFS, YARN, Spark/Iceberg 제출 및 Ivy 설정
+│   ├── cloudflare/            # Cloudflare Tunnel 및 Workers (`sal-api.js`)
 │   ├── security/              # Snort 3 패시브 NIDS 설정 (`snort.lua`, `rules/local.rules`)
-│   ├── oracle/                # Oracle 19c EE (19.19) 이미지 빌드, 초기화 SQL, 스모크
+│   ├── oracle/                # Oracle 19c EE (19.19) ARM64 이미지 빌드, 초기화 SQL, 스모크
 │   ├── mongo/                 # MongoDB 초기화 스크립트 (bank_logs, truth 분리)
 │   ├── nginx/                 # 정적 SPA 서버 설정
-│   ├── lab/                   # 네이티브 x86-64 VMware + Ansible 플레이북
+│   ├── lab/                   # 네이티브 x86-64 VMware + Ansible 플레이북 (코어 + Classic 3노드)
 │   └── observability/         # Alloy v1.10.1 (은행 + Snort 분기), Loki, Prometheus, Grafana 대시보드
-├── scripts/                   # 저장소 정책, 운영 검사, CI 스크립트
-├── docs/                      # 참고 문서 (dev-host.md, oci-classic-rollout.md, host-setup.md)
+├── scripts/                   # 저장소 정책, SQL 포매터(`sql_fmt.py`), 운영 검사, CI 스크립트
+├── docs/                      # 참고 문서 (architecture/classic-deployment.md, dev-host.md, oci-classic-rollout.md, host-setup.md)
 ├── intent.md                  # 제품 베이스라인: 문제 정의, 목표, 제약 조건, 성공 기준
 ├── spec.md                    # 제품 베이스라인: 기능 및 비기능 요구사항 명세
 └── DECISIONS.md                # 주요 제품 및 아키텍처 결정
@@ -317,6 +340,8 @@ Loki와 Prometheus는 내부 Docker 네트워크에서만 접근할 수 있습�
 
 생성기를 실행하기 전에 Compose 환경 파일의 `SALTATION_SIM_TOKEN`과 `SALTATION_INTERNAL_TOKEN`에 서로 다른 비밀값을 설정합니다.
 
+공유 OCI 호스트에서는 도구를 실행하기 전에 [CPU 예산 사전 점검(preflight)](docs/dev-host.md#oci-arm-resource-budget)을 먼저 확인하세요.
+
 새 데이터베이스는 `backfill` 모드로 시작합니다. `generator` 서비스(`tools` 프로파일)로 고객과 외부 거래처를 시딩하고 시계를 `live`로 전환한 뒤 거래를 실행할 수 있습니다.
 
 ```sh
@@ -333,7 +358,7 @@ docker compose -f infra/compose/compose.yml --env-file infra/compose/.env --prof
 
 새로 클론한 뒤 API와 생성기를 검증하려면 [에이전트용 테스트 가이드](docs/agent-testing.md)를 참고하세요.
 
-[repository 워크플로우](.github/workflows/repository.yml)에서 전체 검증 명령을 확인하고 로컬에서 직접 실행할 수 있습니다. 신뢰할 수 있는 기준 커밋에서 문서 전용으로 판정한 경우 제품 검사만 생략합니다. 텍스트 정책, 신규 Python 주석 검사, 저장소 단위 테스트, Rust 경계와 Oracle 공개 정책은 계속 검증합니다.
+[repository 워크플로우](.github/workflows/repository.yml)에서 전체 검증 명령을 확인하고 로컬에서 직접 실행할 수 있습니다. 신뢰할 수 있는 기준 커밋(`scripts/oracle_pr_route.py`)에서 `docs/` 하위 허용 문서만 바뀐 문서 전용 변경으로 판정한 경우에만 제품 검사만 생략합니다(`docs/` 밖의 루트·컴포넌트 `README` 수정은 전체 검증 경로로 라우팅됩니다). 텍스트 정책, 신규 Python 주석 검사, 저장소 단위 테스트, Rust 경계와 Oracle 공개 정책은 계속 검증합니다.
 
 재사용 가능한 `saltation-it` 테스트 데이터베이스에 대해 개별 통합 스위트만 실행할 수도 있습니다.
 
@@ -361,7 +386,7 @@ scripts/dev/it-oracle.sh e2e
 | **—** | **드라이버 및 Oracle 튜닝** | 순수 Rust `oracledb` 드라이버 및 FIFO 세션 풀(`#13`), KST 브라우저 날짜 처리(`#12`), 테스트 속도 개선(`#14`, `#21`), Oracle SQL/인덱스 튜닝(`#15`, `#17`, `#22`) | **Merged** |
 | **—** | **MyData, IDS 파이프라인 및 MLOps 단순화** | MyData Tier 1/2 도메인 및 M1–M4 생성기 시나리오(`#110`–`#121`); Snort 3 패시브 IDS + Classic Spark/YARN Bronze/Silver + `saltation-ids` ONNX 스코어러(`#135`–`#136`); 선택적 Rust 플랫폼 퇴역, `bank-core` 내부 HTTP RPC 제거 및 단일 프로세스 모듈러 모놀리스 통합, `generator`/`loadtest` MLOps 집중 축소(`#137`–`#139`) | **Merged** |
 | **7** | **웹 UI** | Stage 1 이후 F-38 모바일 화면(비밀번호 재설정, 수취인, 이체 내 수취인 조회, 상품, 정기예금, 대출) 및 F-39 분석가 어드민 웹 앱 | **Up Next** |
-| **8** | **운영 (Operations)** | Cloudflare Tunnel 노출 및 부정 테스트, Grafana 대시보드, 보관 주기, N-1..N-3 부하 테스트, 365일 백필 + 24시간 라이브 실행 | **Planned** |
+| **8** | **운영 (Operations)** | 도구 구현 완료: Cloudflare Workers(`infra/cloudflare/workers/`), 부정 테스트·보관 주기 스크립트, Grafana 대시보드, Rust `loadtest` 드라이버. 수용 검증 대기: 운영 Tunnel 배포, 상한 적용 N-1..N-3 적격 검증, 365일 백필 + 24시간 라이브 실행 | **도구 머지 완료 / 수용 대기** |
 
 ---
 

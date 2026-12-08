@@ -4,19 +4,19 @@ Saltation uses Oracle Database 19c Enterprise Edition, built locally from Oracle
 
 ## Prerequisites
 
-- The Oracle Database 19c installation zip for the target architecture, downloaded by the owner after accepting Oracle's license:
+- The Oracle Database 19c ARM64 installation zip, downloaded by the owner after accepting Oracle's license:
   - linux/arm64: `LINUX.ARM64_1919000_db_home.zip` (MD5 `6c39043ad12e11bcdc505184631e11a2`)
 - Docker with at least 10 GB of memory for the build host or VM.
 
-## Build
+## Build (linux/arm64)
 
 ```sh
 ORACLE_ZIP=/path/to/LINUX.ARM64_1919000_db_home.zip infra/oracle/build.sh
 ```
 
-`ORACLE_ZIP` defaults to the owner's iCloud Drive `Downloads` folder on the Mac. The result is `saltation/oracle-ee:19.19`.
+`ORACLE_ZIP` defaults to the owner's iCloud Drive `Downloads` folder on the Mac. `build.sh` verifies the ARM64 zip checksum and stages the ARM64 filename to build `saltation/oracle-ee:19.19`.
 
-For linux/amd64 (the VMware lab), build on an amd64 host with `LINUX.X64_193000_db_home.zip`; the same scripts apply (spec N-10).
+For linux/amd64 (the Windows VMware lab), do not use `build.sh`; install the x86-64 Oracle 19c RPM directly on the `saltation-oracle` guest via Ansible (`infra/lab/ansible/oracle.yml`, documented in [infra/lab/README.md](../lab/README.md#step-3-transfer-oracle-19c-rpm-and-install-natively-on-saltation-oracle)).
 
 ## Database settings
 

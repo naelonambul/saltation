@@ -13,12 +13,14 @@ Docker must find the Homebrew CLI plugins: `~/.docker/config.json` contains `"cl
 
 ## Classic ML baselines
 
-Use Bash `dc` from [Classic rollout](oci-classic-rollout.md). After export, stop Bronze, Hadoop/YARN and load drivers. One operator serializes all jobs. Set PROJECT to the project name. Use absolute paths for INPUT (exports and labels) and OUTPUT (writable by UID 10001). List actual connectors or set `peers=(--no-external-connectors)`. With Snort, add `-f infra/compose/security.yml` to dc and `--security` to preflight.
+Use Bash `dc` from [Classic rollout](oci-classic-rollout.md) (which already includes `-f infra/compose/security.yml` when Snort is active; omit `-f infra/compose/security.yml` and `--security` when running without Snort). After exporting the pinned Parquet snapshot (see the [batch phase handoff](oci-classic-rollout.md#batch-phase) for `lake.silver.security_features_1m`), stop Bronze, Hadoop/YARN and load drivers. One operator serializes all jobs. Set `PROJECT` to the project name, use absolute paths for `INPUT` (Parquet exports under `fds/` or `ids/`, plus `labels.json`) and `OUTPUT` (writable by UID 10001), and list actual connectors or set `peers=(--no-external-connectors)`.
 
 ```bash
 peers=(--external-connector saltation-edge)
+security=(--security)   # set to () when security.yml is not active
 ml() {
-  python3 scripts/ops/check_compose_budget.py runtime --classic --project "${PROJECT:?}" --plan-driver ml "${peers[@]}" &&
+  python3 scripts/ops/check_compose_budget.py runtime --classic "${security[@]}" \
+    --project "${PROJECT:?}" --plan-driver ml "${peers[@]}" &&
   "${dc[@]}" -p "$PROJECT" --profile ml run --rm --no-deps -v "${INPUT:?}:/inputs:ro" -v "${OUTPUT:?}:/outputs" ml "$@"
 }
 ml fds-baseline --snapshot-dir /inputs/fds --model-version V1 --output-dir /outputs &&
@@ -26,7 +28,7 @@ ml fds-baseline --snapshot-dir /inputs/fds --model-version V1 --output-dir /outp
     --split-cutoff "${ISO_CUTOFF:?}" --snapshot-id "${SNAPSHOT_ID:?}" --model-version V2 --output-dir /outputs
 ```
 
-Use the matching ISO cutoff. For fixtures, replace `--snapshot-id` with `--fixture-id`. Check outputs.
+Use the matching UTC ISO cutoff and the `lake.silver.security_features_1m` snapshot ID from the Silver publication manifest. For fixtures, replace `--snapshot-id` with `--fixture-id`. Check outputs.
 
 ## Oracle image
 
@@ -78,8 +80,12 @@ Run the native checks listed in the [repository workflow](../.github/workflows/r
 | Group | Command | Needs |
 |---|---|---|
 | `rust` | `scripts/dev/ci-rust.sh fmt\|clippy\|test` | Docker |
-| `web` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | Docker |
 | `rust` (generator) | `scripts/dev/ci-generator.sh lint\|test` | Docker |
+| `rust` (loadtest) | `scripts/dev/ci-loadtest.sh lint\|test` | Docker |
+| `web` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | Docker |
+| `python` (ops/policy/SQL) | `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` and `python3 scripts/sql_fmt.py --check .` | Python 3 |
+| `python` (pipelines) | `scripts/dev/ci-pipelines.sh lint\|test` | Docker |
+| `python` (ml) | `scripts/dev/ci-ml.sh lint\|test` | Docker |
 | `oracle` | `scripts/dev/it-oracle.sh all-with-browser-dates`, Compose config & budget checks | Docker and the `saltation/oracle-ee:19.19` image |
 
 `scripts/dev/it-oracle.sh` runs Oracle and MongoDB in a separate Compose project (`saltation-it`). Its credentials live in `$SALTATION_IT_DIR` (default `~/.cache/saltation-it`) and its per-host lock lives in `~/.cache/$project/lock`, outside the checkout, so the test database is created once and reused: a typical run skips database creation. The volumes are recreated when the env file is new, when `--fresh` is given, when the setup key changes, or when the database volumes are not the ones this state created (for example volumes recreated by an older version of the script). Each run resets the schema and `bank_logs.events`, stops application containers (including `alloy`) before pruning `/var/log/saltation/app*.log` and stale Alloy `positions.yml` files, and holds the per-host lock. To recover by hand, run `scripts/dev/it-oracle.sh all --fresh` or delete the state directory. It accepts a single target — for example `mongo-users`, `migrations`, `backfill`, `db-pool`, `listeners`, `auth`, `accounts`, `transfers`, `payees`, `outcomes`, `inbound`, `password_reset`, `deposits`, `loans`, `mydata-tier1`, `mydata-tier2`, `outbox`, `outbox-outage` (stops MongoDB for 120 s during load; about 5 minutes), `observability`, `generator-scenarios`, `browser-dates`, `e2e`, `all`, or `all-with-browser-dates` (see the script's case dispatch for the complete list). `--fresh` recreates its volumes.
