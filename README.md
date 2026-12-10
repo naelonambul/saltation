@@ -10,13 +10,27 @@
 
 <br />
 
-![Rust](https://img.shields.io/badge/Rust-Axum_%7C_Tokio_%7C_saltation--gen-9A3412?style=for-the-badge&logo=rust&logoColor=FEF3C7)
-![Oracle 19c](https://img.shields.io/badge/Oracle_19c_EE-Plain_SQL_%7C_oracledb-B45309?style=for-the-badge&logo=oracle&logoColor=FEF3C7)
-![MongoDB](https://img.shields.io/badge/MongoDB-Outbox_%7C_Truth_Store-78350F?style=for-the-badge&logo=mongodb&logoColor=FEF3C7)
-![TypeScript](https://img.shields.io/badge/TypeScript-React_SPA-1E293B?style=for-the-badge&logo=typescript&logoColor=F59E0B)
-![OpenAPI](https://img.shields.io/badge/OpenAPI_3.1-KFTC_v3.3.6_%7C_MyData-334155?style=for-the-badge&logo=openapiinitiative&logoColor=F59E0B)
-![Docker Compose](https://img.shields.io/badge/Docker_Compose-ARM64-1E3A8A?style=for-the-badge&logo=docker&logoColor=EFF6FF)
-![Observability](https://img.shields.io/badge/Observability-Grafana_%7C_Loki_%7C_Prometheus-475569?style=for-the-badge&logo=grafana&logoColor=F59E0B)
+![Rust](https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white)
+![Oracle 19c](https://img.shields.io/badge/Oracle_19c-F80000?style=for-the-badge)
+![MongoDB](https://img.shields.io/badge/MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
+![OpenAPI](https://img.shields.io/badge/OpenAPI-6BA539?style=for-the-badge&logo=openapiinitiative&logoColor=white)
+<br />
+![Apache Kafka](https://img.shields.io/badge/Apache_Kafka-231F20?style=for-the-badge&logo=apachekafka&logoColor=white)
+![Apache Hadoop](https://img.shields.io/badge/Apache_Hadoop-66CCFF?style=for-the-badge&logo=apachehadoop&logoColor=black)
+![Apache Spark](https://img.shields.io/badge/Apache_Spark-E25A1C?style=for-the-badge&logo=apachespark&logoColor=white)
+![Apache Iceberg](https://img.shields.io/badge/Apache_Iceberg-0052CC?style=for-the-badge)
+![Snort 3](https://img.shields.io/badge/Snort_3-D32F2F?style=for-the-badge&logo=snort&logoColor=white)
+![ONNX](https://img.shields.io/badge/ONNX-005CED?style=for-the-badge&logo=onnx&logoColor=white)
+<br />
+![Oracle Cloud](https://img.shields.io/badge/Oracle_Cloud-C74634?style=for-the-badge)
+![VMware](https://img.shields.io/badge/VMware-607078?style=for-the-badge&logo=vmware&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+![Terraform](https://img.shields.io/badge/Terraform-844FBA?style=for-the-badge&logo=terraform&logoColor=white)
+![Ansible](https://img.shields.io/badge/Ansible-EE0000?style=for-the-badge&logo=ansible&logoColor=white)
+![Grafana](https://img.shields.io/badge/Grafana-F46800?style=for-the-badge&logo=grafana&logoColor=white)
+![Prometheus](https://img.shields.io/badge/Prometheus-E6522C?style=for-the-badge&logo=prometheus&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-CA8A04?style=for-the-badge)
 
 </div>
