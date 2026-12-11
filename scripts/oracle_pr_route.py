@@ -42,10 +42,10 @@ def is_document(path: str) -> bool:
     )
 
 
-def documented_paths(root: Path, start: str, end: str, groups: set[str] | None = None) -> list[str]:
+def documented_paths(root: Path, start: str | None, end: str | None, groups: set[str] | None = None, *, allow_empty: bool = False) -> list[str]:
     raw = git(
         root, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
-        "--ignore-submodules=none", "--no-relative", start, end, "--",
+        "--ignore-submodules=none", "--no-relative", *(arg for arg in (start, end) if arg is not None), "--",
     )
     fields = raw.split(b"\0")
     if fields[-1] or len(fields) % 2 != 1:
@@ -78,7 +78,7 @@ def documented_paths(root: Path, start: str, end: str, groups: set[str] | None =
             raise ValueError(f"unmapped path: {ascii(path)}")
         paths.append(path)
 
-    if not paths:
+    if not paths and not allow_empty:
         raise ValueError("comparison contains no documentation change")
     return paths
 

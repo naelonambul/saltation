@@ -14,6 +14,17 @@ case "${1:-}" in
   lock) run "uv lock" ;;
   lint) run "$sync && $lint" ;;
   test) run "$sync && $test" ;;
+  spark)
+    spark_image="$(docker build -q "$root/pipelines")"
+    docker run --rm -v "$root/pipelines:/app:ro" -e SALTATION_TEST_SPARK=1 -e SPARK_LOCAL_IP=127.0.0.1 \
+      --entrypoint sh "$spark_image" -ec '
+        export UV_PROJECT_ENVIRONMENT=/tmp/venv PYTHONPATH=/app PATH=/tmp/venv/bin:$PATH
+        uv sync --frozen --project /app --inexact --no-install-project
+        cd /tmp
+        /tmp/venv/bin/pytest -q -rs /app/tests/test_bank.py::test_bank_frames /app/tests/test_bank.py::test_export_features_manifest_and_collision --junitxml=/tmp/spark.xml
+        python -c "import xml.etree.ElementTree as ET; cases = ET.parse(\"/tmp/spark.xml\").findall(\".//testcase\"); assert len(cases) == 2 and all(case.find(\"skipped\") is None for case in cases)"
+      '
+    ;;
   gate) run "$sync && $lint && $test" ;;
-  *) echo "usage: $0 gate|lock|lint|test" >&2; exit 2 ;;
+  *) echo "usage: $0 gate|lock|lint|test|spark" >&2; exit 2 ;;
 esac
