@@ -34,6 +34,7 @@ cargo_container() {
         sleep .2
       done
       if [ "$attempts" -ge 300 ]; then
+        if [ "${cargo_status:-0}" = 0 ]; then cargo_status=1; fi
         echo "cargo-container: timed out after 60s removing container $cid" >&2
       fi
     fi

@@ -129,11 +129,9 @@ async fn relay_delivers_once_even_after_a_crash() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "requires it-oracle.sh outbox-outage"]
 async fn outage_then_full_delivery() {
-    if std::env::var("OUTBOX_OUTAGE_TEST").as_deref() != Ok("1") {
-        eprintln!("skipped: run through scripts/dev/it-oracle.sh outbox-outage");
-        return;
-    }
+    assert_eq!(std::env::var("OUTBOX_OUTAGE_TEST").as_deref(), Ok("1"));
     let api = api().await;
     let events = collection().await;
     drain(&api, &events).await;

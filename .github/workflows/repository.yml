@@ -84,6 +84,15 @@ jobs:
             echo 'unittest ended without a successful, nonempty summary' >&2
             exit 1
           fi
+      - if: steps.verification-route.outputs.mode != 'docs-only'
+        timeout-minutes: 2
+        run: docker compose -f infra/compose/compose.yml --env-file infra/compose/.env.example --profile local --profile tools config -q
+      - if: steps.verification-route.outputs.mode != 'docs-only'
+        timeout-minutes: 2
+        run: scripts/dev/check-classic-compose.sh
+      - if: steps.verification-route.outputs.mode != 'docs-only'
+        timeout-minutes: 2
+        run: python3 scripts/ops/check_compose_budget.py static --classic
 
   # Fails a pull request not authored by the agent identity. An unset
   # AGENT_LOGIN passes with a notice; see docs/host-setup.md.
@@ -110,12 +119,12 @@ jobs:
           fi
           echo "identity: $PR_AUTHOR"
 
-  rust:
+  rust-bank:
     needs: guardrails
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      CARGO_BUILD_JOBS: "1"
+      CARGO_BUILD_JOBS: "2"
     steps:
       - name: Record documentation-only result
         if: needs.guardrails.outputs.verification_mode == 'docs-only'
@@ -123,22 +132,43 @@ jobs:
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-rust.sh fmt
+        run: scripts/dev/ci-rust.sh gate
+
+  rust-generator:
+    needs: guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Record documentation-only result
+        if: needs.guardrails.outputs.verification_mode == 'docs-only'
+        run: echo 'Rust checks are not applicable (documentation-only)'
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-rust.sh clippy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-rust.sh test
+        run: scripts/dev/ci-generator.sh gate
+
+  rust-loadtest:
+    needs: guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Record documentation-only result
+        if: needs.guardrails.outputs.verification_mode == 'docs-only'
+        run: echo 'Rust checks are not applicable (documentation-only)'
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-generator.sh lint
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-generator.sh test
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-loadtest.sh lint
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-loadtest.sh test
+        run: scripts/dev/ci-loadtest.sh gate
 
   web:
     needs: guardrails
@@ -151,16 +181,9 @@ jobs:
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh lint
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh typecheck
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh test
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh build
+        run: scripts/dev/ci-web.sh gate
 
   python:
     needs: guardrails
@@ -173,7 +196,6 @@ jobs:
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -182,13 +204,9 @@ jobs:
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         run: python3 -m unittest -v scripts/ops/test_retention.py scripts/ops/test_event_contracts.py scripts/ops/test_security_negative.py scripts/ops/test_compose_budget.py scripts/ops/test_policy_rules.py
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-pipelines.sh lint
+        run: scripts/dev/ci-pipelines.sh gate
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-pipelines.sh test
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-ml.sh lint
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-ml.sh test
+        run: scripts/dev/ci-ml.sh gate
 
   # Allocate the self-hosted Mac mini Oracle runner only when the Oracle check group applies and trusted gates pass.
   oracle:
@@ -228,15 +246,6 @@ jobs:
           test "$mode" = docs-only-v2
           echo 'Oracle integration: not applicable (documentation-only)'
       - if: env.ORACLE_MODE == 'full'
-        timeout-minutes: 2
-        run: docker compose -f infra/compose/compose.yml --env-file infra/compose/.env.example --profile local --profile tools config -q
-      - if: env.ORACLE_MODE == 'full'
-        timeout-minutes: 2
-        run: scripts/dev/check-classic-compose.sh
-      - if: env.ORACLE_MODE == 'full'
-        timeout-minutes: 2
-        run: python3 scripts/ops/check_compose_budget.py static --classic
-      - if: env.ORACLE_MODE == 'full'
         timeout-minutes: 90
         run: scripts/dev/it-oracle.sh all-with-browser-dates
 
@@ -244,7 +253,7 @@ jobs:
   # skipped, cancelled, or failed jobs all fail the summary.
   summary:
     if: always()
-    needs: [guardrails, identity, rust, web, python, oracle]
+    needs: [guardrails, identity, rust-bank, rust-generator, rust-loadtest, web, python, oracle]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

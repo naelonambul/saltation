@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a Rust gate for bank/ inside the bank dev image (no host toolchain).
-# Usage: scripts/dev/ci-rust.sh fmt|fmt-write|clippy|test|lock
+# Usage: scripts/dev/ci-rust.sh gate|fmt|fmt-write|clippy|test|lock
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 image="saltation/bank-dev:local"
@@ -14,7 +14,9 @@ run() {
     -v saltation-cargo-registry:/root/.cargo/registry -v saltation-cargo-target-guarded-v1:/target \
     "$image" "$@"
 }
+rust_check() {
 case "${1:-}" in
+  gate) rust_check fmt; rust_check clippy; rust_check test ;;
   fmt)    run cargo fmt --all --check ;;
   fmt-write) run cargo fmt --all ;;
   clippy) run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo clippy --workspace --locked --all-targets -- -D warnings ;;
@@ -25,8 +27,10 @@ case "${1:-}" in
     tree="$(run cargo tree --locked -p bank-service --all-features --target all -e normal,build --prefix none --format '{p}')"
     awk '$1 ~ /^(bank|bank-core|rdkafka|rdkafka-sys|mongodb)$/ { print "Forbidden bank-service dependency:", $1 > "/dev/stderr"; exit 1 }' <<<"$tree"
     run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --workspace --locked --lib --bins
-    run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked -p saltation-ids --test bundle
+    run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked -p saltation-ids --tests
     ;;
   lock)   run cargo generate-lockfile ;;
-  *) echo "usage: $0 fmt|fmt-write|clippy|test|lock" >&2; exit 2 ;;
+  *) echo "usage: $0 gate|fmt|fmt-write|clippy|test|lock" >&2; exit 2 ;;
 esac
+}
+rust_check "$@"

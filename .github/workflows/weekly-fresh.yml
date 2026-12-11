@@ -44,5 +44,4 @@ jobs:
           test -x /opt/homebrew/opt/coreutils/libexec/gnubin/timeout
           python3 --version
           printf '%s\n' /opt/homebrew/opt/coreutils/libexec/gnubin >> "$GITHUB_PATH"
-      - run: scripts/dev/it-oracle.sh all --fresh
-      - run: scripts/dev/it-oracle.sh browser-dates
+      - run: scripts/dev/it-oracle.sh all-with-browser-dates --fresh

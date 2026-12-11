@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +18,8 @@ from saltation_ml._ids_features import FEATURES, matrix, split
 from saltation_ml.ids_baseline import run_baseline
 from tests.test_ids_baseline import MINUTE, START, row
 
-FIXTURES = Path(__file__).resolve().parents[2] / "bank/crates/saltation-ids/tests/fixtures"
+DEFAULT_FIXTURES = Path(__file__).resolve().parents[2] / "bank/crates/saltation-ids/tests/fixtures"
+FIXTURES = Path(os.environ.get("SALTATION_IDS_FIXTURES", DEFAULT_FIXTURES))
 
 
 def generate(destination: Path, variant: str):
