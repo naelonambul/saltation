@@ -488,7 +488,7 @@ mongo_users() {
 outbox_outage() {
   cargo_test outbox --no-run || return
   local ready_dir rc=0
-  ready_dir=$(mktemp -d "$state/outage.XXXXXX") || return
+  ready_dir=$(mktemp -d "$state_dir/outage.XXXXXX") || return
   ( deadline=$((SECONDS + 240))
     until [ -f "$ready_dir/ready" ]; do
       if (( SECONDS >= deadline )); then echo "outage: readiness timeout" >&2; exit 1; fi
