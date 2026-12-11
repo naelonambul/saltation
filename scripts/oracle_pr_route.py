@@ -99,9 +99,7 @@ def classify(root: Path, event: str, base: str, head: str, candidate: str, group
         if event == "push":
             if head != candidate or parents != [candidate, base]:
                 raise ValueError("main update is not one commit on the previous tip")
-            if groups is not None:
-                return "full", "main push"
-            return docs_decision(documented_paths(root, base, candidate))
+            return docs_decision(documented_paths(root, base, candidate, groups))
         if base == head or parents != [candidate, base, head]:
             raise ValueError("candidate parents differ from the event base and head")
         merge_base = git(root, "merge-base", "--all", base, head).decode().strip()

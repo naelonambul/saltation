@@ -27,6 +27,7 @@ case "${1:-}" in
     tree="$(run cargo tree --locked -p bank-service --all-features --target all -e normal,build --prefix none --format '{p}')"
     awk '$1 ~ /^(bank|bank-core|rdkafka|rdkafka-sys|mongodb)$/ { print "Forbidden bank-service dependency:", $1 > "/dev/stderr"; exit 1 }' <<<"$tree"
     run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --workspace --locked --lib --bins
+    run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked --test generator_lifecycle
     run python3 /repo-scripts/rust-cache.py --bank /src --contracts /contracts --profile debug -- cargo test --locked -p saltation-ids --tests
     ;;
   lock)   run cargo generate-lockfile ;;

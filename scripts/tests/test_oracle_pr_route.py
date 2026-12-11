@@ -271,6 +271,12 @@ class OraclePrRoute(unittest.TestCase):
                     self.write("dirty")
                     self.assertEqual(self.route_v3("--local-change", "test")["mode"], "full")
                     (self.root / "dirty").unlink()
+                self.git("checkout", "--detach", head)
+                push = self.route_v3("--event", "push", "--base", self.git("rev-parse", "HEAD^"),
+                                     "--head", head, "--candidate", head)
+                self.assertEqual(push["groups"], result["groups"])
+                self.assertEqual(push["mode"], result["mode"])
+                self.git("switch", "main")
                 self.git("reset", "--hard", base + "^")
 
     def run_routing_step(self, name, commits, *, event="pull_request", trusted=True):
@@ -333,6 +339,10 @@ print("docs-only-v2")
                 self.assertEqual(self.guardrails_workflow_decision(commits), f"mode={mode}\n")
                 confirmation = self.run_routing_step("Confirm Oracle routing decision", commits)
                 self.assertEqual(confirmation.returncode == 0, mode == "docs-only")
+                self.write("docs/push.md")
+                tip = self.commit()
+                push = (commits[2], tip, tip)
+                self.assertEqual(self.guardrails_workflow_decision(push, event="push"), f"mode={mode}\n")
                 self.git("reset", "--hard", commits[0] + "^^")
 
     def test_pr_with_no_base_classifier_requires_oci(self):
@@ -368,13 +378,19 @@ print("docs-only-v2")
         output = self.guardrails_workflow_decision(self.candidate())
         self.assertEqual(output, "mode=full\n")
 
-    def test_guardrails_workflow_requires_full_for_main_csv_commit(self):
+    def test_guardrails_workflow_routes_main_push_only_when_trusted(self):
         self.git("switch", "-q", "main")
         self.install_classifier()
         before = self.commit()
         self.write_csv_docs()
         tip = self.commit()
         commits = (before, tip, tip)
+        self.assertEqual(self.guardrails_workflow_decision(commits, event="push"), "mode=docs-only\n")
+        self.write("bank/src/main.rs")
+        second = self.commit()
+        self.assertEqual(self.guardrails_workflow_decision((tip, second, second), event="push"), "mode=component\n")
+        self.assertEqual(self.guardrails_workflow_decision((before, second, second), event="push"), "mode=full\n")
+        self.git("checkout", "--detach", tip)
         output = self.guardrails_workflow_decision(commits, event="push", trusted=False)
         self.assertEqual(output, "mode=full\n")
 

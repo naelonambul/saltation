@@ -10,6 +10,9 @@ const password = process.env.E2E_PASSWORD ?? "";
 const toAccount = process.env.E2E_TO_ACCOUNT ?? "";
 
 test("login, balance, history, transfer", async ({ page }) => {
+  if ((process.env.CI || process.env.SALTATION_E2E_REQUIRE_CREDS === "1") && (!phone || !password || !toAccount)) {
+    throw new Error("E2E_PHONE, E2E_PASSWORD and E2E_TO_ACCOUNT are required");
+  }
   test.skip(!phone || !password || !toAccount, "E2E_PHONE, E2E_PASSWORD and E2E_TO_ACCOUNT are required");
 
   const amount = 1001 + Math.floor(Math.random() * 8999);
@@ -18,7 +21,7 @@ test("login, balance, history, transfer", async ({ page }) => {
   let historyUrl: URL | undefined;
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.searchParams.has("from_date")) historyUrl = url;
+    if (url.pathname.endsWith("/v2.0/account/transaction_list/fin_num")) historyUrl = url;
   });
   const koreaDate = () => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10).replaceAll("-", "");
   function assertHistoryWindow(before: string, after: string) {
@@ -27,6 +30,9 @@ test("login, balance, history, transfer", async ({ page }) => {
     const to = historyUrl!.searchParams.get("to_date");
     console.log(`history window ${from}..${to} (browser zone ${process.env.E2E_TIMEZONE || "default"}, Korea dates ${before}, ${after})`);
     expect([before, after]).toContain(to);
+    const end = new Date(`${to!.slice(0, 4)}-${to!.slice(4, 6)}-${to!.slice(6)}T00:00:00Z`);
+    end.setUTCDate(end.getUTCDate() - 90);
+    expect(from).toBe(end.toISOString().slice(0, 10).replaceAll("-", ""));
   }
 
   await page.goto("/");
@@ -58,7 +64,7 @@ test("login, balance, history, transfer", async ({ page }) => {
   await expect(page.getByText("을 보냈습니다")).toBeVisible();
   await page.getByRole("button", { name: "확인" }).click();
 
-  await expect(page.getByTestId("balance").first()).not.toHaveText(before);
+  await expect(page.getByTestId("balance").first()).toHaveText(won(Number(before.replaceAll(",", "").replace("원", "")) - amount));
   historyUrl = undefined;
   const secondHistoryBefore = koreaDate();
   await page.getByTestId("account-card").first().click();

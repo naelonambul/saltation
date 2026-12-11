@@ -176,7 +176,8 @@ async fn outage_then_full_delivery() {
     .await;
     let token = login["access_token"].as_str().expect("token").to_owned();
 
-    // ~150 seconds of load; the script stops MongoDB at about 10 s for 120 s.
+    let ready = std::env::var_os("OUTBOX_OUTAGE_READY_FILE").expect("outage ready file");
+    std::fs::write(ready, b"ready").expect("signal outage workload readiness");
     let started = Instant::now();
     let mut max_backlog = 0i64;
     let mut i = 0usize;

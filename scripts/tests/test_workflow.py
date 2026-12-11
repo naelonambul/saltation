@@ -165,7 +165,7 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertIn("github.event.pull_request.base.sha || github.event.before", self.text)
         self.assertIn("github.event.pull_request.head.sha || github.sha", self.text)
         trust = next(line.strip() for line in self.text.splitlines() if line.startswith("  ROUTE_TRUSTED:"))
-        self.assertEqual(trust, "ROUTE_TRUSTED: $" + "{{ github.event_name == 'pull_request' && github.base_ref == 'main' }}")
+        self.assertEqual(trust, "ROUTE_TRUSTED: $" + "{{ (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}")
         for required in ('env["ROUTE_TRUSTED"] == "true"', 'base + ":scripts/oracle_pr_route.py"',
                          '["--format", "route-v3"]', 'docs-only-v2', 'mode = "full"', 'if groups["oracle"]'):
             self.assertIn(required, guardrails)
