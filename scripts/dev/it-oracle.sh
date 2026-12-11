@@ -193,6 +193,7 @@ for (const name of ["bank_logs", "truth"]) {
 }
 
 build_stamps=$(mktemp -d)
+stack_ready=no
 bg_pids=()
 cleanup_it() {
   local rc=$? pid
@@ -207,7 +208,7 @@ cleanup_it() {
     docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.oneoff=True" \
       | xargs -r docker rm -f >/dev/null 2>&1 || true
     "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null 2>&1 || true
-    if [[ -z "$candidate_image" ]]; then
+    if [[ "$stack_ready" == yes && -z "$candidate_image" ]]; then
       "${compose[@]}" start oracle mongo >/dev/null 2>&1 || true
       reset_schema >/dev/null 2>&1 || true
     fi
@@ -229,7 +230,7 @@ if [[ "$restored_outbox_mode" == 0 ]]; then
   if [ "${2:-}" = "--fresh" ] || [ "$recreate" = yes ] || [ "${SETUP_KEY:-}" != "$setup_key" ] \
     || [ "${VOLUMES_KEY:-}" != "$(volumes_key)" ]; then
     echo "it-oracle: creating fresh test volumes"
-    "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+    "${compose[@]}" down -v --remove-orphans >/dev/null
     set_env SETUP_KEY "$setup_key"
   else
     echo "it-oracle: reusing the test database"
@@ -246,6 +247,7 @@ if [[ "$restored_outbox_mode" == 0 ]]; then
     *) "${compose[@]}" stop bank web alloy loki prometheus grafana >/dev/null 2>&1 || true ;;
   esac
   "${compose[@]}" up -d --remove-orphans --wait --wait-timeout 3600 oracle mongo
+  stack_ready=yes
   [ "${VOLUMES_KEY:-}" = "$(volumes_key)" ] || set_env VOLUMES_KEY "$(volumes_key)"
 else
   restored_outbox_stack="$(tune_restored_outbox_stack)" || exit 1
@@ -471,10 +473,10 @@ mongo_users() {
   "${compose[@]}" exec -T mongo mongosh --quiet -u generator -p "$MONGO_GENERATOR_PASSWORD" --authenticationDatabase truth \
     --eval 'db.getSiblingDB("truth").probe.insertOne({ok:1}); print("generator: truth ok")'
   denied=$("${compose[@]}" exec -T mongo mongosh --quiet -u bank -p "$MONGO_BANK_PASSWORD" --authenticationDatabase bank_logs \
-    --eval 'try { db.getSiblingDB("truth").probe.findOne(); print("ALLOWED") } catch (e) { print("DENIED") }')
+    --eval 'try { db.getSiblingDB("truth").probe.findOne(); print("ALLOWED") } catch (e) { if (e.code !== 13 && e.codeName !== "Unauthorized") throw e; print("DENIED") }')
   [ "$denied" = DENIED ] || { echo "bank user can read truth" >&2; return 1; }
   denied=$("${compose[@]}" exec -T mongo mongosh --quiet -u generator -p "$MONGO_GENERATOR_PASSWORD" --authenticationDatabase truth \
-    --eval 'try { db.getSiblingDB("bank_logs").probe.findOne(); print("ALLOWED") } catch (e) { print("DENIED") }')
+    --eval 'try { db.getSiblingDB("bank_logs").probe.findOne(); print("ALLOWED") } catch (e) { if (e.code !== 13 && e.codeName !== "Unauthorized") throw e; print("DENIED") }')
   [ "$denied" = DENIED ] || { echo "generator user can read bank_logs" >&2; return 1; }
   echo "mongo-users: each user is denied on the other database"
 }
@@ -485,7 +487,7 @@ outbox_outage() {
     sleep 120; "${compose[@]}" start mongo >/dev/null; echo "outage: mongo started" ) 9>&- &
   local chaos=$!
   bg_pids+=("$chaos")
-  OUTBOX_OUTAGE_TEST=1 cargo_test outbox -- outage_then_full_delivery --nocapture
+  OUTBOX_OUTAGE_TEST=1 cargo_test outbox -- --ignored --exact outage_then_full_delivery --nocapture
   wait "$chaos"
 }
 
@@ -510,9 +512,11 @@ observability() {
   core_probe=$(docker run --rm "${oneoff_labels[@]}" --network "$net_edge" curlimages/curl:8.15.0 -sS -o /dev/null -w '%{http_code}' http://bank:8080/core/v1/healthz)
   [ "$core_probe" = "404" ] || { echo "observability: expected 404 for public /core/v1/healthz, got $core_probe" >&2; return 1; }
   echo "observability: sent request $rid"
+  local probe
+  probe=$(docker run -d --rm "${oneoff_labels[@]}" --network "$net_obs" --entrypoint sleep curlimages/curl:8.15.0 3600)
   local found="" i
   for i in $(seq 1 30); do
-    found=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://loki:3100/loki/api/v1/query_range \
+    found=$(docker exec "$probe" curl -fsS -G http://loki:3100/loki/api/v1/query_range \
       --data-urlencode "query={job=\"bank\"} |= \"$rid\"" --data-urlencode "start=$start_ns" --data-urlencode "limit=1" | grep -c "$rid" || true)
     [ "$found" -gt 0 ] && break
     sleep 2
@@ -521,7 +525,7 @@ observability() {
   echo "observability: Loki has bank request $rid"
   local up
   for i in $(seq 1 30); do
-    up=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -fsS -G http://prometheus:9090/api/v1/query \
+    up=$(docker exec "$probe" curl -fsS -G http://prometheus:9090/api/v1/query \
       --data-urlencode 'query=sum(bank_http_request_duration_seconds_count) > 0 and on() (up{job="bank",instance="bank:9100"} == 1)' | grep -c '"value"' || true)
     [ "$up" -gt 0 ] && break
     sleep 2
@@ -530,7 +534,7 @@ observability() {
   echo "observability: Prometheus scrapes bank"
   local dash_ok=0 resp code
   for i in $(seq 1 30); do
-    resp=$(docker run --rm "${oneoff_labels[@]}" --network "$net_obs" curlimages/curl:8.15.0 -sS -w $'\n%{http_code}' \
+    resp=$(docker exec "$probe" curl -sS -w $'\n%{http_code}' \
       -u "admin:${GRAFANA_ADMIN_PASSWORD}" \
       "http://grafana:3000/api/dashboards/uid/saltation-bank" 2>/dev/null || true)
     code=$(printf '%s\n' "$resp" | tail -n 1)
@@ -545,6 +549,7 @@ observability() {
     sleep 2
   done
   [ "$dash_ok" -eq 1 ] || { echo "observability: Grafana dashboard missing (last HTTP ${code:-none})" >&2; return 1; }
+  docker rm -f "$probe" >/dev/null
   echo "observability: Grafana serves the Saltation bank dashboard"
 }
 
@@ -649,8 +654,10 @@ e2e() {
   echo "e2e: 10 minutes of normal transfers at 5 per second"
   "${gen[@]}" run-normal --minutes "${E2E_MINUTES:-10}" --rate 5
   atm=$("${gen[@]}" atm-smoke)
+  : "${since:?missing run start}" "${atm:?missing ATM smoke result}"
+  cargo_test e2e -- --nocapture
   E2E_ATM="$atm" MONGO_TRUTH_URI="mongodb://generator:${MONGO_GENERATOR_PASSWORD}@mongo:27017/truth" E2E_SINCE="$since" \
-    cargo_test e2e -- --nocapture
+    cargo_test e2e -- --ignored --nocapture
   local count
   count=$(docker run --rm --network "${project}_obs" curlimages/curl:8.15.0 -fsS -G http://prometheus:9090/api/v1/query \
     --data-urlencode 'query=sum(bank_http_request_duration_seconds_count{endpoint="/v2.0/transfer/withdraw/fin_num"})' \

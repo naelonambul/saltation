@@ -126,11 +126,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-rust.sh fmt
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-rust.sh clippy
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-rust.sh test
+        run: scripts/dev/ci-rust.sh gate
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         run: scripts/dev/ci-generator.sh lint
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
@@ -154,13 +150,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh lint
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh typecheck
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh test
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-web.sh build
+        run: scripts/dev/ci-web.sh gate
 
   python:
     needs: guardrails
@@ -182,13 +172,9 @@ jobs:
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
         run: python3 -m unittest -v scripts/ops/test_retention.py scripts/ops/test_event_contracts.py scripts/ops/test_security_negative.py scripts/ops/test_compose_budget.py scripts/ops/test_policy_rules.py
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-pipelines.sh lint
+        run: scripts/dev/ci-pipelines.sh gate
       - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-pipelines.sh test
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-ml.sh lint
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
-        run: scripts/dev/ci-ml.sh test
+        run: scripts/dev/ci-ml.sh gate
 
   # Allocate the self-hosted Mac mini Oracle runner only when the Oracle check group applies and trusted gates pass.
   oracle:

@@ -53,11 +53,9 @@ async fn labels_by_request(
 }
 
 #[tokio::test]
+#[ignore = "requires it-oracle.sh e2e"]
 async fn generator_run_is_labelled_logged_and_consistent() {
-    let Ok(since) = std::env::var("E2E_SINCE") else {
-        eprintln!("skipped: run through scripts/dev/it-oracle.sh e2e");
-        return;
-    };
+    let since = std::env::var("E2E_SINCE").expect("E2E_SINCE");
     let since: DateTime<FixedOffset> = DateTime::parse_from_rfc3339(&since).expect("E2E_SINCE");
     let state = common::state().await;
     let db = state.db.clone();
@@ -236,11 +234,9 @@ fn log_line_rejects_pin_and_bearer_but_allows_ulid() {
 }
 
 #[tokio::test]
+#[ignore = "requires it-oracle.sh e2e"]
 async fn atm_smoke_is_posted_located_and_secret_free() {
-    let Ok(smoke) = std::env::var("E2E_ATM") else {
-        eprintln!("skipped: run through scripts/dev/it-oracle.sh e2e");
-        return;
-    };
+    let smoke = std::env::var("E2E_ATM").expect("E2E_ATM");
     let smoke: serde_json::Value = serde_json::from_str(&smoke).expect("E2E_ATM JSON");
     let requests = smoke["requests"].as_object().expect("requests");
     assert_eq!(requests.len(), 6);

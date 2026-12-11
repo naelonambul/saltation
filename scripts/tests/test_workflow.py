@@ -95,8 +95,8 @@ class WorkflowInvariants(unittest.TestCase):
     def test_weekly_fresh_restricts_dispatch_to_main_and_runs_browser_dates(self):
         weekly = (ROOT / ".github/workflows/weekly-fresh.yml").read_text()
         self.assertIn('if [ "$GITHUB_REF" != "refs/heads/main" ]; then', weekly)
-        self.assertIn("scripts/dev/it-oracle.sh all --fresh", weekly)
-        self.assertIn("scripts/dev/it-oracle.sh browser-dates", weekly)
+        self.assertEqual(re.findall(r"run: (scripts/dev/it-oracle.sh [^\n]+)", weekly),
+                         ["scripts/dev/it-oracle.sh all-with-browser-dates --fresh"])
 
     def test_every_checkout_fetches_full_history(self):
         checkouts = self.text.count("uses: actions/checkout@")
@@ -170,14 +170,14 @@ class WorkflowInvariants(unittest.TestCase):
 
     def test_native_checks_run_only_for_full_verification(self):
         expected = {
-            "rust": ["scripts/dev/ci-rust.sh " + mode for mode in ("fmt", "clippy", "test")] + [
+            "rust": ["scripts/dev/ci-rust.sh gate"] + [
                 f"scripts/dev/ci-{tool}.sh {mode}" for tool in ("generator", "loadtest") for mode in ("lint", "test")
             ],
-            "web": ["scripts/dev/ci-web.sh " + mode for mode in ("lint", "typecheck", "test", "build")],
+            "web": ["scripts/dev/ci-web.sh gate"],
             "python": ["python3 -m unittest -v " + " ".join(
                 f"scripts/ops/test_{name}.py"
                 for name in ("retention", "event_contracts", "security_negative", "compose_budget", "policy_rules")
-            )] + [f"scripts/dev/ci-{tool}.sh {mode}" for tool in ("pipelines", "ml") for mode in ("lint", "test")],
+            )] + [f"scripts/dev/ci-{tool}.sh gate" for tool in ("pipelines", "ml")],
         }
         for group, label in (("rust", "Rust"), ("web", "Web"), ("python", "Python")):
             with self.subTest(group=group):

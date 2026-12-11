@@ -46,6 +46,12 @@ if [ "$1" = rm ] && [ "${CACHE_TEST_FAIL_REMOVE:-}" = 1 ] && [ ! -f "$CACHE_TEST
   touch "$CACHE_TEST_SHIM/remove-failed"
   exit 1
 fi
+if [ "${CACHE_TEST_UNCONFIRMED:-}" = 1 ]; then
+  case "$1" in
+    rm) exit 1 ;;
+    ps) echo unconfirmed; exit 0 ;;
+  esac
+fi
 exec "$CACHE_TEST_REAL_DOCKER" "$@"
 SH
 chmod +x "$shim/docker"
@@ -68,6 +74,16 @@ PATH="$shim:$PATH" CACHE_TEST_FAIL_REMOVE=1 cargo_container --name "$name" salta
 [ -f "$shim/remove-failed" ]
 [ -z "$(docker ps -aq --filter "name=^/${name}$")" ]
 printf '%s\n' 'PASS removal failure retries before returning'
+
+# Docker auto-removes the exited container, but the shim cannot confirm it.
+for primary in 0 23; do
+  (
+    sleep() { :; }
+    PATH="$shim:$PATH" CACHE_TEST_UNCONFIRMED=1 cargo_container --rm saltation/bank-dev:local sh -c "exit $primary" && status=0 || status=$?
+    if [ "$primary" = 0 ]; then [ "$status" = 1 ]; else [ "$status" = "$primary" ]; fi
+  )
+done
+printf '%s\n' 'PASS cleanup timeout fails success and preserves command failure'
 
 rm -f "$shim/creating"
 PATH="$shim:$PATH" CACHE_TEST_DELAY_CREATE=1 python3 - "$root/scripts/dev/cargo-container.sh" "$shim/creating" <<'PYTEST'
