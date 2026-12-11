@@ -18,7 +18,7 @@ concurrency:
 env:
   ROUTE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
   ROUTE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-  ROUTE_TRUSTED: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+  ROUTE_TRUSTED: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   guardrails:
@@ -52,12 +52,12 @@ jobs:
           mode = "full"
           groups = dict.fromkeys(keys, True)
           base = env["ROUTE_BASE_SHA"]
-          if env["ROUTE_TRUSTED"] == "true" and env["GITHUB_EVENT_NAME"] == "pull_request" and re.fullmatch("[0-9a-f]{40}", base):
+          if env["ROUTE_TRUSTED"] == "true" and env["GITHUB_EVENT_NAME"] in ("pull_request", "push") and re.fullmatch("[0-9a-f]{40}", base):
               try:
                   with tempfile.TemporaryDirectory() as directory:
                       router = Path(directory) / "oracle_pr_route.py"
                       router.write_bytes(subprocess.check_output(["git", "show", base + ":scripts/oracle_pr_route.py"]))
-                      cmd = [sys.executable, "-I", str(router), "--event", "pull_request", "--base", base,
+                      cmd = [sys.executable, "-I", str(router), "--event", env["GITHUB_EVENT_NAME"], "--base", base,
                              "--head", env["ROUTE_HEAD_SHA"], "--candidate", env["GITHUB_SHA"]]
                       result = subprocess.run(cmd + ["--format", "route-v3"], capture_output=True, text=True)
                       if result.returncode == 2 and not result.stdout and result.stderr.splitlines()[-1:] == [
@@ -287,12 +287,12 @@ jobs:
           mode = "full"
           groups = dict.fromkeys(keys, True)
           base = env["ROUTE_BASE_SHA"]
-          if env["ROUTE_TRUSTED"] == "true" and env["GITHUB_EVENT_NAME"] == "pull_request" and re.fullmatch("[0-9a-f]{40}", base):
+          if env["ROUTE_TRUSTED"] == "true" and env["GITHUB_EVENT_NAME"] in ("pull_request", "push") and re.fullmatch("[0-9a-f]{40}", base):
               try:
                   with tempfile.TemporaryDirectory() as directory:
                       router = Path(directory) / "oracle_pr_route.py"
                       router.write_bytes(subprocess.check_output(["git", "show", base + ":scripts/oracle_pr_route.py"]))
-                      cmd = [sys.executable, "-I", str(router), "--event", "pull_request", "--base", base,
+                      cmd = [sys.executable, "-I", str(router), "--event", env["GITHUB_EVENT_NAME"], "--base", base,
                              "--head", env["ROUTE_HEAD_SHA"], "--candidate", env["GITHUB_SHA"]]
                       result = subprocess.run(cmd + ["--format", "route-v3"], capture_output=True, text=True)
                       if result.returncode == 2 and not result.stdout and result.stderr.splitlines()[-1:] == [
