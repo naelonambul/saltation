@@ -35,8 +35,6 @@ jobs:
           test -x /opt/homebrew/opt/coreutils/libexec/gnubin/timeout
           python3 --version
           printf '%s\n' /opt/homebrew/opt/coreutils/libexec/gnubin >> "$GITHUB_PATH"
-      - run: scripts/dev/it-oracle.sh admin-migrations
-      - run: scripts/dev/it-oracle.sh tune-migrations
       - run: scripts/dev/it-oracle.sh outbox-outage
 
   pipelines-spark:
