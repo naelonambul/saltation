@@ -377,14 +377,15 @@ async fn analyst_expiry_uses_wall_time_with_independent_revocation() {
         state: api.state.clone(),
     };
     let witness = tokio::spawn(async move {
-        let past = wall() - Duration::minutes(2);
-        clock_set(
-            &test_api,
-            "BACKFILL".into(),
-            past,
-            business_date(past).pred_opt().unwrap(),
-        )
-        .await;
+        // Keep completed rollover runs covered while testing beyond the token's wall expiry.
+        let rolled = stored.2;
+        let future_date = business_date(wall()).max(rolled).succ_opt().unwrap();
+        let future = future_date
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_local_timezone(kst())
+            .unwrap();
+        clock_set(&test_api, "BACKFILL".into(), future, rolled).await;
         let before = wall();
         let (_, token) = issue(&test_api).await;
         let after = wall();
@@ -392,14 +393,7 @@ async fn analyst_expiry_uses_wall_time_with_independent_revocation() {
         assert!(
             expiry >= before + Duration::minutes(30) && expiry <= after + Duration::minutes(30)
         );
-        let future = expiry + Duration::minutes(5);
-        clock_set(
-            &test_api,
-            "BACKFILL".into(),
-            future,
-            business_date(future).pred_opt().unwrap(),
-        )
-        .await;
+        assert!(future > expiry);
         check(
             read(&test_api.public, PROBE, Some(&token)).await,
             200,
