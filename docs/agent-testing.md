@@ -35,6 +35,7 @@ unset SALTATION_IT_DIR
 | Goal | Command | Evidence |
 | --- | --- | --- |
 | Rust bank or generator tests without Oracle | `scripts/dev/ci-rust.sh test` or `scripts/dev/ci-generator.sh test` | The selected test runner exits successfully. |
+| Single-session component gates without Oracle | `scripts/dev/ci-{rust,generator,loadtest,web,pipelines,ml}.sh gate` | Runs formatting/lint, type/compile checks, and tests in one prepared container per component. |
 | Transfer contracts or recorded outcomes | `scripts/dev/it-oracle.sh migrations`, then invoke the same script with `transfers` or `outcomes` | The migration and selected test assertions pass. Supply one target per invocation. |
 | Scenario records across Oracle, `bank_logs`, and `truth` | `scripts/dev/it-oracle.sh generator-scenarios` | A bounded A–D fixture drives the bank over HTTP and the verifier prints `test generator_scenarios_proof ... ok`. |
 | Full verification | Run the native commands in the [repository workflow](../.github/workflows/repository.yml), or inspect its `summary` in CI. | The full Oracle job runs `all-with-browser-dates` in one Oracle/Mongo lifetime. |
