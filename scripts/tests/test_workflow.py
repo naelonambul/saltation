@@ -32,7 +32,7 @@ class WorkflowInvariants(unittest.TestCase):
             "scripts/dev/check-classic-compose.sh",
             "python3 scripts/ops/check_compose_budget.py static --classic",
         ):
-            step = ("      - if: steps.verification-route.outputs.mode != 'docs-only'\n"
+            step = ("      - if: steps.verification-route.outputs.run_compose_preflight == 'true'\n"
                     f"        timeout-minutes: 2\n        run: {command}\n")
             self.assertIn(step, block)
             block = block.replace(step, "", 1)
@@ -150,6 +150,8 @@ class WorkflowInvariants(unittest.TestCase):
         oracle = job_block(self.text, "oracle")
         self.assertIn("id: verification-route", guardrails)
         self.assertIn("steps.verification-route.outputs.mode", guardrails)
+        for group in ("rust_bank", "rust_generator", "rust_loadtest", "web", "python", "oracle", "compose_preflight"):
+            self.assertIn("run_" + group + ": ${{ steps.verification-route.outputs.run_" + group + " }}", guardrails)
         selector = guardrails.index("id: verification-route")
         for command in (
             "python3 scripts/policy.py", "python3 scripts/comment_ratchet.py",
@@ -157,24 +159,27 @@ class WorkflowInvariants(unittest.TestCase):
         ):
             self.assertLess(selector, guardrails.index(command), command)
         self.assertIn("needs: [guardrails, identity]", oracle)
-        docs_only = "needs.guardrails.outputs.verification_mode == 'docs-only'"
+        docs_only = "needs.guardrails.outputs.run_oracle != 'true'"
         self.assertIn(docs_only + """ && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]'""", oracle)
-        self.assertIn(docs_only + " && 'docs-only' || 'full'", oracle)
+        self.assertIn(docs_only + " && 'not-applicable' || 'full'", oracle)
         self.assertIn("github.event.pull_request.base.sha || github.event.before", self.text)
         self.assertIn("github.event.pull_request.head.sha || github.sha", self.text)
         trust = next(line.strip() for line in self.text.splitlines() if line.startswith("  ROUTE_TRUSTED:"))
         self.assertEqual(trust, "ROUTE_TRUSTED: $" + "{{ github.event_name == 'pull_request' && github.base_ref == 'main' }}")
-        self.assertIn('test "$ROUTE_TRUSTED" = true', oracle)
-        archive = 'git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py'
-        for block in (guardrails, oracle):
-            self.assertIn(archive, block)
-            self.assertIn('python3 -Es "$route_dir/scripts/oracle_pr_route.py"', block)
-            self.assertIn('--head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA"', block)
-        self.assertLess(guardrails.index('[ "$ROUTE_TRUSTED" = true ]'), guardrails.index(archive))
-        self.assertIn("mode=full", guardrails)
-        self.assertIn('[ "$decision" = docs-only-v2 ]', guardrails)
-        self.assertIn('test "$mode" = docs-only-v2', oracle)
-        self.assertIn("Oracle integration: not applicable (documentation-only)", oracle)
+        for required in ('env["ROUTE_TRUSTED"] == "true"', 'base + ":scripts/oracle_pr_route.py"',
+                         '["--format", "route-v3"]', 'docs-only-v2', 'mode = "full"', 'if groups["oracle"]'):
+            self.assertIn(required, guardrails)
+        select_script = re.search(
+            r"(?m)^      - name: Select verification mode\n(?:        [^\n]*\n)*?        run: \|\n((?:          .*\n)+)",
+            guardrails,
+        ).group(1)
+        confirm_script = re.search(
+            r"(?m)^      - name: Confirm Oracle routing decision\n(?:        [^\n]*\n)*?        run: \|\n((?:          .*\n)+)",
+            oracle,
+        ).group(1)
+        self.assertEqual(select_script, confirm_script)
+        self.assertNotRegex(self.text, r"(?m)^\s+run:\s+[&*]")
+        self.assertIn("if: env.ORACLE_MODE == 'not-applicable'", oracle)
         self.assertEqual(
             re.findall(r"(?m)^      - if: env\.ORACLE_MODE == 'full'\n(?:        timeout-minutes: \d+\n)?        run: (.+)$", oracle),
             [
@@ -200,11 +205,11 @@ class WorkflowInvariants(unittest.TestCase):
                 self.assertNotIn("continue-on-error", block)
                 self.assertRegex(
                     block,
-                    rf"if: needs\.guardrails\.outputs\.verification_mode == 'docs-only'\s+"
-                    rf"run: echo '{label} checks are not applicable \(documentation-only\)'",
+                    rf"if: needs\.guardrails\.outputs\.run_{group.replace('-', '_')} == 'false'\s+"
+                    rf"run: echo '{label} checks are not applicable'",
                 )
                 checks = re.findall(
-                    r"(?m)^      - if: needs\.guardrails\.outputs\.verification_mode != 'docs-only'\n        run: (.+)$",
+                    rf"(?m)^      - if: needs\.guardrails\.outputs\.run_{group.replace('-', '_')} == 'true'\n        run: (.+)$",
                     block,
                 )
                 self.assertEqual(checks, expected[group])
