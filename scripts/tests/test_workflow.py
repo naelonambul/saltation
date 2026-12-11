@@ -27,6 +27,15 @@ class WorkflowInvariants(unittest.TestCase):
 
     def test_guardrails_run_directly_and_scan_pr_body(self):
         block = job_block(self.text, "guardrails")
+        for command in (
+            "docker compose -f infra/compose/compose.yml --env-file infra/compose/.env.example --profile local --profile tools config -q",
+            "scripts/dev/check-classic-compose.sh",
+            "python3 scripts/ops/check_compose_budget.py static --classic",
+        ):
+            step = ("      - if: steps.verification-route.outputs.mode != 'docs-only'\n"
+                    f"        timeout-minutes: 2\n        run: {command}\n")
+            self.assertIn(step, block)
+            block = block.replace(step, "", 1)
         self.assertNotRegex(block, r"(?m)^\s+(?:-\s+)?(?:if|needs|continue-on-error):")
         self.assertNotIn("|| true", block)
         self.assertNotIn("--files-from", block)
@@ -58,8 +67,12 @@ class WorkflowInvariants(unittest.TestCase):
                 if body == "os._exit(0)":
                     self.assertIn("unittest ended without a successful, nonempty summary", result.stderr)
 
-    def test_rust_build_jobs_remain_serial(self):
-        self.assertRegex(job_block(self.text, "rust"), r'(?m)^      CARGO_BUILD_JOBS: "1"$')
+    def test_cargo_build_jobs_policy(self):
+        for job in ("rust-bank", "rust-generator", "rust-loadtest"):
+            self.assertRegex(job_block(self.text, job), r'(?m)^      CARGO_BUILD_JOBS: "2"$')
+        weekly = (ROOT / ".github/workflows/weekly-fresh.yml").read_text()
+        for block in (job_block(self.text, "oracle"), weekly):
+            self.assertRegex(block, r'(?m)^      CARGO_BUILD_JOBS: "1"$')
 
     def test_no_path_filters(self):
         self.assertNotRegex(self.triggers, r"paths(-ignore)?:")
@@ -98,9 +111,13 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertEqual(re.findall(r"run: (scripts/dev/it-oracle.sh [^\n]+)", weekly),
                          ["scripts/dev/it-oracle.sh all-with-browser-dates --fresh"])
 
-    def test_every_checkout_fetches_full_history(self):
-        checkouts = self.text.count("uses: actions/checkout@")
-        self.assertEqual(checkouts, len(re.findall(r"fetch-depth:\s*0\b", self.text)))
+    def test_checkout_history_for_routing(self):
+        for job in ("guardrails", "oracle"):
+            block = job_block(self.text, job)
+            self.assertGreater(block.count("uses: actions/checkout@"), 0)
+            self.assertEqual(block.count("uses: actions/checkout@"), block.count("fetch-depth: 0"))
+        for job in ("rust-bank", "rust-generator", "rust-loadtest", "web", "python"):
+            self.assertNotIn("fetch-depth:", job_block(self.text, job))
 
     def test_concurrency_cancels_superseded_runs(self):
         self.assertRegex(self.text, r"(?m)^concurrency:\n(?:  .*\n)*  cancel-in-progress: true")
@@ -161,25 +178,22 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertEqual(
             re.findall(r"(?m)^      - if: env\.ORACLE_MODE == 'full'\n(?:        timeout-minutes: \d+\n)?        run: (.+)$", oracle),
             [
-                "docker compose -f infra/compose/compose.yml --env-file infra/compose/.env.example --profile local --profile tools config -q",
-                "scripts/dev/check-classic-compose.sh",
-                "python3 scripts/ops/check_compose_budget.py static --classic",
                 "scripts/dev/it-oracle.sh all-with-browser-dates",
             ],
         )
 
     def test_native_checks_run_only_for_full_verification(self):
         expected = {
-            "rust": ["scripts/dev/ci-rust.sh gate"] + [
-                f"scripts/dev/ci-{tool}.sh {mode}" for tool in ("generator", "loadtest") for mode in ("lint", "test")
-            ],
+            "rust-bank": ["scripts/dev/ci-rust.sh gate"],
+            "rust-generator": ["scripts/dev/ci-generator.sh gate"],
+            "rust-loadtest": ["scripts/dev/ci-loadtest.sh gate"],
             "web": ["scripts/dev/ci-web.sh gate"],
             "python": ["python3 -m unittest -v " + " ".join(
                 f"scripts/ops/test_{name}.py"
                 for name in ("retention", "event_contracts", "security_negative", "compose_budget", "policy_rules")
             )] + [f"scripts/dev/ci-{tool}.sh gate" for tool in ("pipelines", "ml")],
         }
-        for group, label in (("rust", "Rust"), ("web", "Web"), ("python", "Python")):
+        for group, label in (("rust-bank", "Rust"), ("rust-generator", "Rust"), ("rust-loadtest", "Rust"), ("web", "Web"), ("python", "Python")):
             with self.subTest(group=group):
                 block = job_block(self.text, group)
                 self.assertIn("needs: guardrails", block)

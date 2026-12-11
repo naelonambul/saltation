@@ -8,16 +8,25 @@ run() {
     -v saltation-generator-cargo-target:/target -e CARGO_TARGET_DIR=/target \
     -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" rust:1.99.1-bookworm "$@"
 }
+smoke() {
+  image=$(docker build --quiet --build-arg CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" \
+    -f "$root/generator/Dockerfile" "$root/generator")
+  test "$(docker image inspect -f '{{.Config.User}}' "$image")" = 10001:10001
+  docker run --rm "$image" --help
+}
 case "${1:-}" in
-  lint)
-    run sh -ec 'rustup component add rustfmt clippy && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings'
+  lint|gate)
+    run sh -ec '
+      rustup component add rustfmt clippy
+      cargo fmt --check
+      cargo clippy --locked --all-targets -- -D warnings
+      if [ "$1" = gate ]; then cargo test --locked; fi
+    ' sh "$1"
+    if [ "$1" = gate ]; then smoke; fi
     ;;
   test)
     run cargo test --locked
-    image=$(docker build --quiet --build-arg CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" \
-      -f "$root/generator/Dockerfile" "$root/generator")
-    test "$(docker image inspect -f '{{.Config.User}}' "$image")" = 10001:10001
-    docker run --rm "$image" --help
+    smoke
     ;;
-  *) echo "usage: $0 lint|test" >&2; exit 2 ;;
+  *) echo "usage: $0 lint|test|gate" >&2; exit 2 ;;
 esac
