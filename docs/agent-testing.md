@@ -93,4 +93,4 @@ done
 ```
 
 Run `scripts/dev/ci-local.sh` for advisory Tier 1 feedback or add `--dry-run` to inspect the selected commands and Oracle requirement.
-Tier 4 runs Oracle migration and outage proofs and local PySpark integration tests in `.github/workflows/weekly-qualification.yml` each Sunday.
+Tier 4 runs the Oracle outbox-outage proof and local PySpark integration tests in `.github/workflows/weekly-qualification.yml` each Sunday.
