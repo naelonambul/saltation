@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -227,6 +228,51 @@ class OraclePrRoute(unittest.TestCase):
         (self.root / ".git").rename(self.root / "git-backup")
         self.assertEqual(self.decide(commits)[0], "full")
 
+    def route_v3(self, *args):
+        output = subprocess.check_output([sys.executable, str(SCRIPTS / "oracle_pr_route.py"),
+                                          "--format", "route-v3", *args], cwd=self.root)
+        return json.loads(output)
+
+    def test_component_routes(self):
+        keys = set("rust_bank rust_generator rust_loadtest web python oracle compose_preflight".split())
+        cases = {
+            "docs/file.md": "", "bank/crates/saltation-ids/file": "rust_bank python",
+            "bank/file": "rust_bank python compose_preflight oracle", "generator/file": "rust_generator compose_preflight oracle",
+            "loadtest/file": "rust_loadtest", "web/file": "web oracle", "pipelines/file": "python compose_preflight",
+            "ml/file": "python rust_bank", "infra/file": "compose_preflight oracle python",
+            "pipelines/file loadtest/file": "python compose_preflight rust_loadtest",
+            "bank/file generator/file loadtest/file web/file ml/file": " ".join(keys),
+            "bank/src/main.rs": "rust_bank python compose_preflight oracle",
+            "web/bad\tname": " ".join(keys),
+        }
+        for path in ("contracts/file", "scripts/oracle_pr_route.py", ".github/workflows/repository.yml",
+                     "unknown/file", "docs/executable.md", "web/link", ""):
+            cases[path] = " ".join(keys)
+        for paths, expected in cases.items():
+            with self.subTest(paths=paths):
+                self.git("switch", "-qC", "pr", "main")
+                for path in paths.split(" ") if paths else ():
+                    file = self.write(path)
+                    if path in ("docs/executable.md", "bank/src/main.rs"):
+                        file.chmod(0o755)
+                    if path == "web/link":
+                        file.unlink()
+                        file.symlink_to("missing")
+                base, head, candidate = self.candidate(allow_empty=True)
+                def decide(event, base_sha):
+                    return self.route_v3("--event", event, "--base", base_sha, "--head", head, "--candidate", candidate)
+                result = decide("pull_request", base)
+                enabled = set(expected.split())
+                self.assertEqual(result["groups"], {k: k in enabled for k in keys})
+                self.assertEqual(result["mode"], "full" if enabled == keys else "component" if enabled else "docs-only")
+                if paths == "docs/file.md":
+                    self.assertEqual(decide("push", base)["mode"], "full")
+                    self.assertEqual(decide("pull_request", head)["mode"], "full")
+                    self.write("dirty")
+                    self.assertEqual(self.route_v3("--local-change", "test")["mode"], "full")
+                    (self.root / "dirty").unlink()
+                self.git("reset", "--hard", base + "^")
+
     def run_routing_step(self, name, commits, *, event="pull_request", trusted=True):
         base, head, candidate = commits
         output = self.output
@@ -244,22 +290,50 @@ class OraclePrRoute(unittest.TestCase):
             "ROUTE_HEAD_SHA": head,
             "ROUTE_TRUSTED": str(trusted).lower(),
             "GITHUB_OUTPUT": str(output),
+            "ORACLE_MODE": "not-applicable" if name.startswith("Confirm") else "",
         }
         return subprocess.run(["bash", "-e", "-c", script], cwd=self.root, env=env, capture_output=True, text=True)
 
     def guardrails_workflow_decision(self, commits, event="pull_request", trusted=True):
         result = self.run_routing_step("Select verification mode", commits, event=event, trusted=trusted)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return self.output.read_text()
+        lines = self.output.read_text().splitlines()
+        mode = lines[0]
+        keys = "rust_bank rust_generator rust_loadtest web python oracle compose_preflight".split()
+        enabled = keys if mode == "mode=full" else ["rust_bank", "python", "oracle", "compose_preflight"] if mode == "mode=component" else []
+        self.assertEqual(lines[1:], [f"run_{k}={str(k in enabled).lower()}" for k in keys])
+        return mode + "\n"
 
     def test_oracle_confirmation_fails_when_the_base_rejects_docs_only(self):
         self.write("docs/README.md")
         self.write("bank/src/main.rs")
         commits = self.candidate(classifier_on_base=True)
-        result = self.run_routing_step("Confirm documentation-only decision", commits)
+        result = self.run_routing_step("Confirm Oracle routing decision", commits)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Verification routing: full", result.stderr)
+        self.assertIn("Oracle verification required", result.stderr)
         self.assertNotIn("not applicable", result.stdout)
+
+    def test_base_protocol_negotiation(self):
+        legacy = """import argparse
+parser = argparse.ArgumentParser()
+for name in ("event", "base", "head", "candidate"):
+    parser.add_argument("--" + name)
+parser.parse_args()
+print("docs-only-v2")
+"""
+        for program, mode in ((legacy, "docs-only"), ("print('docs-only-v2')", "full"),
+                              ("print('{}')", "full"), ("raise SystemExit(2)", "full")):
+            with self.subTest(program=program):
+                self.git("switch", "-q", "main")
+                self.write("scripts/oracle_pr_route.py", program)
+                self.commit()
+                self.git("switch", "-qC", "pr", "main")
+                self.write("docs/file.md")
+                commits = self.candidate()
+                self.assertEqual(self.guardrails_workflow_decision(commits), f"mode={mode}\n")
+                confirmation = self.run_routing_step("Confirm Oracle routing decision", commits)
+                self.assertEqual(confirmation.returncode == 0, mode == "docs-only")
+                self.git("reset", "--hard", commits[0] + "^^")
 
     def test_pr_with_no_base_classifier_requires_oci(self):
         self.write("docs/README.md")
@@ -271,12 +345,12 @@ class OraclePrRoute(unittest.TestCase):
         output = self.guardrails_workflow_decision(commits)
         self.assertEqual(output, "mode=docs-only\n")
 
-    def test_workflow_requires_full_for_mixed_change(self):
+    def test_workflow_requires_component_for_mixed_change(self):
         self.write_csv_docs()
         self.write("bank/src/main.rs")
         commits = self.candidate(classifier_on_base=True)
         output = self.guardrails_workflow_decision(commits)
-        self.assertEqual(output, "mode=full\n")
+        self.assertEqual(output, "mode=component\n")
 
     def test_workflow_requires_full_for_untrusted_pr_base(self):
         self.write_csv_docs()

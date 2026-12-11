@@ -26,6 +26,13 @@ jobs:
     timeout-minutes: 15
     outputs:
       verification_mode: ${{ steps.verification-route.outputs.mode }}
+      run_rust_bank: ${{ steps.verification-route.outputs.run_rust_bank }}
+      run_rust_generator: ${{ steps.verification-route.outputs.run_rust_generator }}
+      run_rust_loadtest: ${{ steps.verification-route.outputs.run_rust_loadtest }}
+      run_web: ${{ steps.verification-route.outputs.run_web }}
+      run_python: ${{ steps.verification-route.outputs.run_python }}
+      run_oracle: ${{ steps.verification-route.outputs.run_oracle }}
+      run_compose_preflight: ${{ steps.verification-route.outputs.run_compose_preflight }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,19 +44,55 @@ jobs:
       - name: Select verification mode
         id: verification-route
         run: |
-          set -o pipefail
-          route_dir=$(mktemp -d)
-          trap 'rm -rf "$route_dir"' EXIT
-          mode=full
-          if [ "$ROUTE_TRUSTED" = true ] &&
-             [[ "$ROUTE_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
-             git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py | tar -xf - -C "$route_dir" &&
-             decision=$(python3 -Es "$route_dir/scripts/oracle_pr_route.py" --event "$GITHUB_EVENT_NAME" \
-               --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA") &&
-             [ "$decision" = docs-only-v2 ]; then
-            mode=docs-only
-          fi
-          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+          python3 -I - <<'PYTHON'
+          import json, os, re, subprocess, sys, tempfile
+          from pathlib import Path
+          env = os.environ
+          keys = "rust_bank rust_generator rust_loadtest web python oracle compose_preflight".split()
+          mode = "full"
+          groups = dict.fromkeys(keys, True)
+          base = env["ROUTE_BASE_SHA"]
+          if env["ROUTE_TRUSTED"] == "true" and env["GITHUB_EVENT_NAME"] == "pull_request" and re.fullmatch("[0-9a-f]{40}", base):
+              try:
+                  with tempfile.TemporaryDirectory() as directory:
+                      router = Path(directory) / "oracle_pr_route.py"
+                      router.write_bytes(subprocess.check_output(["git", "show", base + ":scripts/oracle_pr_route.py"]))
+                      cmd = [sys.executable, "-I", str(router), "--event", "pull_request", "--base", base,
+                             "--head", env["ROUTE_HEAD_SHA"], "--candidate", env["GITHUB_SHA"]]
+                      result = subprocess.run(cmd + ["--format", "route-v3"], capture_output=True, text=True)
+                      if result.returncode == 2 and not result.stdout and result.stderr.splitlines()[-1:] == [
+                          "oracle_pr_route.py: error: unrecognized arguments: --format route-v3"
+                      ]:
+                          if subprocess.check_output(cmd, text=True) == "docs-only-v2\n":
+                              mode, groups = "docs-only", dict.fromkeys(keys, False)
+                      else:
+                          result.check_returncode()
+                          def unique(pairs):
+                              if len(dict(pairs)) != len(pairs):
+                                  raise ValueError("duplicate key")
+                              return dict(pairs)
+                          data = json.loads(result.stdout, object_pairs_hook=unique)
+                          flags = data["groups"]
+                          if (len(result.stdout.splitlines()) != 1 or set(data) != {"groups", "mode", "protocol", "reason"}
+                              or data["protocol"] != "route-v3" or not isinstance(data["reason"], str)
+                              or set(flags) != set(keys) or any(type(flags[k]) is not bool for k in keys)):
+                              raise ValueError("invalid route-v3 record")
+                          expected = "full" if all(flags.values()) else "component" if any(flags.values()) else "docs-only"
+                          if data["mode"] != expected:
+                              raise ValueError("inconsistent route-v3 mode")
+                          mode, groups = expected, flags
+              except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RecursionError) as error:
+                  print(error, file=sys.stderr)
+          if env.get("ORACLE_MODE") == "not-applicable":
+              if groups["oracle"]:
+                  sys.exit("Oracle verification required")
+              print("Oracle integration: not applicable")
+          else:
+              with open(env["GITHUB_OUTPUT"], "a") as output:
+                  print("mode=" + mode, file=output)
+                  for key in keys:
+                      print(f"run_{key}={str(groups[key]).lower()}", file=output)
+          PYTHON
       - name: Resolve comparison base
         env:
           EVENT: ${{ github.event_name }}
@@ -84,13 +127,13 @@ jobs:
             echo 'unittest ended without a successful, nonempty summary' >&2
             exit 1
           fi
-      - if: steps.verification-route.outputs.mode != 'docs-only'
+      - if: steps.verification-route.outputs.run_compose_preflight == 'true'
         timeout-minutes: 2
         run: docker compose -f infra/compose/compose.yml --env-file infra/compose/.env.example --profile local --profile tools config -q
-      - if: steps.verification-route.outputs.mode != 'docs-only'
+      - if: steps.verification-route.outputs.run_compose_preflight == 'true'
         timeout-minutes: 2
         run: scripts/dev/check-classic-compose.sh
-      - if: steps.verification-route.outputs.mode != 'docs-only'
+      - if: steps.verification-route.outputs.run_compose_preflight == 'true'
         timeout-minutes: 2
         run: python3 scripts/ops/check_compose_budget.py static --classic
 
@@ -127,13 +170,13 @@ jobs:
       CARGO_BUILD_JOBS: "2"
     steps:
       - name: Record documentation-only result
-        if: needs.guardrails.outputs.verification_mode == 'docs-only'
-        run: echo 'Rust checks are not applicable (documentation-only)'
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        if: needs.guardrails.outputs.run_rust_bank == 'false'
+        run: echo 'Rust checks are not applicable'
+      - if: needs.guardrails.outputs.run_rust_bank == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_rust_bank == 'true'
         run: scripts/dev/ci-rust.sh gate
 
   rust-generator:
@@ -144,13 +187,13 @@ jobs:
       CARGO_BUILD_JOBS: "2"
     steps:
       - name: Record documentation-only result
-        if: needs.guardrails.outputs.verification_mode == 'docs-only'
-        run: echo 'Rust checks are not applicable (documentation-only)'
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        if: needs.guardrails.outputs.run_rust_generator == 'false'
+        run: echo 'Rust checks are not applicable'
+      - if: needs.guardrails.outputs.run_rust_generator == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_rust_generator == 'true'
         run: scripts/dev/ci-generator.sh gate
 
   rust-loadtest:
@@ -161,13 +204,13 @@ jobs:
       CARGO_BUILD_JOBS: "2"
     steps:
       - name: Record documentation-only result
-        if: needs.guardrails.outputs.verification_mode == 'docs-only'
-        run: echo 'Rust checks are not applicable (documentation-only)'
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        if: needs.guardrails.outputs.run_rust_loadtest == 'false'
+        run: echo 'Rust checks are not applicable'
+      - if: needs.guardrails.outputs.run_rust_loadtest == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_rust_loadtest == 'true'
         run: scripts/dev/ci-loadtest.sh gate
 
   web:
@@ -176,13 +219,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Record documentation-only result
-        if: needs.guardrails.outputs.verification_mode == 'docs-only'
-        run: echo 'Web checks are not applicable (documentation-only)'
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        if: needs.guardrails.outputs.run_web == 'false'
+        run: echo 'Web checks are not applicable'
+      - if: needs.guardrails.outputs.run_web == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_web == 'true'
         run: scripts/dev/ci-web.sh gate
 
   python:
@@ -191,30 +234,30 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Record documentation-only result
-        if: needs.guardrails.outputs.verification_mode == 'docs-only'
-        run: echo 'Python checks are not applicable (documentation-only)'
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+        if: needs.guardrails.outputs.run_python == 'false'
+        run: echo 'Python checks are not applicable'
+      - if: needs.guardrails.outputs.run_python == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_python == 'true'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_python == 'true'
         run: python3 -m unittest -v scripts/ops/test_retention.py scripts/ops/test_event_contracts.py scripts/ops/test_security_negative.py scripts/ops/test_compose_budget.py scripts/ops/test_policy_rules.py
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_python == 'true'
         run: scripts/dev/ci-pipelines.sh gate
-      - if: needs.guardrails.outputs.verification_mode != 'docs-only'
+      - if: needs.guardrails.outputs.run_python == 'true'
         run: scripts/dev/ci-ml.sh gate
 
   # Allocate the self-hosted Mac mini Oracle runner only when the Oracle check group applies and trusted gates pass.
   oracle:
     needs: [guardrails, identity]
-    runs-on: ${{ fromJSON(needs.guardrails.outputs.verification_mode == 'docs-only' && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]') }}
+    runs-on: ${{ fromJSON(needs.guardrails.outputs.run_oracle != 'true' && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","saltation-oracle"]') }}
     timeout-minutes: 120
     env:
-      ORACLE_MODE: ${{ needs.guardrails.outputs.verification_mode == 'docs-only' && 'docs-only' || 'full' }}
+      ORACLE_MODE: ${{ needs.guardrails.outputs.run_oracle != 'true' && 'not-applicable' || 'full' }}
       CARGO_BUILD_JOBS: "1"
       DOCKER_CONTEXT: colima
     steps:
@@ -223,7 +266,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: env.ORACLE_MODE == 'docs-only'
+        if: env.ORACLE_MODE == 'not-applicable'
         with:
           python-version: "3.14"
       - name: Expose macOS CI tools
@@ -233,18 +276,58 @@ jobs:
           test -x /opt/homebrew/opt/coreutils/libexec/gnubin/timeout
           python3 --version
           printf '%s\n' /opt/homebrew/opt/coreutils/libexec/gnubin >> "$GITHUB_PATH"
-      - name: Confirm documentation-only decision
-        if: env.ORACLE_MODE == 'docs-only'
+      - name: Confirm Oracle routing decision
+        if: env.ORACLE_MODE == 'not-applicable'
         run: |
-          set -o pipefail
-          route_dir=$(mktemp -d)
-          trap 'rm -rf "$route_dir"' EXIT
-          test "$ROUTE_TRUSTED" = true
-          git archive "$ROUTE_BASE_SHA" scripts/oracle_pr_route.py | tar -xf - -C "$route_dir"
-          mode=$(python3 -Es "$route_dir/scripts/oracle_pr_route.py" --event "$GITHUB_EVENT_NAME" \
-            --base "$ROUTE_BASE_SHA" --head "$ROUTE_HEAD_SHA" --candidate "$GITHUB_SHA")
-          test "$mode" = docs-only-v2
-          echo 'Oracle integration: not applicable (documentation-only)'
+          python3 -I - <<'PYTHON'
+          import json, os, re, subprocess, sys, tempfile
+          from pathlib import Path
+          env = os.environ
+          keys = "rust_bank rust_generator rust_loadtest web python oracle compose_preflight".split()
+          mode = "full"
+          groups = dict.fromkeys(keys, True)
+          base = env["ROUTE_BASE_SHA"]
+          if env["ROUTE_TRUSTED"] == "true" and env["GITHUB_EVENT_NAME"] == "pull_request" and re.fullmatch("[0-9a-f]{40}", base):
+              try:
+                  with tempfile.TemporaryDirectory() as directory:
+                      router = Path(directory) / "oracle_pr_route.py"
+                      router.write_bytes(subprocess.check_output(["git", "show", base + ":scripts/oracle_pr_route.py"]))
+                      cmd = [sys.executable, "-I", str(router), "--event", "pull_request", "--base", base,
+                             "--head", env["ROUTE_HEAD_SHA"], "--candidate", env["GITHUB_SHA"]]
+                      result = subprocess.run(cmd + ["--format", "route-v3"], capture_output=True, text=True)
+                      if result.returncode == 2 and not result.stdout and result.stderr.splitlines()[-1:] == [
+                          "oracle_pr_route.py: error: unrecognized arguments: --format route-v3"
+                      ]:
+                          if subprocess.check_output(cmd, text=True) == "docs-only-v2\n":
+                              mode, groups = "docs-only", dict.fromkeys(keys, False)
+                      else:
+                          result.check_returncode()
+                          def unique(pairs):
+                              if len(dict(pairs)) != len(pairs):
+                                  raise ValueError("duplicate key")
+                              return dict(pairs)
+                          data = json.loads(result.stdout, object_pairs_hook=unique)
+                          flags = data["groups"]
+                          if (len(result.stdout.splitlines()) != 1 or set(data) != {"groups", "mode", "protocol", "reason"}
+                              or data["protocol"] != "route-v3" or not isinstance(data["reason"], str)
+                              or set(flags) != set(keys) or any(type(flags[k]) is not bool for k in keys)):
+                              raise ValueError("invalid route-v3 record")
+                          expected = "full" if all(flags.values()) else "component" if any(flags.values()) else "docs-only"
+                          if data["mode"] != expected:
+                              raise ValueError("inconsistent route-v3 mode")
+                          mode, groups = expected, flags
+              except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RecursionError) as error:
+                  print(error, file=sys.stderr)
+          if env.get("ORACLE_MODE") == "not-applicable":
+              if groups["oracle"]:
+                  sys.exit("Oracle verification required")
+              print("Oracle integration: not applicable")
+          else:
+              with open(env["GITHUB_OUTPUT"], "a") as output:
+                  print("mode=" + mode, file=output)
+                  for key in keys:
+                      print(f"run_{key}={str(groups[key]).lower()}", file=output)
+          PYTHON
       - if: env.ORACLE_MODE == 'full'
         timeout-minutes: 90
         run: scripts/dev/it-oracle.sh all-with-browser-dates
