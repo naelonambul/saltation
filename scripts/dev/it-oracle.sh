@@ -293,10 +293,13 @@ dev_image() {
 # in one cargo invocation (single-threaded) in a container named for cleanup.
 cargo_test() {
   local tests=() args=()
-  while [ $# -gt 0 ] && [ "$1" != -- ]; do tests+=(--test "$1"); shift; done
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    if [ "$1" = --no-run ]; then tests+=(--no-run); else tests+=(--test "$1"); fi
+    shift
+  done
   [ "${1:-}" = -- ] && { shift; args=("$@"); }
   local extra_env=()
-  [ -n "${OUTBOX_OUTAGE_TEST:-}" ] && extra_env=(-e OUTBOX_OUTAGE_TEST)
+  [ -n "${OUTBOX_OUTAGE_TEST:-}" ] && extra_env=(-e OUTBOX_OUTAGE_TEST -e OUTBOX_OUTAGE_READY_FILE=/outage/ready -v "$ready_dir:/outage")
   [ -n "${E2E_SINCE:-}" ] && extra_env=(-e E2E_SINCE -e MONGO_TRUTH_URI -e E2E_ATM -v "${project}_applogs:/var/log/saltation:ro")
   if [ -n "${GENERATOR_SCENARIOS_FIXTURE:-}" ]; then
     extra_env+=(-e GENERATOR_SCENARIOS_FIXTURE -e MONGO_TRUTH_URI -e SALTATION_LOG_DIR=/var/log/saltation
@@ -481,14 +484,26 @@ mongo_users() {
   echo "mongo-users: each user is denied on the other database"
 }
 
-# Stops MongoDB 10 s into the outage test for 120 s, then starts it again.
+# Stops MongoDB for 120 s once the workload signals readiness.
 outbox_outage() {
-  ( sleep 10; "${compose[@]}" stop mongo >/dev/null; echo "outage: mongo stopped";
-    sleep 120; "${compose[@]}" start mongo >/dev/null; echo "outage: mongo started" ) 9>&- &
+  cargo_test outbox --no-run || return
+  local ready_dir rc=0
+  ready_dir=$(mktemp -d "$build_stamps/outage.XXXXXX") || return
+  ( deadline=$((SECONDS + 240))
+    until [ -f "$ready_dir/ready" ]; do
+      if (( SECONDS >= deadline )); then echo "outage: readiness timeout" >&2; exit 1; fi
+      sleep 1
+    done
+    "${compose[@]}" stop mongo >/dev/null || exit 1; echo "outage: mongo stopped";
+    sleep 120; "${compose[@]}" start mongo >/dev/null || exit 1; echo "outage: mongo started" ) 9>&- &
   local chaos=$!
   bg_pids+=("$chaos")
-  OUTBOX_OUTAGE_TEST=1 cargo_test outbox -- --ignored --exact outage_then_full_delivery --nocapture
-  wait "$chaos"
+  OUTBOX_OUTAGE_TEST=1 cargo_test outbox -- --ignored --exact outage_then_full_delivery --nocapture || rc=$?
+  if [ "$rc" -ne 0 ] && [ ! -f "$ready_dir/ready" ]; then
+    kill "$chaos" 2>/dev/null || true
+  fi
+  wait "$chaos" || { [ "$rc" -ne 0 ] || return 1; }
+  return "$rc"
 }
 
 # Runs the whole stack: a request to the bank must appear in Loki (via
@@ -712,7 +727,7 @@ browser_dates() {
     || { echo "browser-dates: missing fixture credentials" >&2; return 1; }
   docker run --rm --label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True" \
     --network "${project}_edge" -v "$root/web":/web-src:ro \
-    -v saltation-pnpm-store:/pnpm-store -e npm_config_store_dir=/pnpm-store -e CI=true \
+    -v saltation-pnpm-store:/pnpm-store -e npm_config_store_dir=/pnpm-store -e CI=true -e SALTATION_E2E_REQUIRE_CREDS=1 \
     -e E2E_BASE_URL=http://web:8088 -e E2E_PHONE="$phone" -e E2E_PASSWORD="$password" -e E2E_TO_ACCOUNT="$to_account" \
     mcr.microsoft.com/playwright:v1.55.0-noble sh -ec '
       mkdir -p /tmp/web
