@@ -193,6 +193,7 @@ for (const name of ["bank_logs", "truth"]) {
 }
 
 build_stamps=$(mktemp -d)
+outage_ready_dir=""
 stack_ready=no
 bg_pids=()
 cleanup_it() {
@@ -202,7 +203,7 @@ cleanup_it() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
-  rm -rf "$build_stamps" >/dev/null 2>&1 || true
+  rm -rf "$build_stamps" ${outage_ready_dir:+"$outage_ready_dir"} >/dev/null 2>&1 || true
   if [[ "${restored_outbox_mode:-0}" == 0 ]]; then
     docker rm -f "$cargo_name" >/dev/null 2>&1 || true
     docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.oneoff=True" \
@@ -299,8 +300,8 @@ cargo_test() {
   done
   [ "${1:-}" = -- ] && { shift; args=("$@"); }
   local extra_env=()
-  [ -n "${OUTBOX_OUTAGE_TEST:-}" ] && extra_env=(-e OUTBOX_OUTAGE_TEST -e OUTBOX_OUTAGE_READY_FILE=/outage/ready -v "$ready_dir:/outage")
-  [ -n "${E2E_SINCE:-}" ] && extra_env=(-e E2E_SINCE -e MONGO_TRUTH_URI -e E2E_ATM -v "${project}_applogs:/var/log/saltation:ro")
+  [ "${OUTBOX_OUTAGE_TEST:-}" = 1 ] && extra_env+=(-e OUTBOX_OUTAGE_TEST -e OUTBOX_OUTAGE_READY_FILE=/outage/ready --mount "type=bind,source=$outage_ready_dir,target=/outage")
+  [ -n "${E2E_SINCE:-}" ] && extra_env+=(-e E2E_SINCE -e MONGO_TRUTH_URI -e E2E_ATM -v "${project}_applogs:/var/log/saltation:ro")
   if [ -n "${GENERATOR_SCENARIOS_FIXTURE:-}" ]; then
     extra_env+=(-e GENERATOR_SCENARIOS_FIXTURE -e MONGO_TRUTH_URI -e SALTATION_LOG_DIR=/var/log/saltation
       -e SALTATION_PUBLIC_URL=http://bank:8080 -e SALTATION_GENERATOR_URL=http://bank:8080
@@ -486,11 +487,11 @@ mongo_users() {
 
 # Stops MongoDB for 120 s once the workload signals readiness.
 outbox_outage() {
-  cargo_test outbox --no-run || return
-  local ready_dir rc=0
-  ready_dir=$(mktemp -d "$state_dir/outage.XXXXXX") || return
+  OUTBOX_OUTAGE_TEST= cargo_test outbox --no-run || return
+  local rc=0
+  outage_ready_dir=$(mktemp -d "$state_dir/outage.XXXXXX") || return
   ( deadline=$((SECONDS + 240))
-    until [ -f "$ready_dir/ready" ]; do
+    until [ -f "$outage_ready_dir/ready" ]; do
       if (( SECONDS >= deadline )); then echo "outage: readiness timeout" >&2; exit 1; fi
       sleep 1
     done
@@ -499,11 +500,13 @@ outbox_outage() {
   local chaos=$!
   bg_pids+=("$chaos")
   OUTBOX_OUTAGE_TEST=1 cargo_test outbox -- --ignored --exact outage_then_full_delivery --nocapture || rc=$?
-  if [ "$rc" -ne 0 ] && [ ! -f "$ready_dir/ready" ]; then
+  if [ "$rc" -ne 0 ] && [ ! -f "$outage_ready_dir/ready" ]; then
     kill "$chaos" 2>/dev/null || true
   fi
   wait "$chaos" || { [ "$rc" -ne 0 ] || rc=1; }
-  rm -rf "$ready_dir"
+  bg_pids=()
+  rm -rf "$outage_ready_dir"
+  outage_ready_dir=""
   return "$rc"
 }
 
