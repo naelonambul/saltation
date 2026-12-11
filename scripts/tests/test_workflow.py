@@ -111,6 +111,20 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertEqual(re.findall(r"run: (scripts/dev/it-oracle.sh [^\n]+)", weekly),
                          ["scripts/dev/it-oracle.sh all-with-browser-dates --fresh"])
 
+    def test_qualification_security(self):
+        weekly = WORKFLOW.with_name("weekly-qualification.yml").read_text()
+        self.assertIn("\npermissions:\n  contents: read\n\n", weekly)
+        self.assertNotRegex(weekly, r"(?m)(?:^|\s)[&*][\w-]+")
+        self.assertIn('      CARGO_BUILD_JOBS: "1"', job_block(weekly, "oracle-qualification"))
+        checkout = re.search(r"uses: (actions/checkout@[0-9a-f]{40}) ", WORKFLOW.with_name("weekly-fresh.yml").read_text())[1]
+        for job in ("oracle-qualification", "pipelines-spark"):
+            block = job_block(weekly, job)
+            self.assertEqual(re.findall(r"uses: (\S+)", block), [checkout])
+            self.assertIn("          persist-credentials: false", block)
+            guard = 'if [ "$GITHUB_REF" != "refs/heads/main" ]; then'
+            self.assertLess(block.index(guard), block.index("exit 1"))
+            self.assertLess(block.index("exit 1"), block.index("uses:"))
+
     def test_checkout_history_for_routing(self):
         for job in ("guardrails", "oracle"):
             block = job_block(self.text, job)

@@ -91,3 +91,6 @@ for volume in ${owned[@]+"${owned[@]}"}; do
   docker volume rm "$volume" || exit 1
 done
 ```
+
+Run `scripts/dev/ci-local.sh` for advisory Tier 1 feedback or add `--dry-run` to inspect the selected commands and Oracle requirement.
+Tier 4 runs Oracle migration and outage proofs and local PySpark integration tests in `.github/workflows/weekly-qualification.yml` each Sunday.
