@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -16,6 +17,19 @@ REGULAR_CHANGES = {
 }
 
 
+GROUPS = ("rust_bank", "rust_generator", "rust_loadtest", "web", "python", "oracle", "compose_preflight")
+COMPONENTS = {
+    "bank/crates/saltation-ids/": ("rust_bank", "python"),
+    "bank/": ("rust_bank", "python", "oracle", "compose_preflight"),
+    "generator/": ("rust_generator", "oracle", "compose_preflight"),
+    "loadtest/": ("rust_loadtest",),
+    "web/": ("web", "oracle"),
+    "pipelines/": ("python", "compose_preflight"),
+    "ml/": ("python", "rust_bank"),
+    "infra/": ("compose_preflight", "oracle", "python"),
+}
+
+
 def git(root: Path, *args: str) -> bytes:
     return subprocess.run(["git", *args], cwd=root, capture_output=True, check=True).stdout
 
@@ -28,7 +42,7 @@ def is_document(path: str) -> bool:
     )
 
 
-def documented_paths(root: Path, start: str, end: str) -> list[str]:
+def documented_paths(root: Path, start: str, end: str, groups: set[str] | None = None) -> list[str]:
     raw = git(
         root, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
         "--ignore-submodules=none", "--no-relative", start, end, "--",
@@ -41,10 +55,27 @@ def documented_paths(root: Path, start: str, end: str) -> list[str]:
     for header, filename in zip(fields[0:-1:2], fields[1:-1:2]):
         old_mode, new_mode, _, _, status = header[1:].split()
         path = filename.decode()
-        if not header.startswith(b":") or (status, old_mode, new_mode) not in REGULAR_CHANGES:
+        if groups is None and (not header.startswith(b":") or (status, old_mode, new_mode) not in REGULAR_CHANGES):
             raise ValueError(f"file mode or change type requires product checks: {ascii(path)}")
-        if not is_document(path):
+        regular = {b"100644", b"100755"}
+        change = (status, old_mode, new_mode)
+        if not header.startswith(b":") or not path.isprintable():
+            raise ValueError("invalid diff record")
+        if is_document(path) and change in REGULAR_CHANGES:
+            paths.append(path)
+            continue
+        if groups is None or not (
+            (status == b"A" and old_mode == b"000000" and new_mode in regular)
+            or (status == b"D" and old_mode in regular and new_mode == b"000000")
+            or (status == b"M" and old_mode in regular and new_mode in regular)
+        ):
             raise ValueError(f"path requires product checks: {ascii(path)}")
+        for prefix, dependencies in COMPONENTS.items():
+            if path.startswith(prefix):
+                groups.update(dependencies)
+                break
+        else:
+            raise ValueError(f"unmapped path: {ascii(path)}")
         paths.append(path)
 
     if not paths:
@@ -56,7 +87,7 @@ def docs_decision(paths: list[str] | set[str]) -> tuple[str, str]:
     return "docs-only", ", ".join(ascii(path) for path in sorted(paths))
 
 
-def classify(root: Path, event: str, base: str, head: str, candidate: str) -> tuple[str, str]:
+def classify(root: Path, event: str, base: str, head: str, candidate: str, groups: set[str] | None = None) -> tuple[str, str]:
     if event not in ("pull_request", "push"):
         return "full", "event is neither a pull request nor a main push"
     try:
@@ -68,14 +99,16 @@ def classify(root: Path, event: str, base: str, head: str, candidate: str) -> tu
         if event == "push":
             if head != candidate or parents != [candidate, base]:
                 raise ValueError("main update is not one commit on the previous tip")
+            if groups is not None:
+                return "full", "main push"
             return docs_decision(documented_paths(root, base, candidate))
         if base == head or parents != [candidate, base, head]:
             raise ValueError("candidate parents differ from the event base and head")
         merge_base = git(root, "merge-base", "--all", base, head).decode().strip()
         if not SHA.fullmatch(merge_base):
             raise ValueError("comparison has no unique merge base")
-        paths = set(documented_paths(root, merge_base, head))
-        paths.update(documented_paths(root, base, candidate))
+        paths = set(documented_paths(root, merge_base, head, groups))
+        paths.update(documented_paths(root, base, candidate, groups))
     except (subprocess.CalledProcessError, OSError):
         return "full", "unable to read the Git comparison"
     except ValueError as exc:
@@ -84,7 +117,7 @@ def classify(root: Path, event: str, base: str, head: str, candidate: str) -> tu
     return docs_decision(paths)
 
 
-def classify_local(root: Path, change: str) -> tuple[str, str]:
+def classify_local(root: Path, change: str, groups: set[str] | None = None) -> tuple[str, str]:
     try:
         if not LOCAL_ID.fullmatch(change):
             raise ValueError("invalid change ID")
@@ -97,7 +130,7 @@ def classify_local(root: Path, change: str) -> tuple[str, str]:
         base = git(root, "merge-base", "--all", baseline, "HEAD").decode().strip()
         if not SHA.fullmatch(base):
             raise ValueError("local comparison has no unique merge base")
-        return docs_decision(documented_paths(root, base, "HEAD"))
+        return docs_decision(documented_paths(root, base, "HEAD", groups))
     except (subprocess.CalledProcessError, OSError):
         return "full", "unable to read the local Git comparison"
     except ValueError as exc:
@@ -109,18 +142,27 @@ def main() -> None:
     parser.add_argument("--local-change")
     for field in ("event", "base", "head", "candidate"):
         parser.add_argument(f"--{field}")
+    parser.add_argument("--format", choices=("legacy", "route-v3"), default="legacy")
     args = parser.parse_args()
+    groups = set() if args.format == "route-v3" else None
     event_args = (args.event, args.base, args.head, args.candidate)
     if args.local_change is not None:
         if any(value is not None for value in event_args):
             parser.error("--local-change cannot be combined with event arguments")
-        mode, reason = classify_local(Path.cwd(), args.local_change)
+        mode, reason = classify_local(Path.cwd(), args.local_change, groups)
     else:
         if any(value is None for value in event_args):
             parser.error("event, base, head and candidate arguments are required")
-        mode, reason = classify(Path.cwd(), *event_args)
+        mode, reason = classify(Path.cwd(), *event_args, groups)
         print(f"Routing commits: base={ascii(args.base)} head={ascii(args.head)} "
               f"candidate={ascii(args.candidate)}", file=sys.stderr)
+    if groups is not None:
+        if mode == "full" or groups == set(GROUPS):
+            mode, groups = "full", set(GROUPS)
+        elif groups:
+            mode = "component"
+        print(json.dumps(dict(protocol="route-v3", mode=mode, groups={g: g in groups for g in GROUPS}, reason=reason)))
+        return
     print(f"Verification routing: {mode}. {reason}", file=sys.stderr)
     print("docs-only-v2" if args.local_change is None and mode == "docs-only" else mode)
 
