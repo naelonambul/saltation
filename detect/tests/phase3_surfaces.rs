@@ -17,6 +17,10 @@ use std::{net::SocketAddr, sync::Arc};
 use tower::ServiceExt;
 
 fn setup(gateway: LlmGateway) -> (Router, String, Arc<InMemoryAlertStore>) {
+    setup_alert(gateway, false)
+}
+
+fn setup_alert(gateway: LlmGateway, correlated: bool) -> (Router, String, Arc<InMemoryAlertStore>) {
     let detector = Detector::load("../bank/crates/saltation-ids/tests/fixtures/minimal").unwrap();
     let events = [Event {
         sensor: "secret".into(),
@@ -25,14 +29,21 @@ fn setup(gateway: LlmGateway) -> (Router, String, Arc<InMemoryAlertStore>) {
         kind: Kind::Alert { sid: Some(42) },
     }];
     let store = InMemoryAlertStore::default();
-    let id = store
-        .upsert(
-            detector
-                .score(&aggregate(&events).unwrap()[0], 60000, &[], &[])
-                .unwrap(),
-        )
-        .alert_id
-        .clone();
+    let mut evidence = detector
+        .score(&aggregate(&events).unwrap()[0], 60000, &[], &[])
+        .unwrap();
+    if correlated {
+        use saltation_ids::correlation::Reason;
+        evidence.correlation = saltation_detect::evidence::Correlation::Correlated {
+            advisory: "step_up",
+            decision_ms: 60000,
+            policy_version: 1,
+            failed_login_ratio: None,
+            transaction_score: None,
+            reasons: vec![Reason::IdsAnomaly, Reason::SnortAlert],
+        };
+    }
+    let id = store.upsert(evidence).alert_id.clone();
     let store = Arc::new(store);
     (api::with_gateway(store.clone(), gateway), id, store)
 }
@@ -79,7 +90,7 @@ fn compat(provider: &str, addr: SocketAddr) -> LlmGateway {
     }
 }
 
-fn assert_schema_order(raw: &str) {
+fn assert_schema_order(raw: &str, text: bool) {
     let mut remaining = raw.split_once(r#""anyOf":["#).unwrap().1;
     for (kind, field) in [
         ("Column", "children"),
@@ -90,6 +101,10 @@ fn assert_schema_order(raw: &str) {
         ("Badge", "value"),
         ("EvidenceList", "value"),
     ] {
+        if kind == "Text" && !text {
+            assert!(!raw.contains(r#""enum":["Text"]"#));
+            continue;
+        }
         let prefix = format!(
             r#""properties":{{"id":{{"type":"string"}},"component":{{"enum":["{kind}"],"type":"string"}},"{field}":"#
         );
@@ -100,9 +115,81 @@ fn assert_schema_order(raw: &str) {
     }
 }
 
+fn check_wire(raw: &str, body: &Value, provider: &str, scored: bool) {
+    let local = provider == "llama";
+    assert_schema_order(raw, !local || scored);
+    let schema = if provider == "openai" {
+        &body["text"]["format"]["schema"]
+    } else {
+        &body["response_format"]["json_schema"]["schema"]
+    };
+    let props = &schema["properties"];
+    if !local {
+        assert!(raw.contains(r#""properties":{"components":"#));
+        assert_eq!(schema["required"], json!(["components", "explanation"]));
+        assert_eq!(
+            props["explanation"],
+            json!({"type":["string","null"],"enum":[null,"ids_anomaly","snort_alert","failed_login_ratio","transaction_score"]})
+        );
+        assert_eq!(
+            body.as_object().unwrap().len(),
+            if provider == "openai" { 6 } else { 3 }
+        );
+        assert!(props.to_string().contains("/severity"));
+        assert!(props.to_string().contains("/route"));
+        return;
+    }
+    assert!(raw.contains(r#""properties":{"explanation":"#));
+    assert_eq!(schema["required"], json!(["explanation", "components"]));
+    assert_eq!(body["temperature"], 0);
+    assert_eq!(body["seed"], 42);
+    assert_eq!(body["repeat_penalty"], 1.0);
+    assert_eq!(body["presence_penalty"], 0);
+    assert_eq!(body["max_tokens"], 512);
+    assert_eq!(
+        body["chat_template_kwargs"],
+        json!({"enable_thinking":false})
+    );
+    let prompt = body["messages"][0]["content"].as_str().unwrap();
+    for path in ["/route", "/severity", "/explanation"] {
+        assert_eq!(prompt.matches(path).count(), usize::from(scored));
+        assert_eq!(props.to_string().contains(path), scored);
+    }
+    let variants = &props["components"]["items"]["anyOf"];
+    if scored {
+        assert_eq!(
+            props["explanation"],
+            json!({"enum":["ids_anomaly","snort_alert"]})
+        );
+        let branches = &variants[3]["properties"]["text"]["anyOf"];
+        assert_eq!(branches.as_array().unwrap().len(), 1);
+        assert_eq!(
+            branches[0]["properties"]["@path"]["enum"],
+            json!(["/explanation"])
+        );
+    } else {
+        assert_eq!(props["explanation"], json!({"enum":[null]}));
+        assert_eq!(
+            variants[3]["properties"]["value"]["properties"]["@path"]["enum"],
+            json!(["/attack_probability"])
+        );
+        assert_eq!(
+            variants[4]["properties"]["value"]["properties"]["@path"]["enum"],
+            json!(["/decision_status", "/advisory"])
+        );
+    }
+}
+
 #[tokio::test]
 async fn wire_contracts() {
-    for provider in ["openai", "llama", "gemini", "claude", "openrouter"] {
+    for (provider, scored) in [
+        ("openai", false),
+        ("llama", false),
+        ("llama", true),
+        ("gemini", false),
+        ("claude", false),
+        ("openrouter", false),
+    ] {
         let native = provider == "openai";
         let path = if native {
             "/v1/responses"
@@ -110,8 +197,8 @@ async fn wire_contracts() {
             "/v1/chat/completions"
         };
         let addr=server(Router::new().route(path,post(move|raw:String|async move{
-            assert_schema_order(&raw);
             let body: Value = serde_json::from_str(&raw).unwrap();
+            check_wire(&raw,&body,provider,scored);
             assert!(!body.to_string().contains("secret"));
             let draft=json!({"components":[{"id":"root","component":"Card","child":"title"},{"id":"title","component":"Badge","value":{"@path":"/decision_status"}}]}).to_string();
             Json(if native{
@@ -129,11 +216,21 @@ async fn wire_contracts() {
                 json!({"choices":[{"message":{"content":draft}}]})
             })
         }))).await;
-        let (app, id, _) = setup(if native {
-            LlmGateway::OpenAIResponses(addr)
-        } else {
-            compat(provider, addr)
-        });
+        let (app, id, store) = setup_alert(
+            if native {
+                LlmGateway::OpenAIResponses(addr)
+            } else {
+                compat(provider, addr)
+            },
+            scored,
+        );
+        if scored {
+            store
+                .get(&id)
+                .unwrap()
+                .score(&DecisionScorer::Mock, &Policy::default())
+                .await;
+        }
         let result = request(&app, &id, true, 200).await.1;
         assert_eq!(result["state"], "complete", "{result}");
         assert_eq!(result["provider"], provider);

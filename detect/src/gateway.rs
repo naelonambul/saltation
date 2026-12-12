@@ -68,9 +68,16 @@ struct Object<T> {
 }
 
 #[derive(Serialize)]
-struct DraftProperties {
-    components: Components,
-    explanation: Value,
+#[serde(untagged)]
+enum DraftProperties {
+    Standard {
+        components: Components,
+        explanation: Value,
+    },
+    Local {
+        explanation: Value,
+        components: Components,
+    },
 }
 
 #[derive(Serialize)]
@@ -115,7 +122,45 @@ enum Output {
     },
 }
 
-fn schema() -> Object<DraftProperties> {
+const REASONS: [&str; 4] = [
+    "ids_anomaly",
+    "snort_alert",
+    "failed_login_ratio",
+    "transaction_score",
+];
+
+struct Local {
+    data: Value,
+    reasons: Vec<&'static str>,
+}
+
+impl Local {
+    fn prompt(&self) -> String {
+        let mut leaves = vec!["s Badge /decision_status"];
+        if !self.data["route"].is_null() {
+            leaves.push("r Badge /route");
+        }
+        leaves.push("a Metric /attack_probability");
+        if !self.data["severity"].is_null() {
+            leaves.push("v Metric /severity");
+        }
+        leaves.push("f EvidenceList /aggregates");
+        let explanation = if self.reasons.is_empty() {
+            "null"
+        } else {
+            leaves.push("x Text /explanation");
+            "one reason ID from reasons"
+        };
+        let ids: Vec<_> = leaves.iter().map(|leaf| &leaf[..1]).collect();
+        format!(
+            "Return one minified JSON LayoutDraft. Write explanation first ({explanation}), then components. Start with id root, component Column, children {}. Add each leaf exactly once in order (id component @path): {}. No other components.",
+            json!(ids),
+            leaves.join(", ")
+        )
+    }
+}
+
+fn schema(local: Option<&Local>) -> Object<DraftProperties> {
     let catalog: Value =
         serde_json::from_str(include_str!("../../contracts/catalogs/analyst-v1.json")).unwrap();
     let mut variants = vec![];
@@ -130,10 +175,27 @@ fn schema() -> Object<DraftProperties> {
     ] {
         let fields = &catalog["components"][kind];
         let (field, spec) = fields.as_object().unwrap().iter().next().unwrap();
+        let mut spec = spec.clone();
+        if let Some(local) = local {
+            match kind {
+                "Text" if local.reasons.is_empty() => continue,
+                "Text" => spec["anyOf"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|branch| branch["type"] == "object"),
+                "Metric" | "Badge" => spec.as_array_mut().unwrap().retain(|path| {
+                    local
+                        .data
+                        .pointer(path.as_str().unwrap())
+                        .is_some_and(|v| !v.is_null())
+                }),
+                _ => {}
+            }
+        }
         let spec = if spec.is_array() {
             json!({"type":"object","additionalProperties":false,"required":["@path"],"properties":{"@path":{"type":"string","enum":spec}}})
         } else {
-            spec.clone()
+            spec
         };
         variants.push(Object {
             kind: "object",
@@ -146,18 +208,38 @@ fn schema() -> Object<DraftProperties> {
             },
         });
     }
+    let components = Components {
+        kind: "array",
+        max_items: 32,
+        items: Items { any_of: variants },
+    };
+    let (required, properties) = if let Some(local) = local {
+        let explanation = if local.reasons.is_empty() {
+            json!({"enum":[null]})
+        } else {
+            json!({"enum":local.reasons})
+        };
+        (
+            ["explanation", "components"],
+            DraftProperties::Local {
+                explanation,
+                components,
+            },
+        )
+    } else {
+        (
+            ["components", "explanation"],
+            DraftProperties::Standard {
+                components,
+                explanation: json!({"type":["string","null"],"enum":[null,"ids_anomaly","snort_alert","failed_login_ratio","transaction_score"]}),
+            },
+        )
+    };
     Object {
         kind: "object",
         additional_properties: false,
-        required: vec!["components".into(), "explanation".into()],
-        properties: DraftProperties {
-            components: Components {
-                kind: "array",
-                max_items: 32,
-                items: Items { any_of: variants },
-            },
-            explanation: json!({"type":["string","null"],"enum":[null,"ids_anomaly","snort_alert","failed_login_ratio","transaction_score"]}),
-        },
+        required: required.map(String::from).into(),
+        properties,
     }
 }
 
@@ -241,13 +323,37 @@ impl LlmGateway {
             Choose explanation from reasons or null. Set explanation to null when reasons is empty. \
             Bind Text to /explanation only when explanation is non-null.";
         let compat = matches!(self, Self::OpenAICompat { .. });
+        let local = if matches!(self, Self::OpenAICompat{provider,..} if provider=="llama") {
+            let data: Value = serde_json::from_str(input).map_err(|_| Failure::InvalidJson)?;
+            let reasons = REASONS
+                .into_iter()
+                .filter(|id| {
+                    data["reasons"]
+                        .as_array()
+                        .is_some_and(|values| values.iter().any(|v| v == *id))
+                })
+                .collect();
+            Some(Local { data, reasons })
+        } else {
+            None
+        };
         let mut format = Format {
             metadata: json!({"name":"LayoutDraft","strict":true}),
-            schema: schema(),
+            schema: schema(local.as_ref()),
         };
         let body = if compat {
+            let mut parameters = json!({"model":self.identity().1,"messages":[{"role":"system","content":instructions},{"role":"user","content":input}]});
+            if let Some(local) = local {
+                parameters["messages"][0]["content"] = json!(local.prompt());
+                parameters["temperature"] = json!(0);
+                parameters["seed"] = json!(42);
+                parameters["repeat_penalty"] = json!(1.0);
+                parameters["presence_penalty"] = json!(0);
+                parameters["max_tokens"] = json!(512);
+                parameters["chat_template_kwargs"] = json!({"enable_thinking":false});
+            }
             RequestBody {
-                parameters: json!({"model":self.identity().1,"messages":[{"role":"system","content":instructions},{"role":"user","content":input}]}),
+                parameters,
                 output: Output::ResponseFormat {
                     r#type: "json_schema",
                     json_schema: format,
