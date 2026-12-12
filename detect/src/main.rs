@@ -1,3 +1,4 @@
+use saltation_detect::gateway::{Approval, LlmGateway};
 use saltation_detect::{
     api,
     decisions::{DecisionScorer, Policy},
@@ -44,7 +45,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .parse()?,
     };
     let store = std::sync::Arc::new(store);
-    let app = api::shared_router(store.clone());
+    let app = api::with_gateway(store.clone(), gateway()?);
     tokio::spawn(async move {
         for alert in store.alerts() {
             alert.score(&scorer, &policy).await;
@@ -52,4 +53,66 @@ async fn main() -> Result<(), Box<dyn Error>> {
     });
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
+    let provider = env::var("LLM_PROVIDER").unwrap_or_else(|_| "mock".into());
+    let live = env::var("LLM_LIVE_APPROVED_SYNTHETIC").as_deref() == Ok("true");
+    let address = env::var("LLM_ADDR").unwrap_or_else(|_| {
+        if provider == "llama" {
+            "127.0.0.1:8081"
+        } else {
+            "127.0.0.1:9081"
+        }
+        .into()
+    });
+    let default = match provider.as_str() {
+        "mock" => return Ok(LlmGateway::Mock),
+        "openai" if live => {
+            return Ok(LlmGateway::LiveOpenAIResponses {
+                key: env::var("OPENAI_API_KEY")?,
+                approved_synthetic_digest: env::var("LLM_APPROVED_INPUT_SHA256")?,
+            });
+        }
+        "openai" => return Ok(LlmGateway::OpenAIResponses(address.parse()?)),
+        "llama" => "Qwen3.8-27B",
+        "gemini" => "gemini-4-hydrogen",
+        "claude" => "claude-mock",
+        "openrouter" => "openai/gpt-6-luna",
+        _ => return Err("unknown LLM_PROVIDER".into()),
+    };
+    let base_url = match env::var("LLM_BASE_URL") {
+        Ok(url) => url,
+        Err(_) if !live => format!("http://{address}/v1"),
+        Err(_) if provider == "gemini" => {
+            "https://generativelanguage.googleapis.com/v1beta/openai".into()
+        }
+        Err(_) if provider == "openrouter" => "https://openrouter.ai/api/v1".into(),
+        Err(e) => return Err(e.into()),
+    };
+    let live = if live {
+        Some(Approval {
+            key: env::var("LLM_API_KEY").or_else(|error| {
+                match (provider.as_str(), base_url.trim_end_matches('/')) {
+                    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai") => {
+                        env::var("GEMINI_API_KEY")
+                    }
+                    ("openrouter", "https://openrouter.ai/api/v1") => {
+                        env::var("OPENROUTER_API_KEY")
+                    }
+                    ("claude", "https://api.anthropic.com/v1") => env::var("ANTHROPIC_API_KEY"),
+                    _ => Err(error),
+                }
+            })?,
+            approved_synthetic_digest: env::var("LLM_APPROVED_INPUT_SHA256")?,
+        })
+    } else {
+        None
+    };
+    Ok(LlmGateway::OpenAICompat {
+        provider,
+        model: env::var("LLM_MODEL").unwrap_or_else(|_| default.into()),
+        base_url,
+        live,
+    })
 }

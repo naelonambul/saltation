@@ -23,21 +23,38 @@ pub fn router(case: &str) -> Router {
                     "429" => Err(StatusCode::TOO_MANY_REQUESTS),
                     "500" => Err(StatusCode::INTERNAL_SERVER_ERROR),
                     "timeout" => std::future::pending().await,
-                    "success" | "shuffled" | "tie" | "invalid_sum" | "refusal"
-                    | "missing_answer" | "out_of_range" | "bad_confidence" | "duplicate"
-                    | "unknown" | "bad_score" => Ok(Json(fixture(qwen, &case))),
+                    "calibrated" | "non_argmax" | "success" | "shuffled" | "tie"
+                    | "invalid_sum" | "refusal" | "missing_answer" | "out_of_range"
+                    | "bad_confidence" | "duplicate" | "unknown" | "bad_score" => {
+                        Ok(Json(fixture(qwen, &case)))
+                    }
                     _ => Err(StatusCode::BAD_REQUEST),
                 }
             }),
+        );
+    }
+    for (path, chat) in [("/v1/responses", false), ("/v1/chat/completions", true)] {
+        let case = case.to_owned();
+        router = router.route(
+            path,
+            post(move |Json(body): Json<Value>| async move { layout(chat, &case, body).await }),
         );
     }
     router
 }
 
 pub(crate) fn fixture(qwen: bool, case: &str) -> Value {
-    let p = if case == "tie" { 0.5 } else { 0.8 };
+    let p = if case == "calibrated" {
+        0.73
+    } else if case == "tie" {
+        0.5
+    } else {
+        0.8
+    };
     let confidence = if case == "bad_confidence" {
-        0.1
+        1.1
+    } else if case == "calibrated" {
+        0.70
     } else if qwen {
         (9. * p - 1.) / 8.
     } else {
@@ -89,6 +106,7 @@ pub(crate) fn fixture(qwen: bool, case: &str) -> Value {
                 answers.pop();
             }
             "refusal" => answers[0] = json!({"name":"review","type":"refusal"}),
+            "non_argmax" => answers[1]["choice"] = json!("B"),
             "shuffled" => {
                 answers[2]["probabilities"]
                     .as_array_mut()
@@ -103,4 +121,54 @@ pub(crate) fn fixture(qwen: bool, case: &str) -> Value {
         json!(answers)
     };
     json!({"model":if qwen{QWEN}else{MODEL},"answers":answers,"usage":usage})
+}
+
+async fn layout(chat: bool, case: &str, body: Value) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut draft = crate::surfaces::template();
+    let nodes = &mut draft["components"];
+    match case {
+        "401" => return StatusCode::UNAUTHORIZED.into_response(),
+        "429" => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+        "500" => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        "timeout" => return std::future::pending().await,
+        "malformed" => return "{".into_response(),
+        "oversize" => return " ".repeat(65537).into_response(),
+        "explanation" => draft["explanation"] = json!("snort_alert"),
+        "cycle" => nodes[0]["children"][0] = json!("root"),
+        "unreachable" => nodes[0]["children"] = json!(["status"]),
+        "duplicate_id" => nodes[1]["id"] = json!("risk"),
+        "action" => nodes[1]["action"] = json!("run"),
+        "path" => nodes[2]["value"]["@path"] = json!("/secret"),
+        "fabricated" => nodes[2]["value"] = json!(99),
+        "html" | "url" => {
+            nodes[3] = json!({"id":"facts","component":"Text","text":if case=="html"{"<script>"}else{"https://example.org"}})
+        }
+        "large" => {
+            for i in 4..33 {
+                let id = format!("item{i}");
+                nodes[0]["children"].as_array_mut().unwrap().push(json!(id));
+                nodes
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":id,"component":"Text","text":"Evidence"}));
+            }
+        }
+        "deep" => {
+            let count = 7;
+            let mut list = vec![nodes[1].clone()];
+            for i in 1..count {
+                list.push(json!({"id":if i==1{"root".into()}else{i.to_string()},"component":"Card","child":if i==count-1{"status".into()}else{(i+1).to_string()}}));
+            }
+            *nodes = json!(list);
+        }
+        _ => {}
+    }
+    let truncated = case == "truncated";
+    let text = draft.to_string();
+    Json(if chat{
+        json!({"model":body["model"],"choices":[{"finish_reason":if truncated{"length"}else{"stop"},"message":{"content":text}}]})
+    }else{
+        json!({"status":if truncated{"incomplete"}else{"completed"},"output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
+    }).into_response()
 }

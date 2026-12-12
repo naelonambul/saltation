@@ -1,8 +1,9 @@
 use crate::decisions::{DecisionScoreBundle, DecisionScorer, Policy};
 use crate::evidence::EvidenceBundle;
+use crate::surfaces::Surface;
 use serde::Serialize;
 use std::collections::HashMap;
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell, RwLock};
 
 #[derive(Serialize)]
 pub struct Alert {
@@ -11,6 +12,10 @@ pub struct Alert {
     pub enrichment: Option<String>,
     #[serde(skip)]
     pub evidence: EvidenceBundle,
+    #[serde(skip)]
+    pub(crate) generation: Mutex<()>,
+    #[serde(skip)]
+    pub(crate) surface: RwLock<Option<Surface>>,
     #[serde(skip)]
     decision: OnceCell<DecisionScoreBundle>,
 }
@@ -22,6 +27,8 @@ impl Alert {
             evidence_id: evidence.evidence_id.clone(),
             enrichment: None,
             decision: OnceCell::new(),
+            generation: Mutex::default(),
+            surface: RwLock::default(),
             evidence,
         }
     }
