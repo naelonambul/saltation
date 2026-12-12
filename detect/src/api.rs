@@ -9,15 +9,20 @@ use axum::{
 use std::sync::Arc;
 
 pub fn router(store: impl AlertStore + Send + Sync + 'static) -> Router {
+    shared_router(Arc::new(store))
+}
+
+pub fn shared_router(store: Store) -> Router {
     Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
         .route("/readyz", get(|| async { StatusCode::OK }))
         .route("/v1/alerts/{id}", get(alert))
         .route("/v1/alerts/{id}/evidence", get(evidence))
-        .with_state(Arc::new(store) as Store)
+        .route("/v1/alerts/{id}/decision", get(decision))
+        .with_state(store)
 }
 
-type Store = Arc<dyn AlertStore + Send + Sync>;
+pub type Store = Arc<dyn AlertStore + Send + Sync>;
 
 async fn alert(State(store): State<Store>, Path(id): Path<String>) -> Result<Response, StatusCode> {
     let alert = store.get(&id).ok_or(StatusCode::NOT_FOUND)?;
@@ -30,4 +35,19 @@ async fn evidence(
 ) -> Result<Response, StatusCode> {
     let alert = store.get(&id).ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(&alert.evidence).into_response())
+}
+
+async fn decision(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    let alert = store.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    Ok(match alert.decision() {
+        Some(bundle) => Json(bundle).into_response(),
+        None => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({"status":"pending"})),
+        )
+            .into_response(),
+    })
 }
