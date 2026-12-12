@@ -15,6 +15,7 @@ Create subdirectories such as `architecture/`, `decisions/`, `research/`, or `hi
 - [OCI Classic rollout](oci-classic-rollout.md) — OCI Compose overlays (`classic`, `security`), Spark/Iceberg batch phases, and qualification evidence
 - [Host setup](host-setup.md) — GitHub Actions self-hosted runner and OCI host provisioning
 - [Agent testing](agent-testing.md) — agent verification and test workflow guidance
+- [Detect LLM & A2UI evaluation](detect-llm-evaluation.md) ([한국어](detect-llm-evaluation.ko.md)) — Cloud (`gpt-6-luna`) vs. local (`Qwen`) decision scoring, cloud and local (`Qwen`, `Gemma 4`) A2UI v1.0 generation, and single-GPU co-residency benchmarks
 
 ## Component & Infrastructure Runbooks
 

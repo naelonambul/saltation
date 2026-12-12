@@ -84,6 +84,8 @@ enum DraftProperties {
 struct Components {
     #[serde(rename = "type")]
     kind: &'static str,
+    #[serde(rename = "minItems", skip_serializing_if = "Option::is_none")]
+    min_items: Option<usize>,
     #[serde(rename = "maxItems")]
     max_items: usize,
     items: Items,
@@ -135,7 +137,7 @@ struct Local {
 }
 
 impl Local {
-    fn prompt(&self) -> String {
+    fn leaves(&self) -> Vec<&'static str> {
         let mut leaves = vec!["s Badge /decision_status"];
         if !self.data["route"].is_null() {
             leaves.push("r Badge /route");
@@ -145,15 +147,22 @@ impl Local {
             leaves.push("v Metric /severity");
         }
         leaves.push("f EvidenceList /aggregates");
+        if !self.reasons.is_empty() {
+            leaves.push("x Text /explanation");
+        }
+        leaves
+    }
+
+    fn prompt(&self) -> String {
+        let leaves = self.leaves();
         let explanation = if self.reasons.is_empty() {
             "null"
         } else {
-            leaves.push("x Text /explanation");
             "one reason ID from reasons"
         };
         let ids: Vec<_> = leaves.iter().map(|leaf| &leaf[..1]).collect();
         format!(
-            "Return one minified JSON LayoutDraft. Write explanation first ({explanation}), then components. Start with id root, component Column, children {}. Add each leaf exactly once in order (id component @path): {}. No other components.",
+            "Return one minified JSON LayoutDraft. Write explanation first ({explanation}), then components. The first array element must be {{\"id\":\"root\",\"component\":\"Column\",\"children\":{}}}. Add each leaf exactly once in order (id component @path): {}. No other components. No whitespace.",
             json!(ids),
             leaves.join(", ")
         )
@@ -163,6 +172,7 @@ impl Local {
 fn schema(local: Option<&Local>) -> Object<DraftProperties> {
     let catalog: Value =
         serde_json::from_str(include_str!("../../contracts/catalogs/analyst-v1.json")).unwrap();
+    let leaves = local.map(Local::leaves);
     let mut variants = vec![];
     for kind in [
         "Column",
@@ -176,7 +186,7 @@ fn schema(local: Option<&Local>) -> Object<DraftProperties> {
         let fields = &catalog["components"][kind];
         let (field, spec) = fields.as_object().unwrap().iter().next().unwrap();
         let mut spec = spec.clone();
-        if let Some(local) = local {
+        if let (Some(local), Some(leaves)) = (local, &leaves) {
             match kind {
                 "Text" if local.reasons.is_empty() => continue,
                 "Text" => spec["anyOf"]
@@ -184,10 +194,9 @@ fn schema(local: Option<&Local>) -> Object<DraftProperties> {
                     .unwrap()
                     .retain(|branch| branch["type"] == "object"),
                 "Metric" | "Badge" => spec.as_array_mut().unwrap().retain(|path| {
-                    local
-                        .data
-                        .pointer(path.as_str().unwrap())
-                        .is_some_and(|v| !v.is_null())
+                    leaves
+                        .iter()
+                        .any(|leaf| leaf.split_whitespace().last() == path.as_str())
                 }),
                 _ => {}
             }
@@ -208,9 +217,11 @@ fn schema(local: Option<&Local>) -> Object<DraftProperties> {
             },
         });
     }
+    let count = leaves.map(|items| 1 + items.len());
     let components = Components {
         kind: "array",
-        max_items: 32,
+        min_items: count,
+        max_items: count.unwrap_or(32),
         items: Items { any_of: variants },
     };
     let (required, properties) = if let Some(local) = local {
