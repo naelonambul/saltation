@@ -172,3 +172,28 @@ async fn layout(chat: bool, case: &str, body: Value) -> axum::response::Response
         json!({"status":if truncated{"incomplete"}else{"completed"},"output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
     }).into_response()
 }
+
+use crate::supervisor::{Profile, RuntimeBackend};
+
+#[derive(Default)]
+pub struct SimulatedRuntime(std::sync::Mutex<Option<Profile>>);
+
+impl RuntimeBackend for SimulatedRuntime {
+    async fn stop_and_verify(&self) -> Result<(), &'static str> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
+    async fn load_and_probe(&self, profile: Profile) -> Result<(), &'static str> {
+        let mut active = self.0.lock().unwrap();
+        if active.is_some() || profile == Profile::Idle {
+            return Err("invalid simulated load");
+        }
+        *active = Some(profile);
+        Ok(())
+    }
+    async fn dispatch(&self, profile: Profile, input: Value) -> Result<Value, &'static str> {
+        (self.0.lock().unwrap().as_ref() == Some(&profile))
+            .then_some(input)
+            .ok_or("inactive profile")
+    }
+}

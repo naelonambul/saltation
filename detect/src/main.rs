@@ -45,7 +45,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .parse()?,
     };
     let store = std::sync::Arc::new(store);
-    let app = api::with_gateway(store.clone(), gateway()?);
+    let gateway = gateway()?;
+    let runtime_routes = match env::var("DETECT_RUNTIME_TOKEN") {
+        Ok(token) if !token.trim().is_empty() => {
+            use saltation_detect::{
+                mock::SimulatedRuntime,
+                supervisor::{Profile, Supervisor},
+            };
+            use std::time::{Instant, SystemTime, UNIX_EPOCH};
+            if matches!(scorer, DecisionScorer::Qwen(_))
+                || matches!(&gateway,LlmGateway::OpenAICompat{provider,..} if provider=="llama")
+            {
+                return Err("simulated runtime cannot supervise direct local providers".into());
+            }
+            let epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as u64;
+            let runtime = Supervisor::new(
+                SimulatedRuntime::default(),
+                Instant::now(),
+                Profile::Decision,
+                epoch,
+            );
+            let routes = runtime.router(token);
+            tokio::spawn(runtime.run());
+            routes
+        }
+        Err(env::VarError::NotPresent) => axum::Router::new(),
+        _ => return Err("invalid DETECT_RUNTIME_TOKEN".into()),
+    };
+    let app = api::with_gateway(store.clone(), gateway).merge(runtime_routes);
     tokio::spawn(async move {
         for alert in store.alerts() {
             alert.score(&scorer, &policy).await;
