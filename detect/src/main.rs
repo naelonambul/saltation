@@ -13,6 +13,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [] => {}
+        [flag] if flag == "--healthcheck" => {
+            let response = reqwest::get("http://127.0.0.1:3000/healthz").await?;
+            if response.status() != reqwest::StatusCode::OK {
+                return Err("health check failed".into());
+            }
+            return Ok(());
+        }
         [model, file, decision] => {
             let detector = Detector::load(model)?;
             let events: Vec<Event> = serde_json::from_slice(&fs::read(file)?)?;
@@ -22,9 +29,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 println!("{}", alert.alert_id);
             }
         }
-        _ => return Err("usage: saltation-detect [MODEL_DIR EVENTS_JSON DECISION_MS]".into()),
+        _ => {
+            return Err(
+                "usage: saltation-detect [--healthcheck | MODEL_DIR EVENTS_JSON DECISION_MS]"
+                    .into(),
+            );
+        }
     }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    let bind = env::var("DETECT_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
+    let listener = tokio::net::TcpListener::bind(bind).await?;
     let provider = env::var("DECISION_PROVIDER").unwrap_or_else(|_| "mock".into());
     let address = env::var("DECISION_ADDR").unwrap_or_else(|_| "127.0.0.1:9081".into());
     let scorer = match provider.as_str() {
@@ -69,6 +82,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             tokio::spawn(runtime.run());
             routes
         }
+        Ok(token) if token.is_empty() => axum::Router::new(),
         Err(env::VarError::NotPresent) => axum::Router::new(),
         _ => return Err("invalid DETECT_RUNTIME_TOKEN".into()),
     };
@@ -109,12 +123,13 @@ fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
         _ => return Err("unknown LLM_PROVIDER".into()),
     };
     let base_url = match env::var("LLM_BASE_URL") {
-        Ok(url) => url,
-        Err(_) if !live => format!("http://{address}/v1"),
-        Err(_) if provider == "gemini" => {
+        Ok(url) if !url.is_empty() => url,
+        _ if !live => format!("http://{address}/v1"),
+        _ if provider == "gemini" => {
             "https://generativelanguage.googleapis.com/v1beta/openai".into()
         }
-        Err(_) if provider == "openrouter" => "https://openrouter.ai/api/v1".into(),
+        _ if provider == "openrouter" => "https://openrouter.ai/api/v1".into(),
+        Ok(_) => return Err("missing LLM_BASE_URL".into()),
         Err(e) => return Err(e.into()),
     };
     let live = if live {
@@ -138,7 +153,10 @@ fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
     };
     Ok(LlmGateway::OpenAICompat {
         provider,
-        model: env::var("LLM_MODEL").unwrap_or_else(|_| default.into()),
+        model: env::var("LLM_MODEL")
+            .ok()
+            .filter(|model| !model.is_empty())
+            .unwrap_or_else(|| default.into()),
         base_url,
         live,
     })

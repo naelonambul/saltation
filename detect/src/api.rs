@@ -22,7 +22,10 @@ pub fn with_gateway(store: Store, gateway: LlmGateway) -> Router {
         .route("/v1/alerts/{id}/surface", get(surface))
         .route("/v1/alerts/{id}/surface-requests", post(generate))
         .layer(Extension(Arc::new(gateway)))
-        .route("/healthz", get(|| async { StatusCode::OK }))
+        .route(
+            "/healthz",
+            get(|| async { Json(serde_json::json!({"status":"ok"})) }),
+        )
         .route("/readyz", get(|| async { StatusCode::OK }))
         .route("/v1/alerts/{id}", get(alert))
         .route("/v1/alerts/{id}/evidence", get(evidence))

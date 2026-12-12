@@ -202,9 +202,11 @@ async fn read_routes() {
         get(&app, &format!("{path}/evidence"), StatusCode::OK).await,
         serde_json::to_vec(&evidence).unwrap()
     );
-    for path in ["/healthz", "/readyz"] {
-        get(&app, path, StatusCode::OK).await;
-    }
+    assert_eq!(
+        get(&app, "/healthz", StatusCode::OK).await,
+        br#"{"status":"ok"}"#
+    );
+    get(&app, "/readyz", StatusCode::OK).await;
     for path in ["/v1/alerts/missing", "/v1/alerts/missing/evidence"] {
         get(&app, path, StatusCode::NOT_FOUND).await;
     }

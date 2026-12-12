@@ -1,0 +1,37 @@
+services:
+  detect:
+    platform: linux/arm64
+    build: {context: ../.., dockerfile: detect/Dockerfile, target: runtime}
+    image: saltation/detect:local
+    profiles: [detect]
+    ports: ["${DETECT_PUBLISH:-127.0.0.1:3001}:3000"]
+    environment:
+      DETECT_BIND_ADDR: "0.0.0.0:3000"
+      DECISION_PROVIDER: "${DECISION_PROVIDER:-mock}"
+      DECISION_LIVE_APPROVED_SYNTHETIC: "${DECISION_LIVE_APPROVED_SYNTHETIC:-false}"
+      DECISION_APPROVED_INPUT_SHA256: "${DECISION_APPROVED_INPUT_SHA256:-}"
+      SHADOW_PROMOTIONS: "${SHADOW_PROMOTIONS:-true}"
+      LLM_PROVIDER: "${LLM_PROVIDER:-mock}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_LIVE_APPROVED_SYNTHETIC: "${LLM_LIVE_APPROVED_SYNTHETIC:-false}"
+      LLM_APPROVED_INPUT_SHA256: "${LLM_APPROVED_INPUT_SHA256:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      DETECT_RUNTIME_TOKEN: "${DETECT_RUNTIME_TOKEN:-}"
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 256m}
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/saltation-detect", "--healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
