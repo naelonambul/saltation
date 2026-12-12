@@ -24,7 +24,7 @@ fn setup(gateway: LlmGateway) -> (Router, String, Arc<InMemoryAlertStore>) {
         observed_ms: 1,
         kind: Kind::Alert { sid: Some(42) },
     }];
-    let mut store = InMemoryAlertStore::default();
+    let store = InMemoryAlertStore::default();
     let id = store
         .upsert(
             detector

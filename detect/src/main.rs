@@ -9,10 +9,12 @@ use std::{env, error::Error, fs};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let mut store = InMemoryAlertStore::default();
+    let store = InMemoryAlertStore::default();
     let args: Vec<_> = env::args().skip(1).collect();
-    match args.as_slice() {
-        [] => {}
+    let detector = match args.as_slice() {
+        [] => env::var_os("DETECT_MODEL_DIR")
+            .map(Detector::load)
+            .transpose()?,
         [flag] if flag == "--healthcheck" => {
             let response = reqwest::get("http://127.0.0.1:3000/healthz").await?;
             if response.status() != reqwest::StatusCode::OK {
@@ -20,6 +22,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             return Ok(());
         }
+        [model] => Some(Detector::load(model)?),
         [model, file, decision] => {
             let detector = Detector::load(model)?;
             let events: Vec<Event> = serde_json::from_slice(&fs::read(file)?)?;
@@ -28,14 +31,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 let alert = store.upsert(detector.score(&window, decision_ms, &[], &[])?);
                 println!("{}", alert.alert_id);
             }
+            Some(detector)
         }
         _ => {
             return Err(
-                "usage: saltation-detect [--healthcheck | MODEL_DIR EVENTS_JSON DECISION_MS]"
+                "usage: saltation-detect [--healthcheck | MODEL_DIR [EVENTS_JSON DECISION_MS]]"
                     .into(),
             );
         }
-    }
+    };
     let bind = env::var("DETECT_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let provider = env::var("DECISION_PROVIDER").unwrap_or_else(|_| "mock".into());
@@ -86,12 +90,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(env::VarError::NotPresent) => axum::Router::new(),
         _ => return Err("invalid DETECT_RUNTIME_TOKEN".into()),
     };
-    let app = api::with_gateway(store.clone(), gateway).merge(runtime_routes);
-    tokio::spawn(async move {
-        for alert in store.alerts() {
-            alert.score(&scorer, &policy).await;
-        }
-    });
+    let app = api::configured(store, gateway, detector, scorer, policy).merge(runtime_routes);
     axum::serve(listener, app).await?;
     Ok(())
 }

@@ -158,7 +158,7 @@ fn replay() -> EvidenceBundle {
 
 #[test]
 fn replay_preserves_enrichment() {
-    let mut store = InMemoryAlertStore::default();
+    let store = InMemoryAlertStore::default();
     let first = store.upsert(replay());
     let id = first.alert_id.clone();
     let evidence_id = first.evidence_id.clone();
@@ -167,10 +167,15 @@ fn replay_preserves_enrichment() {
     assert_eq!(duplicate.alert_id, id);
     assert_eq!(duplicate.evidence_id, evidence_id);
     assert_eq!(
-        store.upsert(duplicate).enrichment.as_deref(),
+        store
+            .upsert(duplicate)
+            .enrichment
+            .read()
+            .unwrap()
+            .as_deref(),
         Some("reviewed")
     );
-    assert_eq!(store.alerts().count(), 1);
+    assert_eq!(store.alerts(200).len(), 1);
 }
 
 async fn get(app: &Router, path: &str, status: StatusCode) -> Vec<u8> {
@@ -188,7 +193,7 @@ async fn get(app: &Router, path: &str, status: StatusCode) -> Vec<u8> {
 
 #[tokio::test]
 async fn read_routes() {
-    let mut store = InMemoryAlertStore::default();
+    let store = InMemoryAlertStore::default();
     let evidence = replay();
     let path = format!("/v1/alerts/{}", evidence.alert_id);
     store.upsert(evidence.clone());
@@ -210,4 +215,89 @@ async fn read_routes() {
     for path in ["/v1/alerts/missing", "/v1/alerts/missing/evidence"] {
         get(&app, path, StatusCode::NOT_FOUND).await;
     }
+}
+
+async fn post_events(app: &Router, body: String, status: StatusCode) -> Vec<u8> {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/events")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status);
+    to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+#[tokio::test]
+async fn live_ingestion() {
+    use saltation_detect::{
+        decisions::{DecisionScorer, Policy},
+        gateway::LlmGateway,
+    };
+    let body =
+        json!({"events":[{"sensor":"s","source_host":"h","observed_ms":1,"kind":"alert","sid":1}]})
+            .to_string();
+    post_events(
+        &api::router(InMemoryAlertStore::default()),
+        body.clone(),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    let app = api::configured(
+        std::sync::Arc::new(InMemoryAlertStore::default()),
+        LlmGateway::Mock,
+        Some(detector()),
+        DecisionScorer::Mock,
+        Policy::default(),
+    );
+    post_events(
+        &app,
+        json!({"events":[]}).to_string(),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    post_events(
+        &app,
+        format!("{body}{}", " ".repeat(256 * 1024)),
+        StatusCode::PAYLOAD_TOO_LARGE,
+    )
+    .await;
+    let list = || async {
+        serde_json::from_slice::<Value>(&get(&app, "/v1/alerts", StatusCode::OK).await).unwrap()
+    };
+    assert_eq!(list().await, json!({"alerts":[]}));
+    let accepted: Value =
+        serde_json::from_slice(&post_events(&app, body, StatusCode::ACCEPTED).await).unwrap();
+    let id = accepted["alert_ids"][0].as_str().unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let result = list().await;
+            if result["alerts"][0]["decision_status"] != "pending" {
+                break result;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let item = &result["alerts"][0];
+    assert_eq!(item["alert_id"], id);
+    assert_eq!(item["decision_status"], "complete");
+    assert!(item["route"].is_string());
+    assert_eq!(item["surface_state"], "pending");
+    let surface: Value = serde_json::from_slice(
+        &get(&app, &format!("/v1/alerts/{id}/surface"), StatusCode::OK).await,
+    )
+    .unwrap();
+    let data = &surface[2]["updateDataModel"]["value"];
+    assert_eq!(data["decision_status"], "complete");
+    assert_eq!(data["attack_probability"], item["attack_probability"]);
+    assert!(item["evidence_id"].is_string());
 }

@@ -2,6 +2,9 @@ body { margin: 0; background: #f4f7fa; color: #172e42; font: 1rem/1.5 system-ui,
 header, form, label, h2 { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
 header { justify-content: space-between; padding: 1rem max(5%, (100% - 60rem)/2); background: #142d40; color: white; }
 header strong { font-size: 1.25rem; letter-spacing: -.04em; }
+.language { display: flex; padding: .15rem; border: 1px solid #7891a3; border-radius: .65rem; }
+.language button { padding: .35rem .7rem; }
+.language button:focus-visible { outline: 2px solid white; }
 main { width: min(90%, 60rem); margin: 2rem auto; }
 h1 { letter-spacing: -.04em; }
 button, input, select {
@@ -27,3 +30,7 @@ h2 [data-state=complete] { background: #d2f3e9; color: #10554f; }
 .a2ui-metric strong { display: block; font-size: 1.65rem; color: #143c52; }
 dl { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
 dd { margin: 0; font-weight: bold; }
+.alerts { list-style: none; padding: 0; display: grid; gap: .4rem; max-height: 22rem; overflow: auto; }
+.alerts button { display: flex; flex-wrap: wrap; gap: .5rem 1rem; text-align: left; width: 100%; font-size: .9rem; }
+.alerts code { flex: 1 1 14rem; overflow-wrap: anywhere; }
+form { margin-top: 1rem; }

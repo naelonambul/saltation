@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { envelope } from "@saltation/a2ui/fixtures";
-import { fetchAlertSurface, fetchHealth, requestSurfaceGeneration } from "./api";
+import { fetchAlerts, fetchAlertSurface, fetchHealth, requestSurfaceGeneration } from "./api";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -49,4 +49,19 @@ it("checks Detect health", async () => {
   const mock = respond(Response.json({ status: "ok" }));
   expect(await fetchHealth()).toEqual({ status: "ok" });
   expect(mock).toHaveBeenCalledWith("/detect-api/healthz", { method: "GET" });
+});
+
+it("lists live alerts", async () => {
+  const alerts = [{ alert_id: "abc", evidence_id: "e", attack_probability: 0.4,
+    decision_status: "pending", route: null, surface_state: "pending" }];
+  const mock = respond(Response.json({ alerts }));
+  await expect(fetchAlerts("/api/")).resolves.toEqual(alerts);
+  expect(mock).toHaveBeenCalledWith("/api/v1/alerts", { method: "GET" });
+});
+
+it("reports alert list failures and malformed summaries", async () => {
+  respond(new Response(null, { status: 503 }));
+  await expect(fetchAlerts()).rejects.toThrow("HTTP 503");
+  respond(Response.json({ alerts: [{}] }));
+  await expect(fetchAlerts()).rejects.toThrow("invalid alert list");
 });

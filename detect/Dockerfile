@@ -18,6 +18,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
 FROM oraclelinux:9-slim AS runtime
 RUN microdnf -y install ca-certificates && microdnf clean all
 COPY --from=build /src/detect/target/release/saltation-detect /usr/local/bin/saltation-detect
+COPY --chown=10001:10001 --chmod=0555 bank/crates/saltation-ids/tests/fixtures/minimal/ /etc/saltation/model/
 USER 10001:10001
 EXPOSE 3000
 ENTRYPOINT ["/usr/local/bin/saltation-detect"]

@@ -6,6 +6,7 @@ services:
     profiles: [detect]
     ports: ["${DETECT_PUBLISH:-127.0.0.1:3001}:3000"]
     environment:
+      DETECT_MODEL_DIR: "${DETECT_MODEL_DIR:-/etc/saltation/model}"
       DETECT_BIND_ADDR: "0.0.0.0:3000"
       DECISION_PROVIDER: "${DECISION_PROVIDER:-mock}"
       DECISION_LIVE_APPROVED_SYNTHETIC: "${DECISION_LIVE_APPROVED_SYNTHETIC:-false}"

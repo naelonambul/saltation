@@ -36,3 +36,10 @@ it("announces the rejection reason", () => {
   expect(renderToStaticMarkup(<A2uiSurface envelope={null} />))
     .toContain('role="alert">Surface unavailable. Expected three messages.');
 });
+
+it("renders Korean catalog text while retaining evidence and badge tones", () => {
+  const html = renderToStaticMarkup(<A2uiSurface locale="ko" envelope={envelope(overview)} surfaceState="complete" />);
+  expect(html).toMatch(/알림 A2UI 화면.*완료.*알림 개요.*공격 확률.*82.5%.*심각도.*검토 확률.*시나리오 신뢰도/);
+  expect(html).toMatch(/로그인 실패 비율이 경보에 기여했습니다.*증거.*failed_login_ratio.*<h3>판정<\/h3>/);
+  expect(html).toMatch(/판정 상태: 완료.*시나리오: 계정 탈취.*처리 경로: 검토.*data-tone="danger">권고: 차단/);
+});
