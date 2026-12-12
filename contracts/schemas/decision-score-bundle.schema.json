@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DecisionScoreBundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "evidence_id", "rubric_version", "policy_version", "provider", "model",
+    "mode", "api_version", "input_digest", "attempt_id", "status", "reason", "route",
+    "shadow_route", "review_probability", "scenario", "scenario_confidence", "severity",
+    "scenario_probabilities", "severity_probabilities"
+  ],
+  "$defs": {
+    "probability": { "type": "number", "minimum": 0, "maximum": 1 },
+    "route": { "enum": ["observe", "review", "urgent_review"] },
+    "scenario": { "enum": ["A", "B", "C", "D", "E", "F", "G", "other", "insufficient_evidence"] }
+  },
+  "properties": {
+    "schema": { "const": "saltation.decision-score/1" },
+    "evidence_id": { "type": "string", "pattern": "^evidence-[0-9a-f]{64}$" },
+    "rubric_version": { "const": "triage-v1" },
+    "policy_version": { "const": "route-v1" },
+    "provider": { "enum": ["qwen", "openai", "mock"] },
+    "model": { "type": "string", "minLength": 1 },
+    "mode": { "enum": ["local", "live", "mock"] },
+    "api_version": { "enum": ["v1/systemone", "v1/decisions", "mock-v1"] },
+    "input_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "attempt_id": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["complete", "fallback"] },
+    "reason": {},
+    "route": { "$ref": "#/$defs/route" },
+    "shadow_route": { "anyOf": [{ "$ref": "#/$defs/route" }, { "type": "null" }] },
+    "review_probability": {},
+    "scenario": {},
+    "scenario_confidence": {},
+    "severity": {},
+    "scenario_probabilities": {},
+    "severity_probabilities": {}
+  },
+  "if": { "properties": { "status": { "const": "complete" } } },
+  "then": {
+    "properties": {
+      "reason": { "type": "null" },
+      "review_probability": { "$ref": "#/$defs/probability" },
+      "scenario": { "$ref": "#/$defs/scenario" },
+      "scenario_confidence": { "$ref": "#/$defs/probability" },
+      "severity": { "type": "number", "minimum": 0, "maximum": 4 },
+      "scenario_probabilities": {
+        "type": "object", "minProperties": 9,
+        "propertyNames": { "$ref": "#/$defs/scenario" },
+        "additionalProperties": { "$ref": "#/$defs/probability" }
+      },
+      "severity_probabilities": {
+        "type": "array", "minItems": 5, "maxItems": 5,
+        "items": { "$ref": "#/$defs/probability" }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "reason": { "enum": ["unapproved_input", "invalid_input", "invalid_response", "destination", "transport", "oversize", "timeout", "unauthorized", "rate_limited", "http_error"] },
+      "shadow_route": { "type": "null" },
+      "review_probability": { "type": "null" },
+      "scenario": { "type": "null" },
+      "scenario_confidence": { "type": "null" },
+      "severity": { "type": "null" },
+      "scenario_probabilities": { "type": "null" },
+      "severity_probabilities": { "type": "null" }
+    }
+  }
+}

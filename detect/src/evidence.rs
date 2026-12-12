@@ -1,6 +1,6 @@
 use saltation_ids::{
     Bundle, SecurityWindowInput,
-    correlation::{self, BankEvent, ScoredWindow, TrustedMapping, Verdict, Window},
+    correlation::{self, BankEvent, Reason, ScoredWindow, TrustedMapping, Verdict, Window},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -160,6 +160,12 @@ pub enum Correlation {
         advisory: &'static str,
         decision_ms: i64,
         policy_version: u32,
+        #[serde(skip)]
+        failed_login_ratio: Option<f64>,
+        #[serde(skip)]
+        transaction_score: Option<f64>,
+        #[serde(skip)]
+        reasons: Vec<Reason>,
     },
 }
 
@@ -210,6 +216,9 @@ impl Detector {
                 correlation = Correlation::Correlated {
                     decision_ms,
                     policy_version: result.policy_version,
+                    failed_login_ratio: result.failed_login_ratio,
+                    transaction_score: result.transaction_score.map(|s| s.value),
+                    reasons: result.reasons,
                     advisory: match result.verdict {
                         Verdict::Allow => "allow",
                         Verdict::StepUp => "step_up",

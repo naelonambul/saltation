@@ -1,6 +1,8 @@
+use crate::decisions::{DecisionScoreBundle, DecisionScorer, Policy};
 use crate::evidence::EvidenceBundle;
 use serde::Serialize;
 use std::collections::HashMap;
+use tokio::sync::OnceCell;
 
 #[derive(Serialize)]
 pub struct Alert {
@@ -9,6 +11,30 @@ pub struct Alert {
     pub enrichment: Option<String>,
     #[serde(skip)]
     pub evidence: EvidenceBundle,
+    #[serde(skip)]
+    decision: OnceCell<DecisionScoreBundle>,
+}
+
+impl Alert {
+    pub fn new(evidence: EvidenceBundle) -> Self {
+        Alert {
+            alert_id: evidence.alert_id.clone(),
+            evidence_id: evidence.evidence_id.clone(),
+            enrichment: None,
+            decision: OnceCell::new(),
+            evidence,
+        }
+    }
+
+    pub fn decision(&self) -> Option<&DecisionScoreBundle> {
+        self.decision.get()
+    }
+
+    pub async fn score(&self, scorer: &DecisionScorer, policy: &Policy) -> &DecisionScoreBundle {
+        self.decision
+            .get_or_init(|| scorer.score(&self.evidence, policy))
+            .await
+    }
 }
 
 pub trait AlertStore {
@@ -34,12 +60,7 @@ impl AlertStore for InMemoryAlertStore {
     fn upsert(&mut self, evidence: EvidenceBundle) -> &Alert {
         self.0
             .entry(evidence.alert_id.clone())
-            .or_insert_with(|| Alert {
-                alert_id: evidence.alert_id.clone(),
-                evidence_id: evidence.evidence_id.clone(),
-                enrichment: None,
-                evidence,
-            })
+            .or_insert_with(|| Alert::new(evidence))
     }
     fn get(&self, id: &str) -> Option<&Alert> {
         self.0.get(id)
