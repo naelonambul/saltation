@@ -1,0 +1,12 @@
+{
+  "catalogId":"saltation:analyst-v1",
+  "components":{
+    "Column":{"children":{"type":"array","items":{"type":"string"}}},
+    "Row":{"children":{"type":"array","items":{"type":"string"}}},
+    "Card":{"child":{"type":"string"}},
+    "Text":{"text":{"anyOf":[{"type":"string","enum":["Alert overview","Evidence","Decision"]},{"type":"object","additionalProperties":false,"required":["@path"],"properties":{"@path":{"type":"string","enum":["/explanation"]}}}]}},
+    "Metric":{"value":["/attack_probability","/severity","/review_probability","/scenario_confidence"]},
+    "Badge":{"value":["/decision_status","/scenario","/route","/advisory"]},
+    "EvidenceList":{"value":["/aggregates","/reasons"]}
+  }
+}

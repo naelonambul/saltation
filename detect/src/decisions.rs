@@ -403,7 +403,6 @@ fn validate(bytes: &[u8], qwen: bool) -> Result<Assessment> {
         || !distribution(a.options.values())
         || !distribution(a.levels.iter())
         || a.options.values().any(|p| *p > selected)
-        || !close(selected, a.confidence)
         || !(0.0..=4.).contains(&a.score)
         || !close(a.score, expected)
     {

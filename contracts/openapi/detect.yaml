@@ -1,0 +1,39 @@
+openapi: 3.1.0
+info: {title: Saltation Detect, version: 1.0.0}
+paths:
+  /v1/alerts/{id}/surface-requests:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      responses:
+        '200':
+          description: Generated surface
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, revision, provider, model, input_digest]
+                properties:
+                  state: {enum: [complete, fallback]}
+                  revision: {type: integer}
+                  provider: {type: string}
+                  model: {type: string}
+                  input_digest: {type: string}
+                  reason: {type: [string, 'null']}
+        '202': {description: Generation already running}
+        '404': {description: Unknown alert}
+  /v1/alerts/{id}/surface:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      responses:
+        '200':
+          description: Validated analyst surface
+          headers:
+            x-saltation-surface-state:
+              schema: {enum: [pending, running, complete, fallback]}
+          content:
+            application/json:
+              schema: {$ref: '../schemas/a2ui-envelope.schema.json'}
+        '404': {description: Unknown alert}
+components:
+  parameters:
+    id: {name: id, in: path, required: true, schema: {type: string}}

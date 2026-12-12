@@ -266,3 +266,19 @@ async fn mock_rejects_incomplete_questions() {
         assert_eq!(response.status(), 400);
     }
 }
+
+#[tokio::test]
+async fn calibrated_choice() {
+    for case in ["calibrated", "bad_confidence", "non_argmax"] {
+        let result = DecisionScorer::OpenAI(server(case).await)
+            .score(&evidence(), &Policy::default())
+            .await;
+        if case == "calibrated" {
+            assert_eq!(result.status, "complete");
+            assert_eq!(result.scenario_confidence, Some(0.70));
+            assert_eq!(json!(result)["scenario_probabilities"]["A"], 0.73);
+        } else {
+            assert_eq!(result.reason, Some("invalid_response"));
+        }
+    }
+}
