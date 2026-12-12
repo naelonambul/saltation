@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./fixtures": "./src/fixtures.ts",
     "./a2ui.css": "./src/a2ui.css"
   },
   "scripts": {
