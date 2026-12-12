@@ -1,6 +1,6 @@
 # Development host
 
-How to build, run and test Saltation. Local development and the self-hosted Oracle CI runner run on the owner's Mac (Apple Silicon, arm64); the OCI ARM64 host runs the live Classic + Security stack. Every toolchain runs in a container, so a host needs only Docker (with the Compose and Buildx plugins), Git, Bash and Python 3.
+How to build, run and test Saltation. Local development and the self-hosted Oracle CI runner run on the owner's Mac (Apple Silicon, arm64); the OCI ARM64 host runs the live Classic + Security stack. Core component toolchains run in containers, so a host needs Docker (with the Compose and Buildx plugins), Git, Bash and Python 3; optional `detect/` checks (`scripts/dev/ci-detect.sh`) invoke host Cargo directly.
 
 ## Mac prerequisites
 
@@ -62,6 +62,10 @@ The first Oracle start creates the database and takes 10 to 20 minutes. Then:
 | Grafana (admin, `GRAFANA_ADMIN_PASSWORD`) | http://127.0.0.1:3000, dashboard "Saltation bank" |
 | Oracle Database 19c EE | `127.0.0.1:1521` (`ORACLE_PUBLISH`) |
 | MongoDB | `127.0.0.1:27017` (`MONGO_PUBLISH`) |
+| Detect A2UI service (optional `detect.yml`) | `http://127.0.0.1:3001` (`DETECT_PUBLISH`, `/healthz`) |
+| Admin triage dev UI (`@saltation/admin`) | `http://127.0.0.1:5174` (proxies `/detect-api` to `:3001`) |
+
+Optional `detect/` & Admin: add `-f infra/compose/detect.yml --profile detect` (bundled `/etc/saltation/model`, mock defaults; live OpenAI requires `DECISION_PROVIDER`/`LLM_PROVIDER`, `OPENAI_API_KEY`, and `*_LIVE_APPROVED_SYNTHETIC=true` + `*_APPROVED_INPUT_SHA256`; OpenAI-compat uses `LLM_BASE_URL`/`LLM_MODEL`). Container `web` serves mobile only; run `pnpm --dir web --filter @saltation/admin dev` locally. [Evaluation](detect-llm-evaluation.md).
 
 Loki and Prometheus are private to internal Docker networks. `bank` runs as a single modular-monolith process (serving `/healthz` and `/readyz` on `:8080` and `/metrics` on `:9100`).
 
@@ -82,8 +86,9 @@ Run the native checks listed in the [repository workflow](../.github/workflows/r
 | `rust` | `scripts/dev/ci-rust.sh fmt\|clippy\|test` | Docker |
 | `rust` (generator) | `scripts/dev/ci-generator.sh lint\|test` | Docker |
 | `rust` (loadtest) | `scripts/dev/ci-loadtest.sh lint\|test` | Docker |
+| `rust` (detect, local-only) | `scripts/dev/ci-detect.sh gate` | Host Cargo (not yet in `repository.yml`) |
 | `web` | `scripts/dev/ci-web.sh lint\|typecheck\|test\|build` | Docker |
-| `python` (ops/policy/SQL) | `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` and `python3 scripts/sql_fmt.py --check .` | Python 3 |
+| `python` (ops/policy) | `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` (local extra: `python3 scripts/sql_fmt.py --check .`) | Python 3 |
 | `python` (pipelines) | `scripts/dev/ci-pipelines.sh lint\|test` | Docker |
 | `python` (ml) | `scripts/dev/ci-ml.sh lint\|test` | Docker |
 | `oracle` | `scripts/dev/it-oracle.sh all-with-browser-dates`, Compose config & budget checks | Docker and the `saltation/oracle-ee:19.19` image |

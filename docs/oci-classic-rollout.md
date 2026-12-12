@@ -4,7 +4,7 @@ The rollout uses the OCI Compose core with the Classic downstream overlay. The R
 
 ## OCI deployment files
 
-Use `infra/compose/compose.yml`, `classic.yml`, `classic-bank.yml`, `classic-limits.yml`, and optional `security.yml` in that order. Start core services with `--profile local`. Provision `bank_events` (and `security_events` when `security.yml` is active) before enabling producers.
+Use `infra/compose/compose.yml`, `classic.yml`, `classic-bank.yml`, `classic-limits.yml`, optional `security.yml`, and optional `detect.yml` in that order. Start core services with `--profile local`. Provision `bank_events` (and `security_events` when `security.yml` is active) before enabling producers.
 
 ```bash
 dc=(docker compose --env-file infra/compose/.env -f infra/compose/compose.yml
@@ -16,6 +16,10 @@ dc=(docker compose --env-file infra/compose/.env -f infra/compose/compose.yml
 ```
 
 With `security.yml`, passive Snort 3 (`0.20 vCPU / 256m`, `NET_RAW`) writes per-run spools; Alloy v1.10.1 sends alerts to Loki (without `filename`) + Kafka `security_events` and `conn` flows to Kafka only (`Saltation security` dashboard). `mongo` is capped at `0.20 vCPU / 3056m` so `classic-security-bronze` fits `3.90 vCPU / 21.99 GB`. Topics retain 7 days or ~2 GiB.
+
+### Optional `detect.yml` overlay
+
+Add `-f infra/compose/detect.yml --profile detect` for ARM64 `detect/` (`detect/Dockerfile`, UID `10001`, read-only rootfs, `cap_drop: ALL`, `0.25 vCPU / 256m`, `127.0.0.1:3001:3000`, `/healthz`). Defaults to `/etc/saltation/model` + mock providers (live OpenAI needs `DECISION_PROVIDER`/`LLM_PROVIDER`, `OPENAI_API_KEY`, `*_LIVE_APPROVED_SYNTHETIC=true`, `*_APPROVED_INPUT_SHA256`; OpenAI-compat uses `LLM_BASE_URL`/`LLM_MODEL`). Excluded from Classic qualification; stop `detect` before Classic runtime budget checks. [Evaluation](detect-llm-evaluation.md).
 
 ## Batch phase
 

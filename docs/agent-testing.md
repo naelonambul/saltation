@@ -1,6 +1,6 @@
 # Test Saltation without the full UI
 
-Run from the root of your clone in Bash. This guide covers the bank API and synthetic generator. The mobile flow has a separate browser check (`scripts/dev/it-oracle.sh browser-dates`). See the [API contracts](../contracts/openapi/) and [scenario matrix](../spec.md#scenario-matrix).
+Run from the root of your clone in Bash. This guide covers the bank API, synthetic generator, and optional `detect/` A2UI service. The mobile flow has a separate browser check (`scripts/dev/it-oracle.sh browser-dates`). See the [API contracts](../contracts/openapi/) and [scenario matrix](../spec.md#scenario-matrix).
 
 Use Git, Bash, Python 3.12 and Docker with Compose and Buildx. Oracle checks also need the local `saltation/oracle-ee:19.19` image. See [host setup](dev-host.md) and [Oracle image setup](../infra/oracle/README.md). If the licensed image is unavailable, report Oracle checks as blocked and run the Rust and Python checks if Docker is available.
 
@@ -36,6 +36,7 @@ unset SALTATION_IT_DIR
 | --- | --- | --- |
 | Rust bank or generator tests without Oracle | `scripts/dev/ci-rust.sh test` or `scripts/dev/ci-generator.sh test` | The selected test runner exits successfully. |
 | Single-session component gates without Oracle | `scripts/dev/ci-{rust,generator,loadtest,web,pipelines,ml}.sh gate` | Runs formatting/lint, type/compile checks, and tests in one prepared container per component. |
+| Optional `detect/` & A2UI triage gates | `scripts/dev/ci-detect.sh gate` (host Cargo) and `scripts/dev/ci-web.sh gate` | Runs `detect/` Phase 1–4 Rust tests (`POST /v1/events`, `GET /v1/alerts`, `GET /v1/alerts/{id}/surface`) and `@saltation/a2ui` / `@saltation/admin` checks. |
 | Transfer contracts or recorded outcomes | `scripts/dev/it-oracle.sh migrations`, then invoke the same script with `transfers` or `outcomes` | The migration and selected test assertions pass. Supply one target per invocation. |
 | Scenario records across Oracle, `bank_logs`, and `truth` | `scripts/dev/it-oracle.sh generator-scenarios` | A bounded A–D fixture drives the bank over HTTP and the verifier prints `test generator_scenarios_proof ... ok`. |
 | Full verification | Run the native commands in the [repository workflow](../.github/workflows/repository.yml), or inspect its `summary` in CI. | The full Oracle job runs `all-with-browser-dates` in one Oracle/Mongo lifetime. |
