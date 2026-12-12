@@ -125,6 +125,8 @@ fn check_wire(raw: &str, body: &Value, provider: &str, scored: bool) {
     };
     let props = &schema["properties"];
     if !local {
+        assert!(props["components"].get("minItems").is_none());
+        assert_eq!(props["components"]["maxItems"], 32);
         assert!(raw.contains(r#""properties":{"components":"#));
         assert_eq!(schema["required"], json!(["components", "explanation"]));
         assert_eq!(
@@ -155,6 +157,17 @@ fn check_wire(raw: &str, body: &Value, provider: &str, scored: bool) {
         assert_eq!(prompt.matches(path).count(), usize::from(scored));
         assert_eq!(props.to_string().contains(path), scored);
     }
+    let ids = if scored {
+        json!(["s", "r", "a", "v", "f", "x"])
+    } else {
+        json!(["s", "a", "f"])
+    };
+    let count = 1 + ids.as_array().unwrap().len();
+    assert_eq!(props["components"]["minItems"], count);
+    assert_eq!(props["components"]["maxItems"], count);
+    assert!(prompt.contains(&format!(
+        r#"{{"id":"root","component":"Column","children":{ids}}}"#
+    )));
     let variants = &props["components"]["items"]["anyOf"];
     if scored {
         assert_eq!(
@@ -175,7 +188,7 @@ fn check_wire(raw: &str, body: &Value, provider: &str, scored: bool) {
         );
         assert_eq!(
             variants[4]["properties"]["value"]["properties"]["@path"]["enum"],
-            json!(["/decision_status", "/advisory"])
+            json!(["/decision_status"])
         );
     }
 }

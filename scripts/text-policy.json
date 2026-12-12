@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "max_total_bytes": 303104,
+  "max_total_bytes": 327680,
   "allowed_markdown": [
     ".agents/skills/change-execution/SKILL.md",
     ".agents/skills/repository-quality/SKILL.md",
@@ -18,6 +18,8 @@
     "docs/README.md",
     "docs/agent-testing.md",
     "docs/architecture/classic-deployment.md",
+    "docs/detect-llm-evaluation.ko.md",
+    "docs/detect-llm-evaluation.md",
     "docs/dev-host.md",
     "docs/host-setup.md",
     "docs/oci-classic-rollout.md",
