@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EvidenceBundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "alert_id", "evidence_id", "sensor", "source_host", "start_ms",
+    "model_version", "model_sha256", "features", "attack_probability", "label", "correlation"
+  ],
+  "properties": {
+    "schema": { "const": "saltation.evidence/1" },
+    "alert_id": { "type": "string", "pattern": "^alert-[0-9a-f]{64}$" },
+    "evidence_id": { "type": "string", "pattern": "^evidence-[0-9a-f]{64}$" },
+    "sensor": { "type": "string", "minLength": 1 },
+    "source_host": { "type": "string", "minLength": 1 },
+    "start_ms": { "type": "integer", "multipleOf": 60000 },
+    "model_version": { "type": "string", "minLength": 1 },
+    "model_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "features": {
+      "description": "Model inputs in saltation_ids::features::FEATURES order",
+      "type": "array", "minItems": 12, "maxItems": 12, "items": { "type": "number" }
+    },
+    "attack_probability": { "type": "number", "minimum": 0, "maximum": 1 },
+    "label": { "enum": [0, 1] },
+    "correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["standalone", "correlated"] },
+        "advisory": { "enum": ["allow", "step_up", "block"] },
+        "decision_ms": { "type": "integer" },
+        "policy_version": { "type": "integer" }
+      },
+      "if": { "properties": { "status": { "const": "correlated" } } },
+      "then": { "required": ["advisory", "decision_ms", "policy_version"] },
+      "else": { "maxProperties": 1 }
+    }
+  }
+}
