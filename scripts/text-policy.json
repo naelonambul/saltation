@@ -1,6 +1,6 @@
 {
-  "schema_version": 2,
-  "max_total_bytes": 294912,
+  "schema_version": 3,
+  "max_total_bytes": 303104,
   "allowed_markdown": [
     ".agents/skills/change-execution/SKILL.md",
     ".agents/skills/repository-quality/SKILL.md",
@@ -46,5 +46,6 @@
     ".key",
     ".p12",
     ".pfx"
-  ]
+  ],
+  "owned_inventory": ".agents/skills/template-upgrade/references/owned-files.txt"
 }

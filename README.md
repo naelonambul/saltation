@@ -408,7 +408,7 @@ Delivery follows the stages in [`spec.md` § Delivery](spec.md). **Stages 1–6 
 
 ## Development workflow
 
-Agree with the owner on scope and verification. Update root [intent.md](intent.md) and [spec.md](spec.md) when requirements change, and record material choices in [DECISIONS.md](DECISIONS.md). Include verification evidence and rollback steps in the pull request. The owner reviews and squash-merges after CI `summary` passes. Follow the [repository instructions](AGENTS.md) and [review policy](REVIEW.md).
+An explicit owner request authorizes its stated scope. Update root [intent.md](intent.md) and [spec.md](spec.md) when requirements change, and record material choices in [DECISIONS.md](DECISIONS.md). Include verification evidence and rollback steps in the pull request. The owner reviews and squash-merges after CI `summary` passes. Follow the [repository instructions](AGENTS.md) and [review policy](REVIEW.md).
 
 ---
 

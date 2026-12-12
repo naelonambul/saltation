@@ -32,7 +32,9 @@ def changed_files(root, base):
         if status == b"D" or not any(fnmatch.fnmatchcase(path, pattern) for pattern in SCOPE):
             continue
         added = set()
-        if status == b"A":
+        if status == b"A" or (status.startswith(b"R") and not any(
+            fnmatch.fnmatchcase(paths[0], pattern) for pattern in SCOPE
+        )):
             yield path, None
             continue
         patch = git(root, *diff, "--text", base, "--", *paths)
