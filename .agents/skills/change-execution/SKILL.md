@@ -1,6 +1,8 @@
 ---
 name: change-execution
-description: Choose delegation boundaries and independent review for approved work.
+description: Execute a scoped change, choose delegation boundaries and arrange independent review.
 ---
 
-Present the intended change, affected files, verification and material risks to the owner. Proceed on agreement and return for a decision if scope or an approved choice materially changes. Delegate bounded work with clear ownership. Obtain independent review for material changes to security, persistence, concurrency, public interfaces or verification. Summarize evidence and rollback in the PR. The owner decides residual risk and merge authorization.
+Use the owner's explicit request or agreed plan as the scope; do not seek duplicate approval. Identify affected files, verification and material risks, then implement and verify the work. Return for a decision when scope or an approved choice materially changes.
+
+Delegate only when available and useful, with bounded ownership and acceptance evidence; avoid overlapping edits. Try safe in-scope alternatives when blocked and finish unaffected work. Obtain independent review for material security, persistence, concurrency, public-interface or verification changes. Report unavailable review rather than relabeling self-review. Summarize evidence, unresolved risks and rollback in the PR; leave merge authorization to the owner.

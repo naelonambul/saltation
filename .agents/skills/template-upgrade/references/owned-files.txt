@@ -14,3 +14,4 @@ scripts/comment_ratchet.py
 scripts/policy.py
 scripts/tests/test_comments.py
 scripts/tests/test_text_policy.py
+scripts/tests/test_workflow.py

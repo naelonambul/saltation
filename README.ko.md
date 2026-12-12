@@ -409,7 +409,7 @@ scripts/dev/it-oracle.sh e2e
 
 ## 개발 워크플로우
 
-오너와 변경 범위 및 검증 계획을 합의합니다. 제품 요구사항이 바뀌면 루트의 [intent.md](intent.md)와 [spec.md](spec.md)를 갱신하고, 주요 결정은 [DECISIONS.md](DECISIONS.md)([한국어](DECISIONS.ko.md))에 기록합니다. PR에 검증 근거와 롤백 절차를 남깁니다. CI의 `summary` 통과 후 오너가 검토하고 스쿼시 머지합니다. [작업 지침](AGENTS.md)과 [리뷰 정책](REVIEW.md)을 따릅니다.
+오너가 명시적으로 요청한 범위에서 작업합니다. 제품 요구사항이 바뀌면 루트의 [intent.md](intent.md)와 [spec.md](spec.md)를 갱신하고, 주요 결정은 [DECISIONS.md](DECISIONS.md)([한국어](DECISIONS.ko.md))에 기록합니다. PR에 검증 근거와 롤백 절차를 남깁니다. CI의 `summary` 통과 후 오너가 검토하고 스쿼시 머지합니다. [작업 지침](AGENTS.md)과 [리뷰 정책](REVIEW.md)을 따릅니다.
 
 ---
 
