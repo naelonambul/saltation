@@ -54,3 +54,24 @@ export async function requestSurfaceGeneration(alertId: string, baseUrl = defaul
 export async function fetchHealth(baseUrl = defaultBase) {
   return readJson(await request(baseUrl, "/healthz"));
 }
+
+export interface AlertSummary {
+  alert_id: string;
+  evidence_id: string;
+  attack_probability: number;
+  decision_status: string;
+  route: string | null;
+  surface_state: NonNullable<A2uiSurfaceProps["surfaceState"]>;
+}
+
+export async function fetchAlerts(baseUrl = defaultBase): Promise<AlertSummary[]> {
+  const result = await readJson(await request(baseUrl, "/v1/alerts"));
+  if (!Array.isArray(result?.alerts) || !result.alerts.every((a: AlertSummary) =>
+    typeof a?.alert_id === "string" && typeof a.evidence_id === "string" &&
+    typeof a.attack_probability === "number" && typeof a.decision_status === "string" &&
+    (a.route === null || typeof a.route === "string") &&
+    ["pending", "running", "complete", "fallback"].includes(a.surface_state))) {
+    throw new Error("Detect returned an invalid alert list.");
+  }
+  return result.alerts;
+}

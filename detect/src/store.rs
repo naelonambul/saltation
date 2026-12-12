@@ -2,14 +2,17 @@ use crate::decisions::{DecisionScoreBundle, DecisionScorer, Policy};
 use crate::evidence::EvidenceBundle;
 use crate::surfaces::Surface;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock as SyncLock},
+};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 
 #[derive(Serialize)]
 pub struct Alert {
     pub alert_id: String,
     pub evidence_id: String,
-    pub enrichment: Option<String>,
+    pub enrichment: SyncLock<Option<String>>,
     #[serde(skip)]
     pub evidence: EvidenceBundle,
     #[serde(skip)]
@@ -25,7 +28,7 @@ impl Alert {
         Alert {
             alert_id: evidence.alert_id.clone(),
             evidence_id: evidence.evidence_id.clone(),
-            enrichment: None,
+            enrichment: SyncLock::default(),
             decision: OnceCell::new(),
             generation: Mutex::default(),
             surface: RwLock::default(),
@@ -45,31 +48,40 @@ impl Alert {
 }
 
 pub trait AlertStore {
-    fn upsert(&mut self, evidence: EvidenceBundle) -> &Alert;
-    fn get(&self, id: &str) -> Option<&Alert>;
+    fn upsert(&self, evidence: EvidenceBundle) -> Arc<Alert>;
+    fn get(&self, id: &str) -> Option<Arc<Alert>>;
+    fn alerts(&self, limit: usize) -> Vec<Arc<Alert>>;
 }
 
 #[derive(Default)]
-pub struct InMemoryAlertStore(HashMap<String, Alert>);
+pub struct InMemoryAlertStore(SyncLock<BTreeMap<String, Arc<Alert>>>);
 
 impl InMemoryAlertStore {
-    pub fn enrich(&mut self, id: &str, enrichment: String) -> Option<()> {
-        self.0.get_mut(id)?.enrichment = Some(enrichment);
+    pub fn enrich(&self, id: &str, enrichment: String) -> Option<()> {
+        *self.get(id)?.enrichment.write().unwrap() = Some(enrichment);
         Some(())
-    }
-
-    pub fn alerts(&self) -> impl Iterator<Item = &Alert> {
-        self.0.values()
     }
 }
 
 impl AlertStore for InMemoryAlertStore {
-    fn upsert(&mut self, evidence: EvidenceBundle) -> &Alert {
+    fn upsert(&self, evidence: EvidenceBundle) -> Arc<Alert> {
         self.0
+            .write()
+            .unwrap()
             .entry(evidence.alert_id.clone())
-            .or_insert_with(|| Alert::new(evidence))
+            .or_insert_with(|| Arc::new(Alert::new(evidence)))
+            .clone()
     }
-    fn get(&self, id: &str) -> Option<&Alert> {
-        self.0.get(id)
+    fn get(&self, id: &str) -> Option<Arc<Alert>> {
+        self.0.read().unwrap().get(id).cloned()
+    }
+    fn alerts(&self, limit: usize) -> Vec<Arc<Alert>> {
+        self.0
+            .read()
+            .unwrap()
+            .values()
+            .take(limit)
+            .cloned()
+            .collect()
     }
 }

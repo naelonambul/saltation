@@ -163,7 +163,7 @@ async fn get(app: &Router, id: &str, status: u16) -> Value {
 
 #[tokio::test]
 async fn read_and_replay() {
-    let mut store = InMemoryAlertStore::default();
+    let store = InMemoryAlertStore::default();
     let mut e = evidence();
     let id = e.alert_id.clone();
     store.upsert(e.clone());
@@ -175,7 +175,7 @@ async fn read_and_replay() {
     let result = alert.score(&DecisionScorer::Mock, &Policy::default()).await;
     assert_eq!(get(&app, &id, 200).await, json!(result));
     drop(app);
-    let mut store = Arc::into_inner(store).unwrap();
+    let store = Arc::into_inner(store).unwrap();
     e.attack_probability = 0.123;
     let replay = store.upsert(e);
     assert_eq!(
@@ -204,7 +204,7 @@ async fn failures_preserve_alert() {
     ] {
         let addr = server(case).await;
         for scorer in [DecisionScorer::Qwen(addr), DecisionScorer::OpenAI(addr)] {
-            let mut store = InMemoryAlertStore::default();
+            let store = InMemoryAlertStore::default();
             let alert = store.upsert(e.clone());
             let result = alert.score(&scorer, &Policy::default()).await;
             assert_eq!(result.status, "fallback", "{case}");
