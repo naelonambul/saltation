@@ -1,0 +1,28 @@
+.a2ui-surface { overflow-wrap: anywhere; }
+.a2ui-column, .a2ui-row { display: flex; gap: 0.75rem; min-width: 0; }
+.a2ui-column { flex-direction: column; }
+.a2ui-row { flex-wrap: wrap; align-items: baseline; }
+.a2ui-card {
+  container-type: inline-size;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid currentColor;
+  border-radius: 0.75rem;
+}
+.a2ui-row > .a2ui-card { flex-basis: 16rem; }
+.a2ui-metric strong { font-variant-numeric: tabular-nums; }
+.a2ui-badge {
+  align-self: flex-start;
+  padding: 0.2rem 0.65rem;
+  border-radius: 1rem;
+  color: #243349;
+  background: #e8edf5;
+}
+.a2ui-badge[data-tone="success"] { color: #125433; background: #dcfce7; }
+.a2ui-badge[data-tone="warning"] { color: #713909; background: #fef3c7; }
+.a2ui-badge[data-tone="danger"] { color: #861829; background: #ffe4e6; }
+@container (max-width: 20rem) {
+  .a2ui-row { flex-direction: column; }
+  .a2ui-row > .a2ui-card { flex-basis: auto; align-self: stretch; }
+}
