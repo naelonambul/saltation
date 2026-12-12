@@ -228,10 +228,29 @@ struct HistoryQuery {
     befor_inquiry_trace_info: Option<String>,
 }
 
-fn parse_bound(date: &str, time: Option<&str>, end: bool) -> Option<DateTime<FixedOffset>> {
+fn parse_bound(
+    date: &str,
+    time: Option<&str>,
+    base: &str,
+    end: bool,
+) -> Option<DateTime<FixedOffset>> {
+    if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let d = NaiveDate::parse_from_str(date, "%Y%m%d").ok()?;
-    let t = match time {
-        Some(t) if !t.is_empty() => NaiveTime::parse_from_str(t, "%H%M%S").ok()?,
+    let supplied = match time {
+        Some(t) if t.len() == 6 && t.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(NaiveTime::from_hms_opt(
+                t[..2].parse().ok()?,
+                t[2..4].parse().ok()?,
+                t[4..].parse().ok()?,
+            )?)
+        }
+        Some(_) => return None,
+        None => None,
+    };
+    let t = match supplied {
+        Some(t) if base == "T" => t,
         _ if end => NaiveTime::from_hms_opt(23, 59, 59)?,
         _ => NaiveTime::MIN,
     };
@@ -280,17 +299,8 @@ async fn transaction_list(
             "inquiry_type, inquiry_base 또는 sort_order 값이 올바르지 않습니다",
         ));
     };
-    let by_time = q.inquiry_base == "T";
-    let from = parse_bound(
-        &q.from_date,
-        by_time.then_some(q.from_time.as_deref()).flatten(),
-        false,
-    );
-    let to = parse_bound(
-        &q.to_date,
-        by_time.then_some(q.to_time.as_deref()).flatten(),
-        true,
-    );
+    let from = parse_bound(&q.from_date, q.from_time.as_deref(), &q.inquiry_base, false);
+    let to = parse_bound(&q.to_date, q.to_time.as_deref(), &q.inquiry_base, true);
     let (Some(from), Some(to)) = (from, to) else {
         return Err(invalid(&ctx, "조회 기간 형식이 올바르지 않습니다"));
     };
@@ -364,12 +374,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_bounds_require_fixed_width_digits() {
+        for date in ["2026013", "2026 103", "20260229"] {
+            assert!(parse_bound(date, None, "D", false).is_none());
+        }
+        for time in ["", "09124", "09 124", "240000", "125960"] {
+            for base in ["D", "T"] {
+                assert!(parse_bound("20260103", Some(time), base, true).is_none());
+            }
+        }
+        let end = parse_bound("20240229", Some("235959"), "T", true).expect("leap day");
+        assert_eq!(end.to_rfc3339(), "2024-03-01T00:00:00+09:00");
+    }
+
+    #[test]
     fn date_bounds_cover_whole_days_in_kst() {
-        let from = parse_bound("20260103", None, false).expect("from");
-        let to = parse_bound("20260103", None, true).expect("to");
+        let from = parse_bound("20260103", None, "D", false).expect("from");
+        let to = parse_bound("20260103", None, "D", true).expect("to");
+        assert_eq!(
+            parse_bound("20260103", Some("091244"), "D", false),
+            Some(from)
+        );
         assert_eq!(from.to_rfc3339(), "2026-01-03T00:00:00+09:00");
         assert_eq!(to.to_rfc3339(), "2026-01-04T00:00:00+09:00");
-        let t = parse_bound("20260103", Some("091244"), false).expect("time");
+        let t = parse_bound("20260103", Some("091244"), "T", false).expect("time");
         assert_eq!(t.to_rfc3339(), "2026-01-03T09:12:44+09:00");
     }
 }

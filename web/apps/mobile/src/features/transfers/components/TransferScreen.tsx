@@ -18,7 +18,8 @@ export function TransferScreen(props: { accounts: SourceAccount[]; onDone: () =>
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
 
-  const valid = from && /^[0-9]{1,16}$/.test(toAccount) && /^[1-9][0-9]{0,11}$/.test(amount) && toName.length > 0;
+  const valid = from && /^[0-9]{1,16}$/.test(toAccount) && /^[1-9][0-9]{0,11}$/.test(amount)
+    && toName.length > 0 && Array.from(toName).length <= 20;
   const locked = confirmedIntent !== null || busy;
   const ambiguous = error?.outcome === "ambiguous";
 
@@ -109,7 +110,7 @@ export function TransferScreen(props: { accounts: SourceAccount[]; onDone: () =>
         />
         <Field name="toName" label="받는 분" value={toName} disabled={locked} onChange={setToName} />
         <Field name="amount" label="금액(원)" inputMode="numeric" value={amount} disabled={locked} onChange={setAmount} />
-        <Field name="memo" label="내 통장 표시 (선택)" value={memo} disabled={locked} onChange={(v) => setMemo(v.slice(0, 14))} />
+        <Field name="memo" label="내 통장 표시 (선택)" value={memo} disabled={locked} onChange={(v) => setMemo(Array.from(v).slice(0, 14).join(""))} />
         {error && <Notice kind="error">{error.message}</Notice>}
         {confirmedIntent ? (
           <>

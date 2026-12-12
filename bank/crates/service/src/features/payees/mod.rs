@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use self::core::{RecipientRejection, RegisterPayeeOutcome};
 use crate::app::AppState;
-use crate::shared::api::fields::{BANK_CODE, BANK_NAME};
+use crate::shared::api::fields::{BANK_CODE, BANK_NAME, valid_recipient};
 use crate::shared::api::{self, ApiError, codes, fields};
 use crate::shared::auth::AuthCustomer;
 use crate::shared::context::{BusinessTime, RequestContext};
@@ -39,13 +39,6 @@ fn invalid(ctx: &RequestContext) -> ApiError {
         codes::INVALID_PARAMETER,
         "요청 항목 오류",
     )
-}
-fn valid_recipient(bank: &str, account: &str) -> bool {
-    bank.len() == 3
-        && bank.bytes().all(|b| b.is_ascii_digit())
-        && !account.is_empty()
-        && account.len() <= 16
-        && account.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn rejection_body(rejection: RecipientRejection) -> Value {

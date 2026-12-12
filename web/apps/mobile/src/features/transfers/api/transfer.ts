@@ -38,7 +38,18 @@ export async function transfer(input: Readonly<TransferInput>, bankTranId = newB
     },
   });
   if (response.ok) {
-    if (typeof data?.dps_account_holder_name === "string" && typeof data?.wd_limit_remain_amt === "string") {
+    if (
+      response.status === 200 &&
+      data?.rsp_code === "A0000" &&
+      data.bank_rsp_code === "000" &&
+      data.bank_tran_id === bankTranId &&
+      data.fintech_use_num === input.fintechUseNum &&
+      data.tran_amt === input.amount &&
+      data.dps_bank_code_std === SALTATION_BANK &&
+      typeof data.dps_account_holder_name === "string" &&
+      typeof data.wd_limit_remain_amt === "string" &&
+      /^[0-9]{1,12}$/.test(data.wd_limit_remain_amt)
+    ) {
       return { ok: true, holder: data.dps_account_holder_name, remain: data.wd_limit_remain_amt };
     }
     return {

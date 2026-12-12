@@ -50,6 +50,11 @@ struct WithdrawRequest {
 }
 
 impl WithdrawRequest {
+    fn valid_accounts(&self) -> bool {
+        self.fintech_use_num.chars().count() == 24
+            && fields::valid_recipient(&self.recv_client_bank_code, &self.recv_client_account_num)
+    }
+
     /// SHA-256 of the fields that define the movement (spec F-18).
     fn hash(&self) -> String {
         let canonical = json!([
@@ -243,6 +248,12 @@ async fn withdraw(
     if req.transfer_purpose != "TR" {
         return Err(invalid(&ctx, "transfer_purpose는 TR이어야 합니다"));
     }
+    if !req.valid_accounts() {
+        return Err(invalid(
+            &ctx,
+            "출금계좌 또는 입금계좌 형식이 올바르지 않습니다",
+        ));
+    }
     let amount = match req.tran_amt.parse::<i64>() {
         Ok(a)
             if (1..=core::MAX_AMOUNT).contains(&a)
@@ -354,6 +365,29 @@ mod tests {
             recv_client_name: recv_name.into(),
             recv_client_bank_code: "099".into(),
             recv_client_account_num: "110123456789".into(),
+        }
+    }
+
+    #[test]
+    fn withdrawal_requires_valid_account_identifiers() {
+        let mut req = sample("수취인", "", "");
+        assert!(req.valid_accounts());
+        for account in ["", "12345678901234567", "12A", "１"] {
+            req.recv_client_account_num = account.into();
+            assert!(!req.valid_accounts());
+        }
+        req.recv_client_account_num = "0123456789012345".into();
+        assert!(req.valid_accounts());
+        for bank in ["99", "0998", "9X8"] {
+            req.recv_client_bank_code = bank.into();
+            assert!(!req.valid_accounts());
+        }
+        req.recv_client_bank_code = "998".into();
+        req.recv_client_account_num = "1".into();
+        assert!(req.valid_accounts());
+        for width in [23, 25] {
+            req.fintech_use_num = "1".repeat(width);
+            assert!(!req.valid_accounts());
         }
     }
 

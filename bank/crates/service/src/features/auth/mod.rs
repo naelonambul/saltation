@@ -70,6 +70,20 @@ impl Outcome {
     }
 }
 
+fn rejection_without_increment(
+    locked: bool,
+    verified_hash: Option<&str>,
+    current_hash: &str,
+) -> Option<Outcome> {
+    if locked {
+        Some(Outcome::Locked)
+    } else if verified_hash != Some(current_hash) {
+        Some(Outcome::WrongPassword)
+    } else {
+        None
+    }
+}
+
 type LoginRow = (i64, String, String, i64, Option<DateTime<FixedOffset>>);
 
 fn db_error(ctx: &RequestContext, e: &DbError) -> ApiError {
@@ -134,13 +148,17 @@ async fn login(
                 event = event.customer(no.clone());
                 match outcome {
                     Outcome::WrongPassword => {
-                        let (_, current_failed, current_locked): (
+                        let (current_hash, current_failed, current_locked): (
                             String,
                             i64,
                             Option<DateTime<FixedOffset>>,
                         ) = s.query_row(&LOCK_CREDENTIAL, &[id])?;
-                        if current_locked.is_some_and(|until| until > now) {
-                            outcome = Outcome::Locked;
+                        if let Some(rejection) = rejection_without_increment(
+                            current_locked.is_some_and(|until| until > now),
+                            verified_hash.as_deref(),
+                            &current_hash,
+                        ) {
+                            outcome = rejection;
                             failures = current_failed;
                         } else {
                             // Only the first locked writer resets an expired lock.
@@ -336,4 +354,22 @@ async fn logout(
         ));
     }
     Ok(api::ok(&ctx, json!({})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_wrong_password_is_audited_without_incrementing_the_new_credential() {
+        assert_eq!(
+            rejection_without_increment(false, Some("old"), "new"),
+            Some(Outcome::WrongPassword)
+        );
+        assert_eq!(
+            rejection_without_increment(true, Some("old"), "new"),
+            Some(Outcome::Locked)
+        );
+        assert_eq!(rejection_without_increment(false, Some("new"), "new"), None);
+    }
 }

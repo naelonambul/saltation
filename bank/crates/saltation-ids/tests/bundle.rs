@@ -214,6 +214,14 @@ fn rejects_invalid_features() {
             ..base.clone()
         },
         SecurityWindowInput {
+            mean_duration: Some(-f64::MIN_POSITIVE),
+            ..base.clone()
+        },
+        SecurityWindowInput {
+            max_duration: Some(-1.0),
+            ..base.clone()
+        },
+        SecurityWindowInput {
             mean_duration: Some(f64::NAN),
             ..base.clone()
         },

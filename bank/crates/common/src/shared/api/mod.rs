@@ -59,15 +59,7 @@ fn api_tran_dtm() -> String {
 
 /// A successful response.
 pub fn ok<T: Serialize>(ctx: &RequestContext, body: T) -> Response {
-    let env = Envelope {
-        api_tran_id: Ulid::new().to_string(),
-        api_tran_dtm: api_tran_dtm(),
-        rsp_code: codes::SUCCESS,
-        rsp_message: String::new(),
-        request_id: ctx.request_id.clone(),
-        body,
-    };
-    metadata_response(StatusCode::OK, codes::SUCCESS, &env.body, AxumJson(&env))
+    respond(ctx, StatusCode::OK, codes::SUCCESS, "", body)
 }
 
 /// A response with an explicit HTTP status and response code (used to replay
@@ -87,7 +79,11 @@ pub fn respond<T: Serialize>(
         request_id: ctx.request_id.clone(),
         body,
     };
-    metadata_response(status, rsp_code, &env.body, AxumJson(&env))
+    let response = AxumJson(&env).into_response();
+    if response.status().is_server_error() {
+        return ApiError::internal(ctx).into_response();
+    }
+    metadata_response(status, rsp_code, &env.body, response)
 }
 
 /// An error response with an Open Banking response code and a Korean message.
@@ -180,6 +176,14 @@ pub mod fields {
     /// `HHMMSS` in KST.
     pub fn time(t: DateTime<FixedOffset>) -> String {
         t.with_timezone(&kst()).format("%H%M%S").to_string()
+    }
+
+    pub fn valid_recipient(bank: &str, account: &str) -> bool {
+        bank.len() == 3
+            && bank.bytes().all(|b| b.is_ascii_digit())
+            && !account.is_empty()
+            && account.len() <= 16
+            && account.bytes().all(|b| b.is_ascii_digit())
     }
 
     /// A valid `bank_tran_id`: AN(20), the 11th character `U` or `M`.
@@ -301,3 +305,29 @@ macro_rules! body_extractor {
 }
 body_extractor!(Json);
 body_extractor!(Form);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::context::Listener;
+    use crate::shared::outcome::ResponseMetadata;
+
+    #[tokio::test]
+    async fn invalid_flattened_body_returns_system_error_with_request_id() {
+        let ctx = RequestContext::from_headers(Listener::Public, &Default::default(), None);
+        for response in [
+            ok(&ctx, 42),
+            respond(&ctx, StatusCode::CONFLICT, codes::DUPLICATE_REQUEST, "", 42),
+        ] {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let metadata = response.extensions().get::<ResponseMetadata>().unwrap();
+            assert_eq!(metadata.rsp_code.as_deref(), Some(codes::SYSTEM_ERROR));
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["rsp_code"], codes::SYSTEM_ERROR);
+            assert_eq!(body["request_id"], ctx.request_id);
+        }
+    }
+}
