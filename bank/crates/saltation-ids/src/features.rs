@@ -50,6 +50,11 @@ impl SecurityWindowInput {
         if !(0.0..=1.0).contains(&self.failed_conn_ratio) {
             return Err("failed_conn_ratio outside [0,1]".into());
         }
+        let mean = self.mean_duration.unwrap_or(0.0);
+        let max = self.max_duration.unwrap_or(0.0);
+        if mean < 0.0 || max < 0.0 {
+            return Err("negative duration".into());
+        }
         let missing_mean = self.mean_duration.is_none();
         let missing_max = self.max_duration.is_none();
         let row = [
@@ -58,8 +63,8 @@ impl SecurityWindowInput {
             self.distinct_dst_ports as f32,
             self.total_orig_bytes as f32,
             self.total_resp_bytes as f32,
-            self.mean_duration.unwrap_or(0.0) as f32,
-            self.max_duration.unwrap_or(0.0) as f32,
+            mean as f32,
+            max as f32,
             self.failed_conn_ratio as f32,
             self.alert_count_1m as f32,
             self.distinct_sid_count as f32,

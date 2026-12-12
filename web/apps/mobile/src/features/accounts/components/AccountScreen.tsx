@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { dateTime, won } from "../../../shared/format";
 import { Notice, Screen } from "../../../shared/ui";
@@ -9,9 +9,12 @@ export function AccountScreen(props: { fintechUseNum: string; title: string; onB
   const [next, setNext] = useState<string>();
   const [balanceAmt, setBalanceAmt] = useState<string>();
   const [message, setMessage] = useState<string>();
+  const [loadingMore, setLoadingMore] = useState(false);
+  const inFlight = useRef(false);
 
   function apply(page: Result<Page>, append: boolean) {
     if (!page.ok) return setMessage(page.message);
+    setMessage(undefined);
     setRows((prev) => (append ? [...prev, ...page.value.rows] : page.value.rows));
     setNext(page.value.next);
     setBalanceAmt(page.value.balance);
@@ -28,7 +31,15 @@ export function AccountScreen(props: { fintechUseNum: string; title: string; onB
   }, [props.fintechUseNum]);
 
   async function more(cursor: string) {
-    apply(await history(props.fintechUseNum, cursor), true);
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setLoadingMore(true);
+    try {
+      apply(await history(props.fintechUseNum, cursor), true);
+    } finally {
+      inFlight.current = false;
+      setLoadingMore(false);
+    }
   }
 
   return (
@@ -54,7 +65,7 @@ export function AccountScreen(props: { fintechUseNum: string; title: string; onB
       </ul>
       {rows.length === 0 && !message && <p className="muted">거래내역이 없습니다.</p>}
       {next && (
-        <button className="link" onClick={() => void more(next)}>
+        <button className="link" disabled={loadingMore} onClick={() => void more(next)}>
           더 보기
         </button>
       )}

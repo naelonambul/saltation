@@ -13,7 +13,16 @@ const post = vi.mocked(bank.POST);
 const draft = { fintechUseNum: "123", toAccount: "456", toName: "받는 분", amount: "5000", memo: "이체" };
 const ambiguousStatuses = [500, 502, 503, 504, 408, 429];
 const rejectedStatuses = [400, 401, 403, 404, 409, 422];
-const successData = { dps_account_holder_name: "받는 분", wd_limit_remain_amt: "45000" };
+const successData = {
+  rsp_code: "A0000",
+  bank_rsp_code: "000",
+  bank_tran_id: "original",
+  fintech_use_num: draft.fintechUseNum,
+  tran_amt: draft.amount,
+  dps_bank_code_std: "998",
+  dps_account_holder_name: "받는 분",
+  wd_limit_remain_amt: "45000",
+};
 const success = { ok: true, holder: "받는 분", remain: "45000" };
 const message = "이체 응답";
 
@@ -43,8 +52,16 @@ describe("transfer", () => {
 
   it.each([
     { status: 200, data: undefined },
+    { status: 202, data: successData },
     { status: 204, data: undefined },
     { status: 200, data: {} as typeof successData },
+    { status: 200, data: { ...successData, rsp_code: "A0004" } },
+    { status: 200, data: { ...successData, bank_rsp_code: "405" } },
+    { status: 200, data: { ...successData, bank_tran_id: "other" } },
+    { status: 200, data: { ...successData, fintech_use_num: "other" } },
+    { status: 200, data: { ...successData, tran_amt: "5001" } },
+    { status: 200, data: { ...successData, dps_bank_code_std: "901" } },
+    { status: 200, data: { ...successData, wd_limit_remain_amt: "NaN" } },
   ])("preserves the intent for HTTP $status with invalid data $data", async ({ status, data }) => {
     post.mockResolvedValueOnce({ response: new Response(null, { status }), data });
     const intent = confirmTransfer(draft, () => "original");
@@ -60,7 +77,7 @@ describe("transfer", () => {
 
   it("returns the holder and remaining limit for a successful response", async () => {
     succeedOnce();
-    await expect(transfer(draft, "id")).resolves.toEqual(success);
+    await expect(transfer(draft, "original")).resolves.toEqual(success);
   });
 });
 

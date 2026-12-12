@@ -24,8 +24,8 @@ export function App() {
         <HomeScreen
           onOpen={(account) => setView({ name: "account", account })}
           onTransfer={(accounts) => setView({ name: "transfer", accounts })}
-          onLogout={async () => {
-            await logout();
+          onLogout={() => {
+            void logout();
             setView({ name: "login" });
           }}
         />
