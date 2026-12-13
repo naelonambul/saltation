@@ -12,7 +12,7 @@ pub enum LlmGateway {
     OpenAIResponses(SocketAddr),
     LiveOpenAIResponses {
         key: String,
-        approved_synthetic_digest: String,
+        approved_synthetic_digest: Option<String>,
     },
     OpenAICompat {
         provider: String,
@@ -24,7 +24,7 @@ pub enum LlmGateway {
 
 pub struct Approval {
     pub key: String,
-    pub approved_synthetic_digest: String,
+    pub approved_synthetic_digest: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -262,6 +262,18 @@ fn transport(e: reqwest::Error) -> Failure {
     }
 }
 
+fn approved(key: &str, expected: Option<&str>, digest: &str) -> Result<(), Failure> {
+    if let Some(expected) = expected
+        && expected != digest
+    {
+        return Err(Failure::UnapprovedInput);
+    }
+    if key.trim().is_empty() {
+        return Err(Failure::Unauthorized);
+    }
+    Ok(())
+}
+
 impl LlmGateway {
     pub(crate) fn identity(&self) -> (&str, &str) {
         match self {
@@ -274,15 +286,6 @@ impl LlmGateway {
     }
 
     pub(crate) async fn fetch(&self, input: &str, hash: &str) -> Result<String, Failure> {
-        let approved = |key: &str, digest: &str| {
-            if digest != hash {
-                return Err(Failure::UnapprovedInput);
-            }
-            if key.trim().is_empty() {
-                return Err(Failure::Unauthorized);
-            }
-            Ok(())
-        };
         let (url, key) = match self {
             Self::Mock => return Ok(crate::surfaces::template().to_string()),
             Self::OpenAIResponses(a) => {
@@ -295,7 +298,7 @@ impl LlmGateway {
                 key,
                 approved_synthetic_digest,
             } => {
-                approved(key, approved_synthetic_digest)?;
+                approved(key, approved_synthetic_digest.as_deref(), hash)?;
                 ("https://api.openai.com/v1/responses".into(), Some(key))
             }
             Self::OpenAICompat { base_url, live, .. } => {
@@ -308,7 +311,7 @@ impl LlmGateway {
                     return Err(Failure::Destination);
                 }
                 let key = if let Some(a) = live {
-                    approved(&a.key, &a.approved_synthetic_digest)?;
+                    approved(&a.key, a.approved_synthetic_digest.as_deref(), hash)?;
                     if url.scheme() != "https" {
                         return Err(Failure::Destination);
                     }
@@ -426,5 +429,25 @@ impl LlmGateway {
             &part["text"]
         };
         text.as_str().map(String::from).ok_or(Failure::InvalidJson)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_approval() {
+        assert_eq!(
+            approved("key", Some("a"), "b"),
+            Err(Failure::UnapprovedInput)
+        );
+        assert_eq!(approved("key", Some("a"), "a"), Ok(()));
+        for digest in ["a", "b"] {
+            assert_eq!(approved("key", None, digest), Ok(()));
+        }
+        for key in ["", "  "] {
+            assert_eq!(approved(key, None, "a"), Err(Failure::Unauthorized));
+        }
     }
 }

@@ -44,16 +44,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let bind = env::var("DETECT_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let provider = env::var("DECISION_PROVIDER").unwrap_or_else(|_| "mock".into());
+    let mode = live_mode("DECISION", provider == "openai", |name| env::var(name).ok())?;
     let address = env::var("DECISION_ADDR").unwrap_or_else(|_| "127.0.0.1:9081".into());
     let scorer = match provider.as_str() {
         "mock" => DecisionScorer::Mock,
         "qwen" => DecisionScorer::Qwen(address.parse()?),
-        "openai" if env::var("DECISION_LIVE_APPROVED_SYNTHETIC").as_deref() == Ok("true") => {
-            DecisionScorer::LiveOpenAI {
-                key: env::var("OPENAI_API_KEY")?,
-                approved_synthetic_digest: env::var("DECISION_APPROVED_INPUT_SHA256")?,
-            }
-        }
+        "openai" if let Some(mode) = mode => DecisionScorer::LiveOpenAI {
+            key: api_key("DECISION", env::var("OPENAI_API_KEY"))?,
+            approved_synthetic_digest: mode.digest(),
+        },
         "openai" => DecisionScorer::OpenAI(address.parse()?),
         _ => return Err("unknown DECISION_PROVIDER".into()),
     };
@@ -114,9 +113,54 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+enum LiveMode {
+    Synthetic(String),
+    Runtime,
+}
+
+impl LiveMode {
+    fn digest(self) -> Option<String> {
+        match self {
+            Self::Synthetic(digest) => Some(digest),
+            Self::Runtime => None,
+        }
+    }
+}
+
+fn live_mode(
+    channel: &str,
+    supports_live: bool,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<LiveMode>, String> {
+    let synthetic = format!("{channel}_LIVE_APPROVED_SYNTHETIC");
+    let runtime = format!("{channel}_LIVE_RUNTIME");
+    match (
+        get(&synthetic).as_deref() == Some("true"),
+        get(&runtime).as_deref() == Some("true"),
+    ) {
+        (true, true) => Err(format!("{synthetic} and {runtime} cannot both be true")),
+        _ if !supports_live => Ok(None),
+        (false, false) => Ok(None),
+        (false, true) => Ok(Some(LiveMode::Runtime)),
+        (true, false) => {
+            let name = format!("{channel}_APPROVED_INPUT_SHA256");
+            let digest = get(&name)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| format!("missing {name}"))?;
+            Ok(Some(LiveMode::Synthetic(digest)))
+        }
+    }
+}
+
+fn api_key(channel: &str, key: Result<String, env::VarError>) -> Result<String, String> {
+    key.ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("{channel} live provider requires a non-empty API key"))
+}
+
 fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
     let provider = env::var("LLM_PROVIDER").unwrap_or_else(|_| "mock".into());
-    let live = env::var("LLM_LIVE_APPROVED_SYNTHETIC").as_deref() == Ok("true");
+    let mode = live_mode("LLM", provider != "mock", |name| env::var(name).ok())?;
     let address = env::var("LLM_ADDR").unwrap_or_else(|_| {
         if provider == "llama" {
             "127.0.0.1:8081"
@@ -127,10 +171,10 @@ fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
     });
     let default = match provider.as_str() {
         "mock" => return Ok(LlmGateway::Mock),
-        "openai" if live => {
+        "openai" if let Some(mode) = mode => {
             return Ok(LlmGateway::LiveOpenAIResponses {
-                key: env::var("OPENAI_API_KEY")?,
-                approved_synthetic_digest: env::var("LLM_APPROVED_INPUT_SHA256")?,
+                key: api_key("LLM", env::var("OPENAI_API_KEY"))?,
+                approved_synthetic_digest: mode.digest(),
             });
         }
         "openai" => return Ok(LlmGateway::OpenAIResponses(address.parse()?)),
@@ -142,7 +186,7 @@ fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
     };
     let base_url = match env::var("LLM_BASE_URL") {
         Ok(url) if !url.is_empty() => url,
-        _ if !live => format!("http://{address}/v1"),
+        _ if mode.is_none() => format!("http://{address}/v1"),
         _ if provider == "gemini" => {
             "https://generativelanguage.googleapis.com/v1beta/openai".into()
         }
@@ -150,21 +194,20 @@ fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
         Ok(_) => return Err("missing LLM_BASE_URL".into()),
         Err(e) => return Err(e.into()),
     };
-    let live = if live {
-        Some(Approval {
-            key: env::var("LLM_API_KEY").or_else(|error| {
-                match (provider.as_str(), base_url.trim_end_matches('/')) {
-                    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai") => {
-                        env::var("GEMINI_API_KEY")
-                    }
-                    ("openrouter", "https://openrouter.ai/api/v1") => {
-                        env::var("OPENROUTER_API_KEY")
-                    }
-                    ("claude", "https://api.anthropic.com/v1") => env::var("ANTHROPIC_API_KEY"),
-                    _ => Err(error),
+    let live = if let Some(mode) = mode {
+        let key = env::var("LLM_API_KEY").or_else(|error| {
+            match (provider.as_str(), base_url.trim_end_matches('/')) {
+                ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai") => {
+                    env::var("GEMINI_API_KEY")
                 }
-            })?,
-            approved_synthetic_digest: env::var("LLM_APPROVED_INPUT_SHA256")?,
+                ("openrouter", "https://openrouter.ai/api/v1") => env::var("OPENROUTER_API_KEY"),
+                ("claude", "https://api.anthropic.com/v1") => env::var("ANTHROPIC_API_KEY"),
+                _ => Err(error),
+            }
+        });
+        Some(Approval {
+            key: api_key("LLM", key)?,
+            approved_synthetic_digest: mode.digest(),
         })
     } else {
         None
@@ -178,4 +221,43 @@ fn gateway() -> Result<LlmGateway, Box<dyn Error>> {
         base_url,
         live,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_configuration() {
+        for channel in ["DECISION", "LLM"] {
+            let synthetic = format!("{channel}_LIVE_APPROVED_SYNTHETIC");
+            let runtime = format!("{channel}_LIVE_RUNTIME");
+            let digest = format!("{channel}_APPROVED_INPUT_SHA256");
+            let parse = |vars: &[(&str, &str)]| {
+                live_mode(channel, true, |name| {
+                    vars.iter()
+                        .find(|(k, _)| *k == name)
+                        .map(|(_, v)| v.to_string())
+                })
+            };
+            let inactive = live_mode(channel, false, |name| {
+                (name == synthetic).then(|| "true".into())
+            });
+            assert!(matches!(inactive, Ok(None)));
+            assert!(matches!(parse(&[]), Ok(None)));
+            assert!(parse(&[(&synthetic, "true"), (&runtime, "true"), (&digest, "a")]).is_err());
+            assert!(parse(&[(&synthetic, "true")]).is_err());
+            let locked = parse(&[(&synthetic, "true"), (&digest, "a")])
+                .unwrap()
+                .unwrap();
+            assert_eq!(locked.digest().as_deref(), Some("a"));
+            let dynamic = parse(&[(&runtime, "true")]).unwrap().unwrap();
+            assert_eq!(dynamic.digest(), None);
+            assert!(api_key(channel, Err(env::VarError::NotPresent)).is_err());
+            for key in ["", "   "] {
+                assert!(api_key(channel, Ok(key.into())).is_err());
+            }
+            assert_eq!(api_key(channel, Ok("key".into())).unwrap(), "key");
+        }
+    }
 }

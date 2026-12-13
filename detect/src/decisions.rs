@@ -224,7 +224,7 @@ pub enum DecisionScorer {
     OpenAI(SocketAddr),
     LiveOpenAI {
         key: String,
-        approved_synthetic_digest: String,
+        approved_synthetic_digest: Option<String>,
     },
 }
 
@@ -240,6 +240,18 @@ impl Default for Policy {
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+fn approved(key: &str, expected: Option<&str>, digest: &str) -> Result<()> {
+    if let Some(expected) = expected
+        && expected != digest
+    {
+        return Err("unapproved_input");
+    }
+    if key.trim().is_empty() {
+        return Err("unauthorized");
+    }
+    Ok(())
+}
 
 impl DecisionScorer {
     async fn fetch(&self, input: &str, digest: &str) -> Result<Assessment> {
@@ -257,10 +269,12 @@ impl DecisionScorer {
             Self::Qwen(a) => format!("http://{a}/v1/systemone"),
             Self::OpenAI(a) => format!("http://{a}/v1/decisions"),
             Self::LiveOpenAI {
+                key,
                 approved_synthetic_digest,
-                ..
-            } if approved_synthetic_digest != digest => return Err("unapproved_input"),
-            Self::LiveOpenAI { .. } => "https://api.openai.com/v1/decisions".into(),
+            } => {
+                approved(key, approved_synthetic_digest.as_deref(), digest)?;
+                "https://api.openai.com/v1/decisions".into()
+            }
         };
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -624,6 +638,18 @@ fn clef(bytes: &[u8]) -> Option<Assessment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_approval() {
+        assert_eq!(approved("key", Some("a"), "b"), Err("unapproved_input"));
+        assert_eq!(approved("key", Some("a"), "a"), Ok(()));
+        for digest in ["a", "b"] {
+            assert_eq!(approved("key", None, digest), Ok(()));
+        }
+        for key in ["", "  "] {
+            assert_eq!(approved(key, None, "a"), Err("unauthorized"));
+        }
+    }
+
     #[test]
     fn malformed_wire_values() {
         for qwen in [true, false] {
