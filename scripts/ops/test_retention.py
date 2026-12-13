@@ -3,10 +3,12 @@ import re
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from scripts.ops.retention import (
     BUDGET_BYTES,
     build_parser,
+    check_applogs_in_container,
     compute_bank_logs_cutoff,
     evaluate_app_log_files,
     evaluate_disk_budget,
@@ -55,6 +57,42 @@ class RetentionTests(unittest.TestCase):
         files = [f"app.2026-11-{d:02d}.log" for d in range(1, 10)] + ["other.txt"]
         self.assertEqual(evaluate_app_log_files(files), ["app.2026-11-01.log", "app.2026-11-02.log"])
         self.assertEqual(evaluate_app_log_files(files[:7]), [])
+
+    def test_applogs_helper(self) -> None:
+        root = "/var/log/saltation"
+        mounts = [{"Destination": root, "Type": "volume", "Name": "custom_applogs", "RW": True}]
+        daily = "\n".join(f"app.2026-11-{day:02d}.log" for day in range(1, 9))
+        expected = [f"{path}/app.2026-11-01.log" for path in (root, f"{root}/core")]
+        for apply in (False, True):
+            with self.subTest(apply=apply), patch("scripts.ops.retention.subprocess.run") as run:
+                run.side_effect = [Mock(stdout=json.dumps(mounts))] + (
+                    [Mock(stdout=daily), None] if apply else [Mock(stdout=daily)]
+                ) * 2
+                self.assertEqual(check_applogs_in_container("custom-bank", apply=apply), expected)
+                inspect, *commands = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(inspect[-1], "custom-bank")
+                for cmd in commands:
+                    self.assertEqual(cmd[:3], ["docker", "run", "--rm"])
+                    self.assertIn(f"custom_applogs:{root}:{'rw' if apply else 'ro'}", cmd)
+                    self.assertIn("debian:trixie-slim", cmd)
+                deletes = [cmd[-3:] for cmd in commands if "rm" in cmd]
+                self.assertEqual(deletes, [["rm", "-f", path] for path in expected] if apply else [])
+
+    @patch("scripts.ops.retention.subprocess.run")
+    def test_missing_applogs_volume_stops_before_cleanup(self, run: Mock) -> None:
+        run.return_value.stdout = "[]"
+        with self.assertRaisesRegex(ValueError, "no named volume"):
+            check_applogs_in_container("custom-bank", apply=True)
+        run.assert_called_once()
+
+    @patch("scripts.ops.retention.subprocess.run")
+    def test_read_only_applogs_volume_refuses_apply(self, run: Mock) -> None:
+        run.return_value.stdout = json.dumps([
+            {"Destination": "/var/log/saltation", "Type": "volume", "Name": "logs", "RW": False},
+        ])
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            check_applogs_in_container("custom-bank", apply=True)
+        run.assert_called_once()
 
     def test_cli_check_only_and_apply_flags(self) -> None:
         parser = build_parser()

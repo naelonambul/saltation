@@ -48,9 +48,10 @@ classic_e2e() {
 }
 
 classic_rejected_login() {
-  "${compose[@]}" exec -T bank curl -sS -w '%{http_code}' -o /dev/null \
+  docker run --rm --label "com.docker.compose.project=$project" --label com.docker.compose.oneoff=True \
+    --network "${project}_edge" curlimages/curl:8.15.0 -sS -w '%{http_code}' -o /dev/null \
     -H 'content-type: application/json' -d '{"phone":"01800000000","password":"e2e-invalid"}' \
-    http://localhost:8080/v2.0/ext/auth/login
+    http://bank:8080/v2.0/ext/auth/login
 }
 
 classic_kafka() {

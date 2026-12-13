@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
-use std::net::SocketAddr;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
 
 use anyhow::Context;
 use bank::app;
@@ -15,6 +17,30 @@ fn addr(var: &str, default: &str) -> anyhow::Result<SocketAddr> {
         .unwrap_or_else(|_| default.to_owned())
         .parse()
         .with_context(|| format!("{var} is not an address"))
+}
+
+fn healthcheck(mut public: SocketAddr) -> anyhow::Result<()> {
+    public.set_ip(if public.is_ipv4() {
+        std::net::Ipv4Addr::LOCALHOST.into()
+    } else {
+        std::net::Ipv6Addr::LOCALHOST.into()
+    });
+    let timeout = Duration::from_secs(2);
+    let mut stream = TcpStream::connect_timeout(&public, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    write!(
+        stream,
+        "GET /readyz HTTP/1.1\r\nHost: {public}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut status = String::new();
+    BufReader::new(stream).take(1024).read_line(&mut status)?;
+    anyhow::ensure!(
+        (status.starts_with("HTTP/1.1 200 ") || status.starts_with("HTTP/1.0 200 "))
+            && status.ends_with("\r\n"),
+        "bank readiness check failed"
+    );
+    Ok(())
 }
 
 async fn shutdown() {
@@ -73,6 +99,10 @@ fn mongo_uri() -> Result<String, std::env::VarError> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let public_addr = addr("SALTATION_PUBLIC_ADDR", "0.0.0.0:8080")?;
+    if std::env::args_os().skip(1).eq(["--healthcheck"]) {
+        return healthcheck(public_addr);
+    }
     let mut ingress = app::IngressAuth::new(
         std::env::var("SALTATION_SIM_TOKEN").ok().as_deref(),
         std::env::var("SALTATION_INTERNAL_TOKEN").ok().as_deref(),
@@ -151,11 +181,51 @@ async fn main() -> anyhow::Result<()> {
         limits,
         maintenance_minutes,
     };
-    let public = serve(
-        "public",
-        addr("SALTATION_PUBLIC_ADDR", "0.0.0.0:8080")?,
-        app::service_router(state),
-    );
+    let public = serve("public", public_addr, app::service_router(state));
     tokio::try_join!(public, metrics)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn healthcheck_requires_readyz_200() -> anyhow::Result<()> {
+        for (status, expected) in [
+            ("HTTP/1.1 200 OK", true),
+            ("HTTP/1.0 200 OK", true),
+            ("HTTP/1.1 503 Unavailable", false),
+            ("HTTP/1.1 2000", false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let port = listener.local_addr()?.port();
+            let server = std::thread::spawn(move || -> std::io::Result<()> {
+                let (mut stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut request = BufReader::new(&stream).lines();
+                assert_eq!(
+                    request.next().transpose()?.as_deref(),
+                    Some("GET /readyz HTTP/1.1")
+                );
+                for header in request {
+                    if header?.is_empty() {
+                        break;
+                    }
+                }
+                write!(stream, "{status}\r\nContent-Length: 0\r\n\r\n")
+            });
+            let result = healthcheck(([0, 0, 0, 0], port).into());
+            if expected {
+                result?;
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "bank readiness check failed"
+                );
+            }
+            server.join().expect("test server panicked")?;
+        }
+        Ok(())
+    }
 }
