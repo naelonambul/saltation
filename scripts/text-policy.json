@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "max_total_bytes": 327680,
+  "max_total_bytes": 340000,
   "allowed_markdown": [
     ".agents/skills/change-execution/SKILL.md",
     ".agents/skills/repository-quality/SKILL.md",
@@ -22,6 +22,8 @@
     "docs/detect-llm-evaluation.md",
     "docs/dev-host.md",
     "docs/host-setup.md",
+    "docs/infra-terraform-ansible.ko.md",
+    "docs/infra-terraform-ansible.md",
     "docs/oci-classic-rollout.md",
     "generator/README.md",
     "infra/cloudflare/README.md",

@@ -129,3 +129,8 @@ playwright-report/
 **/crash.log
 **/override.tf
 **/override.tf.json
+
+# Ansible
+/infra/ansible/inventory.yml
+/infra/ansible/host_vars/*.local.yml
+/infra/ansible/*.local.yml

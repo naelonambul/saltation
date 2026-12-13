@@ -14,6 +14,7 @@ Create subdirectories such as `architecture/`, `decisions/`, `research/`, or `hi
 - [Development host](dev-host.md) — local Mac/Colima application setup, Classic ML baselines, optional `detect/` + Admin triage dev setup, and CI check commands
 - [OCI Classic rollout](oci-classic-rollout.md) — OCI Compose overlays (`classic`, `security`, optional `detect`), Spark/Iceberg batch phases, and qualification evidence
 - [Host setup](host-setup.md) — GitHub Actions self-hosted runner and OCI host provisioning
+- [Terraform & Ansible roles](infra-terraform-ansible.md) ([한국어](infra-terraform-ansible.ko.md)) — OCI IaC (`infra/terraform/oci/`) and Linux host hardening / `nftables` firewall (`infra/ansible/`)
 - [Agent testing](agent-testing.md) — agent verification and test workflow guidance
 - [Detect LLM & A2UI evaluation](detect-llm-evaluation.md) ([한국어](detect-llm-evaluation.ko.md)) — Cloud (`gpt-6-luna`) vs. local (`Qwen`) decision scoring, cloud and local (`Qwen`, `Gemma 4`) A2UI v1.0 generation, and single-GPU co-residency benchmarks
 
