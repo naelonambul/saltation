@@ -14,6 +14,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub fn router(store: impl AlertStore + Send + Sync + 'static) -> Router {
     shared_router(Arc::new(store))
@@ -33,16 +34,102 @@ pub fn with_gateway(store: Store, gateway: LlmGateway) -> Router {
     )
 }
 
-struct Ingestion {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Gate {
+    pub min_alerts: u64,
+    pub min_probability: Option<f32>,
+}
+
+impl Gate {
+    pub(crate) fn allows(self, alerts: u64, probability: f32) -> bool {
+        alerts >= self.min_alerts || self.min_probability.is_some_and(|min| probability >= min)
+    }
+}
+
+pub struct Ingestion {
+    http_gate: Gate,
+    kafka_slots: Arc<Semaphore>,
     detector: Option<Detector>,
     scorer: DecisionScorer,
     policy: Policy,
 }
 
 impl Ingestion {
-    fn schedule(self: &Arc<Self>, alert: Arc<Alert>) {
+    pub fn new(
+        detector: Option<Detector>,
+        scorer: DecisionScorer,
+        policy: Policy,
+        min_alerts: u64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            detector,
+            scorer,
+            policy,
+            kafka_slots: Arc::new(Semaphore::new(4)),
+            http_gate: Gate {
+                min_alerts,
+                min_probability: None,
+            },
+        })
+    }
+
+    pub(crate) async fn submit(
+        self: &Arc<Self>,
+        store: &Store,
+        events: &[Event],
+        decision_ms: i64,
+        kafka: Option<Gate>,
+    ) -> Result<Vec<String>, StatusCode> {
+        let detector = self
+            .detector
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let invalid = StatusCode::BAD_REQUEST;
+        let evidence = aggregate(events)
+            .map_err(|_| invalid)?
+            .iter()
+            .map(|window| {
+                let bundle = detector.score(window, decision_ms, &[], &[])?;
+                let schedule = kafka.unwrap_or(self.http_gate).allows(
+                    window.input.alert_count_1m as u64,
+                    bundle.attack_probability,
+                );
+                Ok((bundle, schedule))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(|_| invalid)?;
+        let mut ids = Vec::new();
+        for (bundle, schedule) in evidence {
+            if !schedule {
+                continue;
+            }
+            let permit = if kafka.is_some() {
+                Some(
+                    self.kafka_slots
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .expect("semaphore is never closed"),
+                )
+            } else {
+                None
+            };
+            let features = bundle.features;
+            let alert = store.upsert(bundle);
+            if kafka.is_some() && alert.evidence.features != features {
+                eprintln!("Kafka: retaining previously stored evidence for this window");
+                continue;
+            }
+            ids.push(alert.alert_id.clone());
+            self.schedule(alert, permit);
+        }
+        Ok(ids)
+    }
+
+    fn schedule(self: &Arc<Self>, alert: Arc<Alert>, permit: Option<OwnedSemaphorePermit>) {
         let config = self.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             alert.score(&config.scorer, &config.policy).await;
         });
     }
@@ -55,14 +142,13 @@ pub fn configured(
     scorer: DecisionScorer,
     policy: Policy,
 ) -> Router {
-    let ingestion = Arc::new(Ingestion {
-        detector,
-        scorer,
-        policy,
-    });
+    routes(store, gateway, Ingestion::new(detector, scorer, policy, 0))
+}
+
+pub fn routes(store: Store, gateway: LlmGateway, ingestion: Arc<Ingestion>) -> Router {
     if ingestion.detector.is_some() {
         for alert in store.alerts(usize::MAX) {
-            ingestion.schedule(alert);
+            ingestion.schedule(alert, None);
         }
     }
     Router::new()
@@ -197,10 +283,9 @@ async fn ingest(
     Extension(config): Extension<Arc<Ingestion>>,
     Json(batch): Json<Batch>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let detector = config
-        .detector
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if config.detector.is_none() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let invalid = StatusCode::BAD_REQUEST;
     let latest = batch
         .events
@@ -215,17 +300,8 @@ async fn ingest(
             .and_then(|ms| ms.checked_add((-ms).rem_euclid(60_000)))
             .ok_or(invalid)?,
     };
-    let evidence = aggregate(&batch.events)
-        .map_err(|_| invalid)?
-        .iter()
-        .map(|window| detector.score(window, decision_ms, &[], &[]))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid)?;
-    let mut ids = Vec::new();
-    for bundle in evidence {
-        let alert = store.upsert(bundle);
-        ids.push(alert.alert_id.clone());
-        config.schedule(alert);
-    }
+    let ids = config
+        .submit(&store, &batch.events, decision_ms, None)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(json!({"alert_ids":ids}))))
 }
