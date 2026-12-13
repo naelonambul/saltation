@@ -69,3 +69,9 @@ cp inventory.example.yml inventory.yml          # local-only, gitignored
 ANSIBLE_CONFIG=./ansible.cfg uvx --from ansible-core ansible-playbook -i inventory.yml --syntax-check playbooks/oci.yml
 ANSIBLE_CONFIG=./ansible.cfg uvx --from ansible-core ansible-playbook -i inventory.yml --check --diff -K playbooks/oci.yml
 ```
+
+## 4. Verified OCI Rollout Status
+
+- **Terraform (`infra/terraform/oci/`):** Imported all 13 live OCI resources into gitignored local state; read-only `terraform plan` reported `0 to add, 0 to change, 0 to destroy`.
+- **Ansible (`infra/ansible/playbooks/oci.yml`, 2026-12-13):** Applied live to the OCI ARM64 host (`ok=20, changed=10, failed=0`). Verified `saltation-host-firewall.service` active (`nftables v1.1.6`), fresh key-based SSH reconnect, and all co-hosted Docker containers remaining `Up` without restarts. Note: on a first-time host, `--check` stops at `systemd_service` because the unit file is not yet written to disk; running the apply creates and enables the service cleanly.
+- **`detect/` redeploy (`infra/compose/detect.yml`, 2026-12-13):** Rebuilt `saltation/detect:local` on OCI ARM64 from latest `main` (`1fa327d`), recreated `saltation-detect-1` (`127.0.0.1:3001->3000`), and verified `GET /healthz` returning `{"status":"ok"}` under the active `nftables` host firewall.
