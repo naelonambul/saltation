@@ -1,0 +1,8 @@
+- name: Harden oci_hosts Linux nodes
+  hosts: oci_hosts
+  become: true
+  serial: 1
+  roles:
+    - linux_hardening
+    - nftables_firewall
+    - oci_compose

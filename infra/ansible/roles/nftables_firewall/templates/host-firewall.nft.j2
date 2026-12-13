@@ -1,0 +1,56 @@
+destroy table inet saltation_host
+table inet saltation_host {
+{% if saltation_nft_enable_blocklist %}
+    set blocked_ipv4 {
+        type ipv4_addr;
+        flags timeout;
+        timeout {{ saltation_nft_blocklist_timeout }};
+    }
+
+{% endif %}
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iifname "lo" accept
+{% if saltation_nft_enable_blocklist %}
+{% if saltation_nft_log_drops %}
+        ip saddr @blocked_ipv4 limit rate {{ saltation_nft_log_rate }} log prefix "saltation blocked: "
+{% endif %}
+        ip saddr @blocked_ipv4 counter drop
+{% endif %}
+        ct state established,related accept
+        ct state invalid drop
+
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 5/second accept
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } ip6 hoplimit 255 accept
+        icmpv6 type echo-request limit rate 5/second accept
+        meta nfproto ipv4 udp sport 67 udp dport 68 accept
+        meta nfproto ipv6 udp sport 547 udp dport 546 accept
+
+{% for cidr in saltation_ssh_allowed_cidrs %}
+        {{ 'ip6' if ':' in cidr else 'ip' }} saddr {{ cidr }} tcp dport {{ saltation_ssh_port }} accept
+{% endfor %}
+{% if saltation_ssh_allowed_cidrs %}
+        tcp dport {{ saltation_ssh_port }} counter drop
+{% else %}
+        tcp dport {{ saltation_ssh_port }} accept
+{% endif %}
+{% for iface in saltation_vpn_interfaces + saltation_docker_bridges %}
+        iifname "{{ iface }}" accept
+{% endfor %}
+{% for port in saltation_extra_tcp_ports %}
+        tcp dport {{ port }} accept
+{% endfor %}
+
+{% if saltation_nft_log_drops %}
+        limit rate {{ saltation_nft_log_rate }} log prefix "saltation drop: "
+{% endif %}
+        counter drop
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}

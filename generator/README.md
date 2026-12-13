@@ -1,6 +1,6 @@
 # Generator
 
-`saltation-gen` is a single Rust binary (`generator/src/`, built by `generator/Dockerfile`) used across Base Compose, Mac mini integration tests, OCI ARM64 synthetic runs, and the native x86-64 VMware lab. See the [OCI launch commands](../docs/dev-host.md#fresh-synthetic-generator-runs-on-oci-arm64).
+`saltation-gen` is a single Rust binary (`generator/src/`, built by `generator/Dockerfile`) used across Base Compose, Mac mini integration tests, and OCI ARM64 synthetic runs. See the [OCI launch commands](../docs/dev-host.md#fresh-synthetic-generator-runs-on-oci-arm64).
 
 ## Building the Rust image
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Saltation host firewall
+After=network-pre.target nftables.service
+Before=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/saltation/host-firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/saltation/host-firewall.nft
+
+[Install]
+WantedBy=multi-user.target

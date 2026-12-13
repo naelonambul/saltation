@@ -10,17 +10,17 @@ Create subdirectories such as `architecture/`, `decisions/`, `research/`, or `hi
 
 ## Guides in `docs/`
 
-- [Classic deployment architecture](architecture/classic-deployment.md) — OCI ARM64 single-host and Windows VMware x86-64 Classic topologies
+- [Classic deployment architecture](architecture/classic-deployment.md) — OCI ARM64 single-host Classic topology
 - [Development host](dev-host.md) — local Mac/Colima application setup, Classic ML baselines, optional `detect/` + Admin triage dev setup, and CI check commands
 - [OCI Classic rollout](oci-classic-rollout.md) — OCI Compose overlays (`classic`, `security`, optional `detect`), Spark/Iceberg batch phases, and qualification evidence
 - [Host setup](host-setup.md) — GitHub Actions self-hosted runner and OCI host provisioning
+- [Terraform & Ansible roles](infra-terraform-ansible.md) ([한국어](infra-terraform-ansible.ko.md)) — OCI IaC (`infra/terraform/oci/`) and Linux host hardening / `nftables` firewall (`infra/ansible/`)
 - [Agent testing](agent-testing.md) — agent verification and test workflow guidance
 - [Detect LLM & A2UI evaluation](detect-llm-evaluation.md) ([한국어](detect-llm-evaluation.ko.md)) — Cloud (`gpt-6-luna`) vs. local (`Qwen`) decision scoring, cloud and local (`Qwen`, `Gemma 4`) A2UI v1.0 generation, and single-GPU co-residency benchmarks
 
 ## Component & Infrastructure Runbooks
 
 - [Oracle 19c EE image](../infra/oracle/README.md) — ARM64 container build and DB setup
-- [VMware x86-64 lab](../infra/lab/README.md) — Terraform + Ansible native lab (including 3-node Kafka and HDFS/YARN)
 - [Cloudflare edge](../infra/cloudflare/README.md) — Tunnel and Workers configuration
 - [Synthetic generator](../generator/README.md) — customer seeding, simulation, and qualification
 - [Loadtest driver](../loadtest/README.md) — transfer load driver and OCI Classic run instructions

@@ -25,7 +25,6 @@
 ![ONNX](https://img.shields.io/badge/ONNX-005CED?style=for-the-badge&logo=onnx&logoColor=white)
 <br />
 ![Oracle Cloud](https://img.shields.io/badge/Oracle_Cloud-C74634?style=for-the-badge)
-![VMware](https://img.shields.io/badge/VMware-607078?style=for-the-badge&logo=vmware&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-844FBA?style=for-the-badge&logo=terraform&logoColor=white)
 ![Ansible](https://img.shields.io/badge/Ansible-EE0000?style=for-the-badge&logo=ansible&logoColor=white)
@@ -144,7 +143,7 @@ flowchart LR
   MetL --> Prom --> Grafana
 ```
 
-For full OCI ARM64 and native VMware x86-64 Classic topologies, see [`docs/architecture/classic-deployment.md`](docs/architecture/classic-deployment.md). Pure-Rust ONNX scoring (`bank/crates/saltation-ids`) is linked into the HTTP-first `detect/` service (not yet wired to a live Kafka consumer or `bank`).
+For the OCI ARM64 Classic topology, see [`docs/architecture/classic-deployment.md`](docs/architecture/classic-deployment.md). Pure-Rust ONNX scoring (`bank/crates/saltation-ids`) is linked into the HTTP-first `detect/` service (not yet wired to a live Kafka consumer or `bank`).
 
 ### Listeners & Network Boundaries
 
@@ -311,7 +310,8 @@ saltation/
 │   ├── oracle/                # Oracle 19c EE (19.19) ARM64 image build, setup SQL, smoke scripts
 │   ├── mongo/                 # MongoDB init scripts (bank_logs and truth users)
 │   ├── nginx/                 # Static SPA server config
-│   ├── lab/                   # Native x86-64 VMware + Ansible playbooks (core + Classic 3-node)
+│   ├── ansible/               # Linux host hardening, nftables firewall, and OCI Compose checks
+│   ├── terraform/oci/         # Read-only imported OCI Always Free A1 Flex IaC (prevent_destroy)
 │   └── observability/         # Alloy v1.10.1 (bank + Snort split), Loki, Prometheus, Grafana dashboards
 ├── scripts/                   # Repository policy, SQL formatter (`sql_fmt.py`), ops checks, CI runners
 ├── docs/                      # Reference docs (architecture/classic-deployment.md, dev-host.md, oci-classic-rollout.md, host-setup.md, detect-llm-evaluation.md)

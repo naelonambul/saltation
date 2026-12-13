@@ -1,0 +1,49 @@
+- name: Ensure the firewall directory exists
+  ansible.builtin.file:
+    path: /etc/saltation
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the validated host table
+  ansible.builtin.template:
+    src: host-firewall.nft.j2
+    dest: /etc/saltation/host-firewall.nft
+    owner: root
+    group: root
+    mode: '0600'
+    validate: /usr/sbin/nft -c -f %s
+  register: saltation_rules
+
+- name: Include the host table on stock reloads without reloading the global ruleset
+  ansible.builtin.lineinfile:
+    path: /etc/nftables.conf
+    line: 'include "/etc/saltation/host-firewall.nft"'
+    create: true
+    backup: true
+    validate: /usr/sbin/nft -c -f %s
+
+- name: Remove standalone global flushes that would erase Docker chains on stock reload
+  ansible.builtin.replace:
+    path: /etc/nftables.conf
+    regexp: '^[ \t]*flush[ \t]+ruleset[ \t]*;?[ \t]*(?:#.*)?$'
+    replace: ''
+    backup: true
+    validate: /usr/sbin/nft -c -f %s
+
+- name: Install the dedicated firewall service
+  ansible.builtin.copy:
+    src: saltation-host-firewall.service
+    dest: /etc/systemd/system/saltation-host-firewall.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: saltation_unit
+
+- name: Enable the firewall and preserve timed entries on unchanged runs
+  ansible.builtin.systemd_service:
+    name: saltation-host-firewall.service
+    daemon_reload: "{{ saltation_unit.changed }}"
+    enabled: true
+    state: "{{ 'restarted' if saltation_rules.changed or saltation_unit.changed else 'started' }}"

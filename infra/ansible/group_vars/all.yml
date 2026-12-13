@@ -1,0 +1,22 @@
+# Match the existing SSH listener and inventory port. This does not move sshd.
+saltation_ssh_port: 22
+saltation_ssh_allowed_cidrs: []  # Empty allows SSH from any source.
+saltation_vpn_interfaces: []  # For example, ['tun0']
+saltation_docker_bridges: ['docker0', 'br-*']
+saltation_extra_tcp_ports: []
+saltation_nft_enable_blocklist: true
+saltation_nft_blocklist_timeout: '1h'
+saltation_nft_log_drops: true
+saltation_nft_log_rate: '5/minute'
+saltation_sysctl_params:
+  net.ipv4.tcp_syncookies: 1
+  net.ipv4.conf.all.rp_filter: 2
+  net.ipv4.conf.default.rp_filter: 2
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.default.accept_redirects: 0
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  net.ipv4.conf.all.log_martians: 1
+  net.ipv4.conf.default.log_martians: 1
+  net.ipv6.conf.all.accept_redirects: 0
+  net.ipv6.conf.default.accept_redirects: 0

@@ -1,0 +1,33 @@
+- name: Ensure the Saltation directory exists
+  ansible.builtin.file:
+    path: /etc/saltation
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Check that Docker is already running
+  ansible.builtin.command: systemctl is-active docker.service
+  changed_when: false
+  check_mode: false
+
+- name: Verify the local Docker Engine and Compose plugin
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - docker --host unix:///var/run/docker.sock version
+    - docker compose version
+  changed_when: false
+  check_mode: false
+
+- name: Enable Docker at boot
+  ansible.builtin.systemd_service:
+    name: docker.service
+    enabled: true
+
+- name: Validate an optional Compose project without starting containers
+  ansible.builtin.command:
+    argv: [docker, compose, -f, "{{ saltation_compose_file }}", config, --quiet]
+  when: saltation_compose_file is defined
+  changed_when: false
+  check_mode: false
+  no_log: true
