@@ -60,7 +60,7 @@ services:
   bank:
     build:
       context: ../../bank
-      target: runtime
+      target: "${BANK_RUNTIME_TARGET:-runtime-dev}"
     image: saltation/bank:local
     profiles: [local, ci]
     environment:
@@ -94,7 +94,7 @@ services:
       oracle: { condition: service_healthy }
       mongo: { condition: service_healthy }
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/readyz"]
+      test: ["CMD", "/usr/local/bin/bank", "--healthcheck"]
       interval: 10s
       timeout: 3s
       retries: 10

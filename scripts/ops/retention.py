@@ -134,30 +134,37 @@ def check_mongo_expired(
     )
     return int(proc.stdout.strip().splitlines()[-1])
 
+
 def check_applogs_in_container(container: str, *, apply: bool) -> list[str]:
+    root = "/var/log/saltation"
+    mounts = subprocess.run(
+        ["docker", "container", "inspect", "--format", "{{json .Mounts}}", container],
+        check=True, capture_output=True, text=True,
+    )
+    mount = next(
+        (m for m in json.loads(mounts.stdout) if m["Destination"] == root and m["Type"] == "volume"),
+        None,
+    )
+    if not mount:
+        raise ValueError(f"{container} has no named volume at {root}")
+
+    if apply and not mount["RW"]:
+        raise ValueError(f"{container} mounts {root} read-only")
+
+    helper = [
+        "docker", "run", "--rm", "--network", "none", "--user", "10001:10001",
+        "--volume", f"{mount['Name']}:{root}:{'rw' if apply else 'ro'}", "debian:trixie-slim",
+    ]
     removed: list[str] = []
-    for log_dir, required in (("/var/log/saltation", True), ("/var/log/saltation/core", False)):
-        if required:
-            cmd = ["docker", "exec", container, "ls", "-1", log_dir]
-        else:
-            cmd = [
-                "docker",
-                "exec",
-                container,
-                "sh",
-                "-c",
-                'if [ -d "$1" ]; then ls -1 "$1"; fi',
-                "_",
-                log_dir,
-            ]
-        proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
-        excess = evaluate_app_log_files(proc.stdout.splitlines())
+    for log_dir in (root, f"{root}/core"):
+        cmd = ["ls", "-1", log_dir] if log_dir == root else [
+            "sh", "-c", 'if [ -d "$1" ]; then ls -1 "$1"; fi', "_", log_dir,
+        ]
+        proc = subprocess.run(helper + cmd, check=True, capture_output=True, text=True)
+        excess = [f"{log_dir}/{f}" for f in evaluate_app_log_files(proc.stdout.splitlines())]
         if apply and excess:
-            subprocess.run(
-                ["docker", "exec", container, "rm", "-f", *(f"{log_dir}/{f}" for f in excess)],
-                check=True,
-            )
-        removed.extend(f"{log_dir}/{f}" for f in excess)
+            subprocess.run(helper + ["rm", "-f", *excess], check=True)
+        removed.extend(excess)
     return removed
 
 

@@ -182,12 +182,12 @@ for (const name of ["bank_logs", "truth"]) {
   "${compose[@]}" stop alloy >/dev/null
   if docker volume inspect "${project}_applogs" >/dev/null 2>&1; then
     docker run --rm --label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True" \
-      -v "${project}_applogs:/var/log/saltation" oraclelinux:9-slim \
+      -v "${project}_applogs:/var/log/saltation" debian:trixie-slim \
       sh -c 'rm -f /var/log/saltation/app*.log /var/log/saltation/core/app*.log' >/dev/null 2>&1 || true
   fi
   if docker volume inspect "${project}_alloydata" >/dev/null 2>&1; then
     docker run --rm --label "com.docker.compose.project=$project" --label "com.docker.compose.oneoff=True" \
-      -v "${project}_alloydata:/var/lib/alloy/data" oraclelinux:9-slim \
+      -v "${project}_alloydata:/var/lib/alloy/data" debian:trixie-slim \
       sh -c 'rm -f /var/lib/alloy/data/loki.source.file.*/positions.yml' >/dev/null
   fi
 }

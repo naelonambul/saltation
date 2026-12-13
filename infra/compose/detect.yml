@@ -1,7 +1,7 @@
 services:
   detect:
     platform: linux/arm64
-    build: {context: ../.., dockerfile: detect/Dockerfile, target: runtime}
+    build: {context: ../.., dockerfile: detect/Dockerfile, target: "${DETECT_RUNTIME_TARGET:-runtime-dev}"}
     image: saltation/detect:local
     profiles: [detect]
     ports: ["${DETECT_PUBLISH:-127.0.0.1:3001}:3000"]
