@@ -2,7 +2,7 @@
 FROM oraclelinux:9 AS build
 ARG RUST_VERSION=1.99.1
 ARG CARGO_BUILD_JOBS=1
-RUN dnf -y install gcc make && dnf clean all
+RUN dnf -y install gcc gcc-c++ make && dnf clean all
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
 ENV PATH="/root/.cargo/bin:${PATH}"

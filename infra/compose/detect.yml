@@ -5,9 +5,19 @@ services:
     image: saltation/detect:local
     profiles: [detect]
     ports: ["${DETECT_PUBLISH:-127.0.0.1:3001}:3000"]
+    # With brokers set, join the existing classic project network (override for a separate project).
+    networks: ["${DETECT_KAFKA_BROKERS:+classic_}default"]
     environment:
       DETECT_MODEL_DIR: "${DETECT_MODEL_DIR:-/etc/saltation/model}"
       DETECT_BIND_ADDR: "0.0.0.0:3000"
+      DETECT_KAFKA_BROKERS: "${DETECT_KAFKA_BROKERS:-}"
+      DETECT_KAFKA_TOPIC: "${DETECT_KAFKA_TOPIC:-security_events}"
+      DETECT_KAFKA_GROUP_ID: "${DETECT_KAFKA_GROUP_ID:-saltation-detect}"
+      DETECT_KAFKA_START_OFFSET: "${DETECT_KAFKA_START_OFFSET:-latest}"
+      DETECT_KAFKA_FLUSH_INTERVAL_SECS: "${DETECT_KAFKA_FLUSH_INTERVAL_SECS:-15}"
+      DETECT_KAFKA_MIN_ALERTS: "${DETECT_KAFKA_MIN_ALERTS:-1}"
+      DETECT_KAFKA_MIN_ATTACK_PROB: "${DETECT_KAFKA_MIN_ATTACK_PROB:-}"
+      DETECT_DECISION_MIN_ALERTS: "${DETECT_DECISION_MIN_ALERTS:-0}"
       DECISION_PROVIDER: "${DECISION_PROVIDER:-mock}"
       DECISION_LIVE_APPROVED_SYNTHETIC: "${DECISION_LIVE_APPROVED_SYNTHETIC:-false}"
       DECISION_APPROVED_INPUT_SHA256: "${DECISION_APPROVED_INPUT_SHA256:-}"
@@ -36,3 +46,9 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
+
+networks:
+  default: {}
+  classic_default:
+    external: true
+    name: "${DETECT_KAFKA_NETWORK:-${COMPOSE_PROJECT_NAME}_classic_data}"

@@ -8,12 +8,14 @@ publish = false
 
 [dependencies]
 axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+rdkafka = { version = "0.39", default-features = false, features = ["tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 saltation-ids = { path = "../bank/crates/saltation-ids" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
 
 [dev-dependencies]
 jsonschema = { version = "0.61.1", default-features = false }

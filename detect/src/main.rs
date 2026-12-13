@@ -3,6 +3,7 @@ use saltation_detect::{
     api,
     decisions::{DecisionScorer, Policy},
     evidence::{Detector, Event, aggregate},
+    kafka,
     store::{AlertStore, InMemoryAlertStore},
 };
 use std::{env, error::Error, fs};
@@ -61,7 +62,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .unwrap_or_else(|_| "true".into())
             .parse()?,
     };
-    let store = std::sync::Arc::new(store);
+    let store: api::Store = std::sync::Arc::new(store);
     let gateway = gateway()?;
     let runtime_routes = match env::var("DETECT_RUNTIME_TOKEN") {
         Ok(token) if !token.trim().is_empty() => {
@@ -90,7 +91,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(env::VarError::NotPresent) => axum::Router::new(),
         _ => return Err("invalid DETECT_RUNTIME_TOKEN".into()),
     };
-    let app = api::configured(store, gateway, detector, scorer, policy).merge(runtime_routes);
+    let kafka = kafka::Config::from_env()?;
+    if kafka.is_some() && detector.is_none() {
+        return Err("Kafka ingestion requires a detector model".into());
+    }
+    let min_alerts = env::var("DETECT_DECISION_MIN_ALERTS").unwrap_or_default();
+    let ingestion = api::Ingestion::new(
+        detector,
+        scorer,
+        policy,
+        if min_alerts.is_empty() {
+            0
+        } else {
+            min_alerts.parse()?
+        },
+    );
+    let app = api::routes(store.clone(), gateway, ingestion.clone()).merge(runtime_routes);
+    if let Some(config) = kafka {
+        config.start(store, ingestion)?;
+    }
     axum::serve(listener, app).await?;
     Ok(())
 }
