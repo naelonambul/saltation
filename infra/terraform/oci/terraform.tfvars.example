@@ -1,0 +1,11 @@
+# Supply values from the existing deployment before importing.
+region              = "<region>"
+compartment_id      = "<compartment OCID>"
+availability_domain = "<availability domain>"
+image_id            = "<original image OCID>"
+public_dns_label    = "<public subnet DNS label>"
+private_dns_label   = "<private subnet DNS label>"
+ssh_port            = 22 # Replace with the existing SSH port.
+nat_gateway_name    = "<NAT gateway display name>"
+service_id          = "<regional Oracle services OCID>"
+service_cidr        = "<regional Oracle services CIDR label>"

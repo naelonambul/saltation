@@ -116,3 +116,16 @@ infra/compose/.env.it
 *_db_home.zip
 web/packages/api-client/src/schema.ts
 playwright-report/
+
+# Terraform
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+**/*.tfvars.json
+**/*.tfplan
+**/tfplan
+!**/*.tfvars.example
+**/crash.log
+**/override.tf
+**/override.tf.json
