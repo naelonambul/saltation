@@ -74,4 +74,4 @@ ANSIBLE_CONFIG=./ansible.cfg uvx --from ansible-core ansible-playbook -i invento
 
 - **Terraform (`infra/terraform/oci/`):** 실운영 OCI 리소스 13개를 gitignore된 로컬 상태로 `import` 완료, 읽기 전용 `terraform plan` 결과 `0 to add, 0 to change, 0 to destroy`.
 - **Ansible (`infra/ansible/playbooks/oci.yml`, 2026-12-13):** OCI ARM64 호스트에 실적용 완료(`ok=20, changed=10, failed=0`). `saltation-host-firewall.service` 활성화(`nftables v1.1.6`), 키 기반 신규 SSH 재접속, 기존 Docker 컨테이너 재시작 없이 정상 유지 확인. 참고: 최초 적용 전 `--check` 드라이런에서는 유닛 파일이 아직 디스크에 없어 `systemd_service` 단계에서 중단되며, 실제 적용 시 정상 생성·기동됩니다.
-- **`detect/` 재배포 (`infra/compose/detect.yml`, 2026-12-13):** 최신 `main`(`1fa327d`) 기준으로 OCI ARM64에서 `saltation/detect:local`을 재빌드하고 `saltation-detect-1`(`127.0.0.1:3001->3000`)을 재생성했으며, 활성 `nftables` 호스트 방화벽 환경에서 `GET /healthz`가 `{"status":"ok"}`를 반환함을 확인했습니다.
+- **런타임 (`bank/`·`detect/`, 2026-12-14):** OCI ARM64에 `38bff3a` Distroless `runtime-prod`(`bank` 62.3 MB, `detect` 49.2 MB)를 배포하고 `bank-core` 제거·`snort` 재연결 후 `/readyz`·`/healthz`, Kafka `security_events`(`saltation-detect`), 실시간 `gpt-6-luna`(`/v1/decisions`, `/v1/responses`)를 확인했습니다(IP 차단 비활성).
