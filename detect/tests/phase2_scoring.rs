@@ -244,7 +244,7 @@ async fn timeout_and_offline_boundary() {
 async fn live_input_must_match_approval() {
     let scorer = DecisionScorer::LiveOpenAI {
         key: String::new(),
-        approved_synthetic_digest: "different".into(),
+        approved_synthetic_digest: Some("different".into()),
     };
     let result = scorer.score(&evidence(), &Policy::default()).await;
     assert_eq!(result.reason, Some("unapproved_input"));

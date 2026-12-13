@@ -289,7 +289,7 @@ async fn fallback_and_boundaries() {
         let gateway = match case {
             "unapproved" => LlmGateway::LiveOpenAIResponses {
                 key: "".into(),
-                approved_synthetic_digest: "different".into(),
+                approved_synthetic_digest: Some("different".into()),
             },
             "destination" => compat("llama", "192.0.2.1:80".parse().unwrap()),
             "cycle" | "malformed" => LlmGateway::OpenAIResponses(addr),
