@@ -95,7 +95,7 @@ Running `Qwen3.5-4B` decision (`model-Q8_0.gguf`, `-c 2048 -b 2048 -ub 2048 --fl
 |---|---:|---:|---|---:|---|
 | `Qwen3.5-4B` decision + **`Gemma 4 26B-A4B` QAT** | **18,630 MiB (75.8%)** | **5,945 MiB (~5.8 GiB)** | `33/33` + `31/31` (100%) | **1.42 s** | **Verified (no swap)** |
 | `Qwen3.5-4B` decision + **`Gemma 4 12B` QAT** | **11,522 MiB (46.9%)** | **13,053 MiB (~12.7 GiB)** | `33/33` + `49/49` (100%) | 2.16 s | **Verified (no swap)** |
-| `Qwen3.5-4B` decision + `Qwen3.8-27B` (`UD-Q4_K_M`) | Untested concurrently (`15,498 MiB` standalone) | — | Single-GPU swap supported via `supervisor.rs` | 3.22 s (standalone) | Swap path available |
+| `Qwen3.5-4B` decision + `Qwen3.8-27B` (`UD-Q4_K_M`) | Untested concurrently (`15,498 MiB` standalone) | — | Swap state machine in `supervisor.rs` (`main.rs` currently wires `SimulatedRuntime`) | 3.22 s (standalone) | Swap runtime not yet wired in `main.rs` |
 
 `Gemma 4 26B-A4B` QAT (~25.2B total / 3.8B active parameters per token) achieved **39% lower mean layout latency than `Gemma 4 12B`** and **62% lower mean layout latency than `Qwen3.8-27B`**, while co-residing with the decision server with **5,945 MiB VRAM remaining**.
 
@@ -108,4 +108,4 @@ Running `Qwen3.5-4B` decision (`model-Q8_0.gguf`, `-c 2048 -b 2048 -ub 2048 --fl
 | **Cloud (1-node OCI)** | OpenAI `gpt-6-luna` (`/v1/decisions`) | OpenAI `gpt-6-luna` (`max` / `fast`) | Zero local GPU required; `12/12` rich layouts (~21 components), estimated `~6.2 s` sum of warm stage latencies; deterministic safety floor in `decisions.rs`. |
 | **Local All-Rounder (No Swap, Recommended)** | Local `Qwen3.5-4B` (`/v1/systemone`) | **Local `Gemma 4 26B-A4B` QAT** | `12/12` A2UI, estimated `~1.3–1.5 s` sum of stage latencies, **18,630 MiB** measured combined peak VRAM (`5,945 MiB` free), zero swap overhead; expected headroom for broader future workloads beyond bounded layout assembly. |
 | **Local Ultra-Light** | Local `Qwen3.5-4B` (`/v1/systemone`) | Local `Qwen3.5-4B` (`UD-Q4_K_XL`) | Fastest measured layout latency (`1.02 s`, `3,360 MiB` standalone; combined residency untested); `Gemma 4 E2B` (`1,706 MiB` standalone) has the lowest measured layout VRAM. |
-| **Local Large Dense** | Local `Qwen3.5-4B` (`/v1/systemone`) | Local `Qwen3.8-27B` (`UD-Q4_K_M`) | Large dense 27B option (`12/12`, `3.22 s` standalone; tied with other tuned local models on this 12-case suite), switchable via `detect/src/supervisor.rs` when single-GPU swapping is desired. |
+| **Local Large Dense** | Local `Qwen3.5-4B` (`/v1/systemone`) | Local `Qwen3.8-27B` (`UD-Q4_K_M`) | Large dense 27B option (`12/12`, `3.22 s` standalone; tied with other tuned local models on this 12-case suite); `detect/src/supervisor.rs` implements the swap state machine, while `detect/src/main.rs` currently wires `SimulatedRuntime` and rejects direct local providers when supervision is enabled. |

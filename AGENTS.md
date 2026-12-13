@@ -12,6 +12,6 @@ Run checks that exercise the changed behavior and inspect their assertions. Do n
 
 Use independent review for material security, persistence, concurrency, public-interface or verification changes. Self-review is not independent review. The owner decides product ambiguity, acceptable residual risk and merge authorization; local checks cannot authenticate that decision.
 
-Saltation retains a 303104-byte prose budget.
+Saltation retains a 327680-byte prose budget.
 
 For completion, report the route from `python3 scripts/oracle_pr_route.py --local-change <id>` and the verification results. Run the applicable native checks in the [repository workflow](.github/workflows/repository.yml). Follow the [Oracle OTN disclosure rule](REVIEW.md#performance-and-resource-claims).

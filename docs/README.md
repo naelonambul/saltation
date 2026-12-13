@@ -11,8 +11,8 @@ Create subdirectories such as `architecture/`, `decisions/`, `research/`, or `hi
 ## Guides in `docs/`
 
 - [Classic deployment architecture](architecture/classic-deployment.md) — OCI ARM64 single-host and Windows VMware x86-64 Classic topologies
-- [Development host](dev-host.md) — local Mac/Colima application setup, Classic ML baselines, and CI check commands
-- [OCI Classic rollout](oci-classic-rollout.md) — OCI Compose overlays (`classic`, `security`), Spark/Iceberg batch phases, and qualification evidence
+- [Development host](dev-host.md) — local Mac/Colima application setup, Classic ML baselines, optional `detect/` + Admin triage dev setup, and CI check commands
+- [OCI Classic rollout](oci-classic-rollout.md) — OCI Compose overlays (`classic`, `security`, optional `detect`), Spark/Iceberg batch phases, and qualification evidence
 - [Host setup](host-setup.md) — GitHub Actions self-hosted runner and OCI host provisioning
 - [Agent testing](agent-testing.md) — agent verification and test workflow guidance
 - [Detect LLM & A2UI evaluation](detect-llm-evaluation.md) ([한국어](detect-llm-evaluation.ko.md)) — Cloud (`gpt-6-luna`) vs. local (`Qwen`) decision scoring, cloud and local (`Qwen`, `Gemma 4`) A2UI v1.0 generation, and single-GPU co-residency benchmarks
