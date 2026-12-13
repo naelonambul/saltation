@@ -16,7 +16,6 @@ ORACLE_ZIP=/path/to/LINUX.ARM64_1919000_db_home.zip infra/oracle/build.sh
 
 `ORACLE_ZIP` defaults to the owner's iCloud Drive `Downloads` folder on the Mac. `build.sh` verifies the ARM64 zip checksum and stages the ARM64 filename to build `saltation/oracle-ee:19.19`.
 
-For linux/amd64 (the Windows VMware lab), do not use `build.sh`; install the x86-64 Oracle 19c RPM directly on the `saltation-oracle` guest via Ansible (`infra/lab/ansible/oracle.yml`, documented in [infra/lab/README.md](../lab/README.md#step-3-transfer-oracle-19c-rpm-and-install-natively-on-saltation-oracle)).
 
 ## Database settings
 

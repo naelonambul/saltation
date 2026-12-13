@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "max_total_bytes": 340000,
+  "max_total_bytes": 327680,
   "allowed_markdown": [
     ".agents/skills/change-execution/SKILL.md",
     ".agents/skills/repository-quality/SKILL.md",
@@ -27,7 +27,6 @@
     "docs/oci-classic-rollout.md",
     "generator/README.md",
     "infra/cloudflare/README.md",
-    "infra/lab/README.md",
     "infra/oracle/README.md",
     "intent.md",
     "loadtest/README.md",

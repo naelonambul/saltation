@@ -2,7 +2,7 @@
 
 ## Summary
 
-Saltation combines a Rust bank and Oracle 19c EE ledger with simulated ATM and card channels, a thin customer Mobile SPA, an A2UI alert-triage Admin app, synthetic events, isolated ground truth, and an HTTP-first `detect/` service. Kafka feeds Classic Spark/YARN pipelines with Iceberg on HDFS and is the planned streaming input for live FDS. Deployment targets include OCI ARM64 Compose and the Docker-free x86-64 VMware lab.
+Saltation combines a Rust bank and Oracle 19c EE ledger with simulated ATM and card channels, a thin customer Mobile SPA, an A2UI alert-triage Admin app, synthetic events, isolated ground truth, and an HTTP-first `detect/` service. Kafka feeds Classic Spark/YARN pipelines with Iceberg on HDFS and is the planned streaming input for live FDS. Deployment targets OCI ARM64 Compose (`infra/compose/`) with OCI Terraform (`infra/terraform/oci/`) and Ansible host hardening (`infra/ansible/`).
 
 The data foundation stages (1–8) fix the hooks downstream stages rely on: a transactional outbox, request and session correlation, versioned event payload contracts (`contracts/schemas/event-payloads.schema.json`), an `fds_detect`-shaped alert contract, and isolated `truth` storage.
 
@@ -116,7 +116,7 @@ All performance figures are server-side (request received to response sent) on t
   - For the native x86-64 deployment, derive VM CPU and memory allocations from repeated representative workload measurements. For both environments, document the service topology, load-driver placement, offered load, configured limits, ledger correctness, and host health. Keep raw captures in ignored `.evidence/` and follow `REVIEW.md` for Oracle Database performance measurements. OCI acceptance requires OCI measurements under N-1 through N-3, N-5, N-7, and N-8.
 - N-8. **Container stability:** during generator acceptance tests, the extended generator milestone and load tests, no Saltation container is OOM-killed or restarted, and all Saltation containers keep their health status.
 - N-9. **Storage and retention:** Saltation uses at most 70 GB of the block volume. Retention: Oracle keeps all data; MongoDB `bank_logs` 18 months (until optionally retired after Iceberg cutover); delivered outbox rows are deleted on delivery (F-36); Apache Kafka retains a bounded rolling window sized for the supported Bronze replay and recovery period; Apache Iceberg (`bronze`, `silver`, `gold_dw`, `ai_ready`) retains curated columnar history within the block volume budget; Loki 14 days; Prometheus 15 days; `app.log` rotated daily, 7 files kept. An alert fires when Saltation's data volumes exceed 80% of the budget. Data beyond Oracle's budget is archived in a later change.
-- N-10. **Portability and environment split:** The Rust applications and Kafka, Hadoop HDFS, Iceberg, and Spark on YARN run on **OCI ARM64** via Docker Compose (`infra/compose/`) and on **local x86-64** via Terraform + Ansible (`infra/lab/`, `win-vmware-lab`, native Linux VMs). Pin OCI images to explicit `linux/arm64` tags. Document the local Oracle image build and any downstream image built from a verified architecture-specific release. Rust applications must build for both `linux/arm64` and `linux/amd64`.
+- N-10. **Portability and environment split:** The Rust applications and Kafka, Hadoop HDFS, Iceberg, and Spark on YARN run on **OCI ARM64** via Docker Compose (`infra/compose/`), paired with imported OCI Terraform (`infra/terraform/oci/`) and Ansible Linux hardening (`infra/ansible/`). Pin OCI images to explicit `linux/arm64` tags. Document the local Oracle image build and any downstream image built from a verified architecture-specific release. Rust applications must build for both `linux/arm64` and `linux/amd64`.
 - N-11. **Operability:** one `docker compose up` starts all server-side services after documented prerequisites (the Oracle image built locally, secrets and the Cloudflare tunnel token in `.env`); every service has a health check, and all report healthy within 10 minutes of start (Oracle first start excluded). The mobile web app needs no installation.
 - N-12. **Observability:** the bank exposes Prometheus metrics (request rate and latency histograms per endpoint, per-statement latency histograms by statement name, transfer outcomes, row-lock wait, DB pool usage, outbox lag, daily-close mismatches) on a separate metrics listener, and writes operational logs as JSON lines to `app.log`: one line per request with request ID, session ID, endpoint, status, duration, statement count and slowest statement. Per-statement lines with SQL text are written only at debug level. Grafana dashboards show N-1 percentiles, error rates, outbox lag and container resources.
 - N-13. **Partitioning is optional.** The design meets N-1 to N-5 without Oracle Partitioning. Tables carry business date so monthly interval partitioning can be enabled later if the license permits it.
@@ -216,7 +216,7 @@ Each feature folder holds its router/handlers or Core operations, rules, reposit
 
 ### Streaming, lakehouse, and FDS/MLOps architecture (Stages 9–12)
 
-Both environments use the same streaming, lakehouse, and compute contracts. OCI ARM64 deploys with Docker Compose (`infra/compose/`), and the x86-64 VMware lab deploys natively with Terraform + Ansible (`infra/lab/`).
+OCI ARM64 deploys the streaming, lakehouse, and compute contracts with Docker Compose (`infra/compose/`), backed by `infra/terraform/oci/` and `infra/ansible/`.
 
 | Role | Component | Responsibility |
 |---|---|---|
@@ -472,7 +472,7 @@ The stages below describe the target architecture. Existing implementation and v
 | 10 | lakehouse foundation | Hadoop HDFS, Iceberg catalog, and Kafka ingestion into `bronze.raw_bank_events` |
 | 11 | medallion & AI-ready modeling | `pipelines/` on-demand Spark on YARN jobs (`bronze` → `silver` → `gold_dw` Kimball Star Schema → `ai_ready` point-in-time OBT) + `ml/` offline ML training to ONNX + model/snapshot archival (separate on-demand containers/venvs) |
 | 12 | real-time FDS | Delivered: HTTP `detect/` (`saltation-ids` ONNX, bounded decision/LLM gateways, A2UI v1.0, simulated supervisor, ARM64 `detect.yml`) & `@saltation/admin` triage UI. Planned: Kafka consumer, persistent `fds_alerts` / `GET /v2.0/inquiry/fds_detect`, and OCI Autonomous JSON DB isolation (if verified) |
-| 13 | x86-64 deployment | Terraform + Ansible deployment and validation of the same Kafka, HDFS, Iceberg, and Spark on YARN stack in the native VMware lab |
+| 13 | On-prem deployment | Retired native VMware lab (`infra/lab/`); future on-prem deployment uses `infra/ansible/` Linux host baseline and container runtimes |
 
 ## Acceptance criteria
 

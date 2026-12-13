@@ -25,7 +25,6 @@
 ![ONNX](https://img.shields.io/badge/ONNX-005CED?style=for-the-badge&logo=onnx&logoColor=white)
 <br />
 ![Oracle Cloud](https://img.shields.io/badge/Oracle_Cloud-C74634?style=for-the-badge)
-![VMware](https://img.shields.io/badge/VMware-607078?style=for-the-badge&logo=vmware&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-844FBA?style=for-the-badge&logo=terraform&logoColor=white)
 ![Ansible](https://img.shields.io/badge/Ansible-EE0000?style=for-the-badge&logo=ansible&logoColor=white)
@@ -144,7 +143,7 @@ flowchart LR
   MetL --> Prom --> Grafana
 ```
 
-OCI ARM64 및 네이티브 VMware x86-64 Classic 토폴로지 상세는 [`docs/architecture/classic-deployment.md`](docs/architecture/classic-deployment.md)를 참고하세요. 순수 Rust ONNX 스코어러(`bank/crates/saltation-ids`)는 HTTP 기반 `detect/` 서비스에 연결되어 있으며, 실시간 Kafka 컨슈머와 `bank` 바이너리 직접 연동은 후속 과제입니다.
+OCI ARM64 Classic 토폴로지 상세는 [`docs/architecture/classic-deployment.md`](docs/architecture/classic-deployment.md)를 참고하세요. 순수 Rust ONNX 스코어러(`bank/crates/saltation-ids`)는 HTTP 기반 `detect/` 서비스에 연결되어 있으며, 실시간 Kafka 컨슈머와 `bank` 바이너리 직접 연동은 후속 과제입니다.
 
 ### 리스너 및 네트워크 경계
 
@@ -311,7 +310,8 @@ saltation/
 │   ├── oracle/                # Oracle 19c EE (19.19) ARM64 이미지 빌드, 초기화 SQL, 스모크
 │   ├── mongo/                 # MongoDB 초기화 스크립트 (bank_logs, truth 분리)
 │   ├── nginx/                 # 정적 SPA 서버 설정
-│   ├── lab/                   # 네이티브 x86-64 VMware + Ansible 플레이북 (코어 + Classic 3노드)
+│   ├── ansible/               # Linux 호스트 보안, nftables 방화벽, OCI Compose 점검
+│   ├── terraform/oci/         # 실운영 OCI A1 Flex import 기반 Terraform IaC (prevent_destroy)
 │   └── observability/         # Alloy v1.10.1 (은행 + Snort 분기), Loki, Prometheus, Grafana 대시보드
 ├── scripts/                   # 저장소 정책, SQL 포매터(`sql_fmt.py`), 운영 검사, CI 스크립트
 ├── docs/                      # 참고 문서 (architecture/classic-deployment.md, dev-host.md, oci-classic-rollout.md, host-setup.md, detect-llm-evaluation.ko.md)
